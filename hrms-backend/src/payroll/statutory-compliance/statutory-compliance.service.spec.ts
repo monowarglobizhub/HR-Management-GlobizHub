@@ -18,24 +18,24 @@ describe('StatutoryCompliance Services', () => {
   });
 
   describe('EpfoCalculatorService', () => {
-    it('should correctly calculate EPFO contributions capped at statutory ceiling 15,000', () => {
+    it('should correctly calculate EPFO contributions capped at statutory ceiling 25,000 (w.e.f. 17 Sep 2026)', () => {
       const result = epfoCalculator.calculateMember({
         uan: '100123456789',
         memberName: 'Rahul Sharma',
         grossSalary: 45000,
-        basicSalary: 25000, // exceeds 15,000 ceiling
+        basicSalary: 45000, // exceeds 25,000 ceiling
         unpaidLeaves: 2,
         totalWorkingDays: 30,
         rates: DEFAULT_STATUTORY_RATES,
       });
 
       expect(result.uan).toBe('100123456789');
-      expect(result.epfWages).toBe(15000);
-      expect(result.epsWages).toBe(15000);
-      expect(result.edliWages).toBe(15000);
-      expect(result.eeEpfShare).toBe(1800); // 12% of 15,000
-      expect(result.erEpsShare).toBe(1250); // 8.33% capped at 1,250
-      expect(result.erEpfDiff).toBe(550); // 1800 - 1250
+      expect(result.epfWages).toBe(25000);
+      expect(result.epsWages).toBe(25000);
+      expect(result.edliWages).toBe(25000);
+      expect(result.eeEpfShare).toBe(3000); // 12% of 25,000
+      expect(result.erEpsShare).toBe(2083); // 8.33% capped at 2,083
+      expect(result.erEpfDiff).toBe(917); // 3000 - 2083
       expect(result.ncpDays).toBe(2);
     });
 

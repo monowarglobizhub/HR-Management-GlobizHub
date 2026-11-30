@@ -30,8 +30,12 @@ export interface ExportContext {
 const fmtCell = (v: unknown, money?: boolean): string => {
   if (v === null || v === undefined || v === '') return '-';
   if (money) {
+    // v3.6: prefix ₹ (INR everywhere) — the embedded DejaVu font renders the glyph.
     const n = Number(v);
-    if (Number.isFinite(n)) return n.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    if (Number.isFinite(n)) {
+      const txt = n.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+      return String(v).trim().startsWith('₹') ? String(v) : `\u20B9${txt}`;
+    }
   }
   if (v instanceof Date) return fmtDate(v);
   if (typeof v === 'boolean') return v ? 'Yes' : 'No';

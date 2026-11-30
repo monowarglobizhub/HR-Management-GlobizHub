@@ -3,13 +3,18 @@ import {
   UnauthorizedException,
   BadRequestException,
   NotFoundException,
+  ForbiddenException,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
+import { NotificationService } from '../notification/notification.service';
 import { ClockInDto } from './dto/clock-in.dto';
 
 @Injectable()
 export class AttendanceService {
-  constructor(private prisma: PrismaService) {}
+  constructor(
+    private prisma: PrismaService,
+    private notifications: NotificationService,
+  ) {}
 
   // The Haversine Formula to calculate distance in meters
   private calculateDistance(
@@ -766,6 +771,494 @@ export class AttendanceService {
     }
 
     return updatedCorrection;
+  }
+
+  // ==========================================
+  // ADMIN MANUAL ATTENDANCE / RE-ISSUE CLOCK
+  // Every mutation is written to AttendanceCorrection as an immutable
+  // audit trail (status APPROVED, actor + reason stored) and the employee
+  // is notified in-app.
+  // ==========================================
+
+  /**
+   * Recomputes workingHours / overtime / isLate / isHalfDay / status for a
+   * manual entry using the same rules as the live clock pipeline
+   * (shift schedule + company grace period + minimum-hours-for-full-day).
+   */
+  private async deriveManualFields(
+    companyId: string,
+    employeeId: string,
+    date: Date,
+    checkIn?: Date | null,
+    checkOut?: Date | null,
+    forcedStatus?: string,
+  ) {
+    const settings = await this.prisma.companySettings.findUnique({
+      where: { companyId },
+    });
+    const minFullDay = settings?.minimumHoursForFullDay ?? 8.0;
+    const grace = settings?.gracePeriodMinutes ?? 15;
+
+    // Resolve the shift the same way clockIn() does (override -> schedule)
+    const { startOfDay: dayStart, endOfDay: dayEnd } = this.getTenantDayBounds(
+      settings?.timeZone || 'UTC',
+      date,
+    );
+    const override = await this.prisma.shiftAssignmentOverride.findFirst({
+      where: { employeeId, date: dayStart, status: 'ACTIVE' },
+    });
+    let shiftId = override?.overrideShiftId || null;
+    if (!shiftId) {
+      const schedule = await this.prisma.schedule.findFirst({
+        where: { employeeId, date: dayStart },
+      });
+      shiftId = schedule?.shiftId || null;
+    }
+    const shift = shiftId
+      ? await this.prisma.shift.findUnique({ where: { id: shiftId } })
+      : null;
+
+    let workingHours = 0;
+    let overtimeHours = 0;
+    if (checkIn && checkOut && checkOut > checkIn) {
+      const diffMs = checkOut.getTime() - checkIn.getTime();
+      workingHours = Math.round((diffMs / (1000 * 60 * 60)) * 100) / 100;
+    }
+
+    // Overtime vs the assigned shift duration (same rule as clockOut())
+    if (shift?.startTime && shift?.endTime && workingHours > 0) {
+      const [startH, startM] = shift.startTime.split(':').map(Number);
+      const [endH, endM] = shift.endTime.split(':').map(Number);
+      const start = startH + startM / 60;
+      let end = endH + endM / 60;
+      if (shift.isNightShift || end < start) end += 24;
+      const shiftDuration = Math.round((end - start) * 100) / 100;
+      if (workingHours > shiftDuration) {
+        overtimeHours = Math.round((workingHours - shiftDuration) * 100) / 100;
+      }
+    }
+
+    // Late: check-in after shift start + grace (compare wall-clock minutes)
+    let isLate = false;
+    if (checkIn && shift?.startTime) {
+      const [startH, startM] = shift.startTime.split(':').map(Number);
+      const tz = settings?.timeZone || 'UTC';
+      const parts: Record<string, string> = {};
+      try {
+        const fmt = new Intl.DateTimeFormat('en-GB', {
+          timeZone: tz,
+          hour: '2-digit',
+          minute: '2-digit',
+          hour12: false,
+        });
+        for (const p of fmt.formatToParts(checkIn)) parts[p.type] = p.value;
+      } catch {
+        parts.hour = String(checkIn.getUTCHours()).padStart(2, '0');
+        parts.minute = String(checkIn.getUTCMinutes()).padStart(2, '0');
+      }
+      const inMinutes = Number(parts.hour) * 60 + Number(parts.minute);
+      const shiftStart = startH * 60 + startM;
+      if (inMinutes > shiftStart + grace) isLate = true;
+    }
+
+    const isHalfDay = workingHours > 0 && workingHours < minFullDay;
+
+    let status: string;
+    if (forcedStatus) {
+      status = forcedStatus;
+    } else if (workingHours === 0) {
+      status = 'ABSENT';
+    } else if (isHalfDay) {
+      status = 'HALF_DAY';
+    } else {
+      status = isLate ? 'LATE' : 'PRESENT';
+    }
+
+    return {
+      workingHours,
+      overtimeHours,
+      isLate,
+      isHalfDay,
+      status,
+      shiftId,
+    };
+  }
+
+  /** Audit-trail writer (immutable record of every admin change) */
+  private async writeAuditTrail(params: {
+    employeeId: string;
+    date: Date;
+    attendanceId?: string | null;
+    checkIn?: Date | null;
+    checkOut?: Date | null;
+    reason: string;
+    adminId: string;
+    note?: string;
+  }) {
+    await this.prisma.attendanceCorrection.create({
+      data: {
+        employeeId: params.employeeId,
+        attendanceId: params.attendanceId ?? null,
+        date: params.date,
+        requestedCheckIn: params.checkIn ?? null,
+        requestedCheckOut: params.checkOut ?? null,
+        reason: `[ADMIN] ${params.reason}`.slice(0, 500),
+        status: 'APPROVED',
+        reviewedById: params.adminId,
+        reviewerNote: params.note?.slice(0, 500),
+      },
+    });
+  }
+
+  private async notifyEmployee(params: {
+    companyId: string;
+    employeeId: string;
+    title: string;
+    message: string;
+  }) {
+    try {
+      const emp = await this.prisma.employee.findUnique({
+        where: { id: params.employeeId },
+        select: { userId: true },
+      });
+      if (emp?.userId) {
+        await this.notifications.sendInternalNotification(
+          params.companyId,
+          emp.userId,
+          params.title,
+          params.message,
+          'ATTENDANCE',
+        );
+      }
+    } catch {
+      // notification is best-effort; never block the correction itself
+    }
+  }
+
+  private async assertCompanyEmployee(companyId: string, employeeId: string) {
+    const employee = await this.prisma.employee.findUnique({
+      where: { id: employeeId },
+      select: { id: true, companyId: true, firstName: true, lastName: true },
+    });
+    if (!employee || employee.companyId !== companyId) {
+      throw new NotFoundException('Employee not found in your organisation.');
+    }
+    return employee;
+  }
+
+  /**
+   * Admin/HR creates or fully replaces one day's attendance for an employee
+   * (missed punch, device failure, admin misclick...).
+   */
+  async adminSetAttendance(
+    adminId: string,
+    companyId: string,
+    dto: {
+      employeeId: string;
+      date: string;
+      checkInTime?: string;
+      checkOutTime?: string;
+      status?: string;
+      reason: string;
+    },
+  ) {
+    const employee = await this.assertCompanyEmployee(
+      companyId,
+      dto.employeeId,
+    );
+
+    const checkIn = dto.checkInTime ? new Date(dto.checkInTime) : null;
+    const checkOut = dto.checkOutTime ? new Date(dto.checkOutTime) : null;
+    if (checkIn && checkOut && checkOut <= checkIn) {
+      throw new BadRequestException(
+        'Clock-out time must be after the clock-in time.',
+      );
+    }
+
+    const refDate = new Date(dto.date);
+    const derived = await this.deriveManualFields(
+      companyId,
+      dto.employeeId,
+      refDate,
+      checkIn,
+      checkOut,
+      dto.status,
+    );
+
+    const settings = await this.prisma.companySettings.findUnique({
+      where: { companyId },
+    });
+    const { startOfDay: dayStart, endOfDay: dayEnd } = this.getTenantDayBounds(
+      settings?.timeZone || 'UTC',
+      refDate,
+    );
+
+    const existing = await this.prisma.attendance.findFirst({
+      where: {
+        employeeId: dto.employeeId,
+        companyId,
+        date: { gte: dayStart, lte: dayEnd },
+      },
+    });
+
+    let record;
+    if (existing) {
+      // Replace sessions with a single admin-defined session
+      await this.prisma.attendanceSession.deleteMany({
+        where: { attendanceId: existing.id },
+      });
+      record = await this.prisma.attendance.update({
+        where: { id: existing.id },
+        data: {
+          checkInTime: checkIn,
+          checkOutTime: checkOut,
+          workingHours: derived.workingHours,
+          overtimeHours: derived.overtimeHours,
+          isLate: derived.isLate,
+          isHalfDay: derived.isHalfDay,
+          status: derived.status,
+          verificationMethod: 'ADMIN_MANUAL',
+          shiftId: derived.shiftId ?? existing.shiftId,
+        },
+      });
+    } else {
+      record = await this.prisma.attendance.create({
+        data: {
+          employeeId: dto.employeeId,
+          companyId,
+          date: dayStart,
+          shiftDate: dayStart,
+          checkInTime: checkIn,
+          checkOutTime: checkOut,
+          workingHours: derived.workingHours,
+          overtimeHours: derived.overtimeHours,
+          isLate: derived.isLate,
+          isHalfDay: derived.isHalfDay,
+          status: derived.status,
+          verificationMethod: 'ADMIN_MANUAL',
+          shiftId: derived.shiftId,
+        },
+      });
+    }
+
+    if (checkIn) {
+      await this.prisma.attendanceSession.create({
+        data: {
+          attendanceId: record.id,
+          sessionIndex: 1,
+          checkInTime: checkIn,
+          checkOutTime: checkOut,
+          workingHours: derived.workingHours,
+          verificationMethod: 'ADMIN_MANUAL',
+        },
+      });
+    }
+
+    await this.writeAuditTrail({
+      employeeId: dto.employeeId,
+      date: dayStart,
+      attendanceId: record.id,
+      checkIn,
+      checkOut,
+      reason: dto.reason,
+      adminId,
+      note: existing ? 'Edited existing record' : 'Created new record',
+    });
+
+    await this.notifyEmployee({
+      companyId,
+      employeeId: dto.employeeId,
+      title: 'Attendance updated by HR',
+      message: `Your attendance for ${refDate.toDateString()} was set to ${derived.status} by an administrator. Reason: ${dto.reason}`,
+    });
+
+    return {
+      message: existing
+        ? `Attendance for ${employee.firstName} ${employee.lastName} on ${refDate.toDateString()} updated to ${derived.status}.`
+        : `Attendance created (${derived.status}) for ${employee.firstName} ${employee.lastName} on ${refDate.toDateString()}.`,
+      attendance: record,
+      derived,
+    };
+  }
+
+  /**
+   * "Re-issue the clock": voids an employee's clock for one day so they can
+   * clock in again (fixes admin misclicks, device failures, stuck sessions).
+   */
+  async adminReissueClock(
+    adminId: string,
+    companyId: string,
+    dto: { employeeId: string; date?: string; reason: string },
+  ) {
+    await this.assertCompanyEmployee(companyId, dto.employeeId);
+
+    const refDate = dto.date ? new Date(dto.date) : new Date();
+    const settings = await this.prisma.companySettings.findUnique({
+      where: { companyId },
+    });
+    const { startOfDay: dayStart, endOfDay: dayEnd } = this.getTenantDayBounds(
+      settings?.timeZone || 'UTC',
+      refDate,
+    );
+
+    const record = await this.prisma.attendance.findFirst({
+      where: {
+        employeeId: dto.employeeId,
+        companyId,
+        date: { gte: dayStart, lte: dayEnd },
+      },
+    });
+
+    if (!record) {
+      return {
+        message:
+          'No attendance record exists for that date — the employee can clock in normally.',
+        voided: false,
+      };
+    }
+
+    await this.writeAuditTrail({
+      employeeId: dto.employeeId,
+      date: record.date,
+      attendanceId: null,
+      checkIn: record.checkInTime,
+      checkOut: record.checkOutTime,
+      reason: `Clock re-issued (record voided): ${dto.reason}`,
+      adminId,
+      note: 'Record deleted; employee can clock in again',
+    });
+
+    // Detach historical correction rows from the record so the audit trail
+    // survives the delete (AttendanceCorrection.attendanceId is CASCADE).
+    await this.prisma.attendanceCorrection.updateMany({
+      where: { attendanceId: record.id },
+      data: { attendanceId: null },
+    });
+
+    await this.prisma.attendance.delete({ where: { id: record.id } });
+
+    await this.notifyEmployee({
+      companyId,
+      employeeId: dto.employeeId,
+      title: 'Clock re-issued — please clock in again',
+      message: `Your clock for ${record.date.toDateString()} was reset by an administrator (${dto.reason}). Please clock in again.`,
+    });
+
+    return {
+      message: `Clock re-issued for ${record.date.toDateString()}. The previous record was voided and the employee can now clock in again.`,
+      voided: true,
+      voidedRecord: {
+        id: record.id,
+        status: record.status,
+        checkInTime: record.checkInTime,
+        checkOutTime: record.checkOutTime,
+      },
+    };
+  }
+
+  /** Admin/HR edits an existing attendance record by id (audit-logged). */
+  async adminUpdateAttendance(
+    adminId: string,
+    companyId: string,
+    recordId: string,
+    dto: {
+      checkInTime?: string;
+      checkOutTime?: string;
+      status?: string;
+      reason: string;
+    },
+  ) {
+    const record = await this.prisma.attendance.findUnique({
+      where: { id: recordId },
+    });
+    if (!record || record.companyId !== companyId) {
+      throw new NotFoundException('Attendance record not found.');
+    }
+
+    const checkIn = dto.checkInTime
+      ? new Date(dto.checkInTime)
+      : record.checkInTime;
+    const checkOut = dto.checkOutTime
+      ? new Date(dto.checkOutTime)
+      : record.checkOutTime;
+    if (checkIn && checkOut && checkOut <= checkIn) {
+      throw new BadRequestException(
+        'Clock-out time must be after the clock-in time.',
+      );
+    }
+
+    const derived = await this.deriveManualFields(
+      companyId,
+      record.employeeId,
+      record.date,
+      checkIn,
+      checkOut,
+      dto.status,
+    );
+
+    await this.prisma.attendanceSession.deleteMany({
+      where: { attendanceId: record.id },
+    });
+    if (checkIn) {
+      await this.prisma.attendanceSession.create({
+        data: {
+          attendanceId: record.id,
+          sessionIndex: 1,
+          checkInTime: checkIn,
+          checkOutTime: checkOut,
+          workingHours: derived.workingHours,
+          verificationMethod: 'ADMIN_MANUAL',
+        },
+      });
+    }
+
+    const updated = await this.prisma.attendance.update({
+      where: { id: record.id },
+      data: {
+        checkInTime: checkIn,
+        checkOutTime: checkOut,
+        workingHours: derived.workingHours,
+        overtimeHours: derived.overtimeHours,
+        isLate: derived.isLate,
+        isHalfDay: derived.isHalfDay,
+        status: derived.status,
+        verificationMethod: 'ADMIN_MANUAL',
+      },
+    });
+
+    await this.writeAuditTrail({
+      employeeId: record.employeeId,
+      date: record.date,
+      attendanceId: record.id,
+      checkIn,
+      checkOut,
+      reason: dto.reason,
+      adminId,
+      note: 'Record edited by id',
+    });
+
+    await this.notifyEmployee({
+      companyId,
+      employeeId: record.employeeId,
+      title: 'Attendance corrected by HR',
+      message: `Your attendance on ${record.date.toDateString()} was corrected to ${derived.status}. Reason: ${dto.reason}`,
+    });
+
+    return {
+      message: `Record updated to ${derived.status}.`,
+      attendance: updated,
+      derived,
+    };
+  }
+
+  /** Full audit history for one employee (admin view). */
+  async adminAttendanceAuditTrail(companyId: string, employeeId: string) {
+    await this.assertCompanyEmployee(companyId, employeeId);
+    return this.prisma.attendanceCorrection.findMany({
+      where: { employeeId },
+      orderBy: { createdAt: 'desc' },
+      take: 100,
+    });
   }
 
   // ==========================================

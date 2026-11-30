@@ -13,6 +13,11 @@ export interface EpfoCalculationInput {
   age?: number;
 }
 
+/** Statutory EPF wage ceiling: ₹25,000 w.e.f. 17 Sep 2026 (was ₹15,000). */
+export const EPFO_WAGE_CEILING = 25000;
+/** EPS max share: 8.33% of ₹25,000 = ₹2,082.50 → ₹2,083 (was ₹1,250). */
+export const EPS_MAX_SHARE = 2083;
+
 @Injectable()
 export class EpfoCalculatorService {
   /**
@@ -22,7 +27,7 @@ export class EpfoCalculatorService {
     const eeRate = input.rates['EPF'] ?? 0.12;
     const epsRate = input.rates['EPS'] ?? 0.0833;
 
-    const wageCeiling = 15000;
+    const wageCeiling = EPFO_WAGE_CEILING;
     const epfWage = input.voluntaryHigherPf
       ? input.basicSalary
       : Math.min(input.basicSalary, wageCeiling);
@@ -37,10 +42,10 @@ export class EpfoCalculatorService {
     // 1. Employee share (12% of EPF wages)
     const eeEpfShare = Math.round(epfWage * eeRate);
 
-    // 2. Employer EPS share (8.33% of EPS wages, capped at 1250)
+    // 2. Employer EPS share (8.33% of EPS wages, capped at ₹2,083)
     let erEpsShare = 0;
     if (isPensionEligible && epsWage > 0) {
-      erEpsShare = Math.min(Math.round(epsWage * epsRate), 1250);
+      erEpsShare = Math.min(Math.round(epsWage * epsRate), EPS_MAX_SHARE);
     }
 
     // 3. Employer EPF difference = (Total ER 12% contribution - EPS share)

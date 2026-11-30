@@ -27,7 +27,15 @@ import {
   ShieldCheck,
   Check,
   Image as ImageIcon,
+  MoreVertical,
 } from "lucide-react";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -127,6 +135,9 @@ function MessagesPageInner() {
 
   // group info panel
   const [showGroupInfo, setShowGroupInfo] = useState(false);
+  // v3.7: quick group management from the header menu
+  const [confirmGroupDelete, setConfirmGroupDelete] = useState(false);
+  const [headerPanel, setHeaderPanel] = useState<string | null>(null);
 
   // new chat / group dialogs
   const [showNewChat, setShowNewChat] = useState(false);
@@ -374,6 +385,52 @@ function MessagesPageInner() {
 
   const activeConv = conversations.find((c) => c.id === activeId) || null;
 
+  // ---- v3.7: quick group management handlers (header menu) ----
+  const reloadContacts = useCallback(async () => {
+    try {
+      setContacts(await messagingApi.contacts());
+    } catch {
+      /* ignore */
+    }
+  }, []);
+
+  const quickLeaveGroup = async () => {
+    if (!thread) return;
+    try {
+      await messagingApi.leaveGroup(thread.conversation.id);
+      toast({ title: "You left the group" });
+      setShowGroupInfo(false);
+      setActiveId(null);
+      setThread(null);
+      await loadConversations();
+    } catch (e: any) {
+      toast({
+        title: "Could not leave group",
+        description: e?.response?.data?.message ?? e?.message,
+        variant: "destructive",
+      });
+    }
+  };
+
+  const quickDeleteGroup = async () => {
+    if (!thread) return;
+    try {
+      await messagingApi.deleteGroup(thread.conversation.id);
+      toast({ title: "Group deleted for everyone" });
+      setConfirmGroupDelete(false);
+      setShowGroupInfo(false);
+      setActiveId(null);
+      setThread(null);
+      await loadConversations();
+    } catch (e: any) {
+      toast({
+        title: "Could not delete group",
+        description: e?.response?.data?.message ?? e?.message,
+        variant: "destructive",
+      });
+    }
+  };
+
   // group message rows with date separators
   const rows = useMemo(() => {
     if (!thread) return [] as Array<{ kind: "day"; label: string } | { kind: "msg"; m: ChatMessage }>;
@@ -392,7 +449,7 @@ function MessagesPageInner() {
 
   return (
     <ModuleGate moduleKey="messaging">
-      <div className="space-y-4">
+      <div className="p-4 md:p-8 max-w-7xl mx-auto space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
             <div className="rounded-xl bg-primary/10 p-2.5">
@@ -576,6 +633,56 @@ function MessagesPageInner() {
                               `${thread.conversation.participants.length} in this chat`}
                         </div>
                       </div>
+                      {/* v3.7: quick actions — group management one click away */}
+                      <DropdownMenu>
+                        <DropdownMenuTrigger
+                          render={
+                            <Button variant="ghost" size="icon" title="Conversation actions" />
+                          }
+                        >
+                          <MoreVertical className="h-4 w-4" />
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent align="end" className="w-52">
+                          <DropdownMenuItem onClick={() => setShowGroupInfo(true)}>
+                            <Info className="mr-2 h-4 w-4" /> Conversation info
+                          </DropdownMenuItem>
+                          {thread.conversation.type === "GROUP" && activeConv?.isAdmin && (
+                            <>
+                              <DropdownMenuItem
+                                onClick={() => {
+                                  setHeaderPanel("rename");
+                                  setShowGroupInfo(true);
+                                }}
+                              >
+                                <Pencil className="mr-2 h-4 w-4" /> Rename group
+                              </DropdownMenuItem>
+                              <DropdownMenuItem
+                                onClick={() => {
+                                setHeaderPanel("add");
+                                setShowGroupInfo(true);
+                              }}
+                              >
+                                <UserPlus className="mr-2 h-4 w-4" /> Add members
+                              </DropdownMenuItem>
+                              <DropdownMenuSeparator />
+                              <DropdownMenuItem
+                                className="text-destructive focus:text-destructive"
+                                onClick={() => setConfirmGroupDelete(true)}
+                              >
+                                <Trash2 className="mr-2 h-4 w-4" /> Delete group
+                              </DropdownMenuItem>
+                            </>
+                          )}
+                          {thread.conversation.type === "GROUP" && (
+                            <DropdownMenuItem
+                              className="text-destructive focus:text-destructive"
+                              onClick={quickLeaveGroup}
+                            >
+                              <LogOut className="mr-2 h-4 w-4" /> Leave group
+                            </DropdownMenuItem>
+                          )}
+                        </DropdownMenuContent>
+                      </DropdownMenu>
                       <Button
                         variant="ghost"
                         size="icon"
@@ -651,7 +758,7 @@ function MessagesPageInner() {
                       {editingId && (
                         <div className="mb-2 flex items-center gap-2 rounded-lg border-l-4 border-amber-500 bg-amber-500/10 px-3 py-2">
                           <Pencil className="h-3.5 w-3.5 text-amber-600" />
-                          <div className="flex-1 text-xs font-semibold text-amber-700 dark:text-amber-400">
+                          <div className="flex-1 text-xs font-semibold text-amber-700 dark:text-amber-600">
                             Editing message — press Enter to save, Esc to cancel
                           </div>
                           <button onClick={cancelEdit} title="Cancel edit">
@@ -758,7 +865,11 @@ function MessagesPageInner() {
       {thread && (
         <ConversationInfoDialog
           open={showGroupInfo}
-          onOpenChange={setShowGroupInfo}
+          onOpenChange={(v) => {
+            setShowGroupInfo(v);
+            if (!v) setHeaderPanel(null);
+          }}
+          initialPanel={headerPanel}
           thread={thread}
           isAdmin={!!activeConv?.isAdmin}
           onChanged={async () => {
@@ -773,6 +884,28 @@ function MessagesPageInner() {
           }}
         />
       )}
+
+      {/* v3.7: delete group confirmation (header quick menu) */}
+      <Dialog open={confirmGroupDelete} onOpenChange={setConfirmGroupDelete}>
+        <DialogContent className="sm:max-w-sm">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <Trash2 className="h-4 w-4 text-destructive" /> Delete this group?
+            </DialogTitle>
+          </DialogHeader>
+          <p className="text-sm text-muted-foreground">
+            &ldquo;{thread?.conversation.title}&rdquo; and every message in it will be permanently removed for all members. This cannot be undone.
+          </p>
+          <div className="flex justify-end gap-2">
+            <Button variant="outline" size="sm" onClick={() => setConfirmGroupDelete(false)}>
+              Cancel
+            </Button>
+            <Button variant="destructive" size="sm" onClick={quickDeleteGroup}>
+              <Trash2 className="h-3.5 w-3.5 mr-1.5" /> Delete group
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
 
       {/* New chat dialog */}
       <Dialog open={showNewChat} onOpenChange={setShowNewChat}>
@@ -1072,6 +1205,7 @@ function ConversationInfoDialog({
   isAdmin,
   onChanged,
   onDeleted,
+  initialPanel,
 }: {
   open: boolean;
   onOpenChange: (v: boolean) => void;
@@ -1079,6 +1213,8 @@ function ConversationInfoDialog({
   isAdmin: boolean;
   onChanged: () => Promise<void> | void;
   onDeleted: () => Promise<void> | void;
+  /** v3.7: let the header menu deep-link into a panel ("rename" | "add") */
+  initialPanel?: string | null;
 }) {
   const { toast } = useToast();
   const isGroup = thread.conversation.type === "GROUP";
@@ -1088,6 +1224,16 @@ function ConversationInfoDialog({
   const [contacts, setContacts] = useState<Contact[]>([]);
   const [selected, setSelected] = useState<string[]>([]);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  // v3.7: deep-link support — header menu can open the dialog straight into rename/add
+  useEffect(() => {
+    if (!open || !initialPanel) return;
+    if (initialPanel === "rename") setRenaming(true);
+    if (initialPanel === "add") {
+      setAdding(true);
+      reloadContacts();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, initialPanel]);
   const [busy, setBusy] = useState(false);
 
   const errToast = (title: string, e: any) =>

@@ -4,6 +4,8 @@ import { PrismaService } from '../prisma/prisma.service';
 import { S3Service } from '../s3/s3.service';
 import { AuditService } from '../audit/audit.service';
 import { ConflictException, NotFoundException } from '@nestjs/common';
+import { SubscriptionLimitsService } from '../platform/subscriptions/subscription-limits.service';
+import { PlatformSettingsService } from '../platform/settings/platform-settings.service';
 
 describe('EmployeeService - Directory Search, Filter & Resend Invite', () => {
   let service: EmployeeService;
@@ -49,7 +51,30 @@ describe('EmployeeService - Directory Search, Filter & Resend Invite', () => {
         { provide: PrismaService, useValue: prisma },
         { provide: S3Service, useValue: {} },
         { provide: AuditService, useValue: audit },
-      ],
+        {
+          provide: SubscriptionLimitsService,
+          useValue: {
+            assertCanAddUsers: jest.fn().mockResolvedValue(undefined),
+            assertEmailAllowedForOrg: jest.fn().mockResolvedValue(undefined),
+            assertModuleAllowed: jest.fn().mockResolvedValue(undefined),
+            sanitizeAssignableRole: jest.fn((r: string) => r),
+            chargeNewSeats: jest.fn().mockResolvedValue(undefined),
+            getUsageInfo: jest.fn().mockResolvedValue({ currentUsers: 1, maxUsers: 5, canAdd: true }),
+          },
+        },
+              {
+          provide: PlatformSettingsService,
+          useValue: {
+            getConfig: jest.fn().mockResolvedValue({
+              trialDays: 0,
+              freemiumMonths: 3,
+              freemiumMaxUsers: 5,
+              pricePerUserPerMonth: 49,
+              annualBilling: true,
+            }),
+          },
+        },
+],
     }).compile();
 
     service = module.get<EmployeeService>(EmployeeService);

@@ -3,6 +3,8 @@ import { LeaveService } from './leave.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
 import { LeaveStatus, TransactionType } from '../../generated/prisma/client';
+import { EmailService } from '../email/email.service';
+import { NotificationService } from '../notification/notification.service';
 
 describe('LeaveService', () => {
   let service: LeaveService;
@@ -60,7 +62,21 @@ describe('LeaveService', () => {
             logAction: jest.fn(),
           },
         },
-      ],
+        {
+          provide: EmailService,
+          useValue: {
+            sendCompanyTemplate: jest.fn().mockResolvedValue(undefined),
+            sendTemplatedEmail: jest.fn().mockResolvedValue(undefined),
+            send: jest.fn().mockResolvedValue(undefined),
+          },
+        },
+              {
+          provide: NotificationService,
+          useValue: {
+            sendInternalNotification: jest.fn().mockResolvedValue(undefined),
+          },
+        },
+],
     }).compile();
 
     service = module.get<LeaveService>(LeaveService);

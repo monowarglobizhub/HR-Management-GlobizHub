@@ -665,14 +665,34 @@ export class PayrollService {
 
     const grossEarnings = structure.basicSalary + allowances + totalArrearsPay;
 
+    // Wages actually payable after loss-of-pay — statutory PT is levied on
+    // the month's payable salary, not the contracted gross.
+    const payableGross = Math.max(0, grossEarnings - lopDeduction);
+
     // Professional Tax: Dynamic State PT or configured value
     const statePt = calculateStateProfessionalTax({
       state: (company?.settings as any)?.state || 'MAHARASHTRA',
-      grossSalary: grossEarnings,
+      grossSalary: payableGross,
       month,
     });
     const professionalTax =
       structure.professionalTax > 0 ? structure.professionalTax : statePt;
+
+    // EPF is 12% of the PF wages actually PAID this month (after LOP),
+    // capped at the statutory wage ceiling — so the configured full-month
+    // contribution is pro-rated by the paid-day ratio. With full attendance
+    // this equals the configured amount exactly.
+    const paidRatio =
+      workingDaysDivisor > 0
+        ? Math.max(
+            0,
+            Math.min(
+              1,
+              (workingDaysDivisor - totalUnpaidDays) / workingDaysDivisor,
+            ),
+          )
+        : 1;
+    const pfDeduction = Math.round(structure.pfContribution * paidRatio);
 
     // TDS: Use approved IT Declaration if present, else configured tax deduction
     const currentFinancialYear =
@@ -723,7 +743,7 @@ export class PayrollService {
     }
 
     const standardDeductions =
-      structure.pfContribution +
+      pfDeduction +
       calculatedTds +
       professionalTax +
       customDeductionsTotal +
@@ -803,7 +823,7 @@ export class PayrollService {
             total: grossEarnings,
           },
           deductions: {
-            pf: structure.pfContribution,
+            pf: pfDeduction,
             tax: calculatedTds,
             profTax: professionalTax,
             loanDeduction,
@@ -1152,7 +1172,7 @@ export class PayrollService {
       return `"${str}"`;
     };
 
-    const wageCeiling = 15000;
+    const wageCeiling = 25000; // statutory ceiling w.e.f. 17 Sep 2026 (was 15,000)
 
     const rows = records.map((r) => {
       const emp = r.employee;
@@ -1173,8 +1193,8 @@ export class PayrollService {
 
       // EE 12% contribution
       const eeEpfShare = Math.round(epfWage * 0.12);
-      // ER EPS 8.33% capped at 1250
-      const erEpsShare = Math.min(Math.round(epsWage * 0.0833), 1250);
+      // ER EPS 8.33% capped at ₹2,083 (8.33% of ₹25,000)
+      const erEpsShare = Math.min(Math.round(epsWage * 0.0833), 2083);
       // ER EPF diff (3.67%)
       const erEpfDiff = Math.max(0, eeEpfShare - erEpsShare);
 

@@ -47,6 +47,41 @@ export class LoanRequestDto {
   deductionStartYear?: number;
 }
 
+/** v3.7: admin edit of an existing loan (all fields optional). */
+export class LoanUpdateDto {
+  @IsOptional()
+  @IsEnum(LoanType)
+  type?: LoanType;
+
+  @IsOptional()
+  @IsNumber()
+  @IsPositive()
+  principalAmount?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  interestRate?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(1)
+  tenureMonths?: number;
+
+  @IsOptional()
+  @IsString()
+  reason?: string;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(1)
+  deductionStartMonth?: number;
+
+  @IsOptional()
+  @IsNumber()
+  deductionStartYear?: number;
+}
+
 export class LoanRejectionDto {
   @IsString()
   @MinLength(3)

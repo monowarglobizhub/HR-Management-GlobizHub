@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { attendanceApi } from "@/lib/api";
+import { attendanceApi, adminAttendanceApi } from "@/lib/api/attendance";
 import {
   CalendarClock,
   Clock,
@@ -21,6 +21,8 @@ import {
   Plus,
   ShieldCheck,
   CalendarDays,
+  Wrench,
+  RotateCcw,
 } from "lucide-react";
 import {
   Card,
@@ -52,6 +54,7 @@ import {
 import { TableSkeleton } from "@/components/skeletons";
 import { EmptyState } from "@/components/ui/empty-state";
 import { useModulePermission } from "@/context/PermissionContext";
+import { useToast } from "@/components/ToastProvider";
 import Link from "next/link";
 
 // Status Badge with Apple HIG styling
@@ -124,6 +127,7 @@ const formatTime = (dateString?: string | null) => {
 
 export default function AttendanceHubPage() {
   const queryClient = useQueryClient();
+  const { toast } = useToast();
   const canEdit = useModulePermission("attendance", "edit");
   const canView = useModulePermission("attendance", "view");
   const isPrivileged = canEdit || canView;
@@ -149,6 +153,17 @@ export default function AttendanceHubPage() {
   const [regularizeReason, setRegularizeReason] = useState("");
   const [regularizeError, setRegularizeError] = useState("");
   const [regularizeSuccess, setRegularizeSuccess] = useState("");
+
+  // Admin Fix / Re-issue Clock state
+  const [fixRecord, setFixRecord] = useState<any>(null);
+  const [fixCheckIn, setFixCheckIn] = useState("09:00");
+  const [fixCheckOut, setFixCheckOut] = useState("18:00");
+  const [fixStatus, setFixStatus] = useState("AUTO");
+  const [fixReason, setFixReason] = useState("");
+  const [fixError, setFixError] = useState("");
+  const [reissueRecord, setReissueRecord] = useState<any>(null);
+  const [reissueReason, setReissueReason] = useState("");
+  const [reissueError, setReissueError] = useState("");
 
   // 1. Fetch Personal Attendance History (My Attendance)
   const {
@@ -238,6 +253,119 @@ export default function AttendanceHubPage() {
       requestedCheckIn: checkInIso,
       requestedCheckOut: checkOutIso,
       reason: regularizeReason.trim(),
+    });
+  };
+
+  // Admin: set attendance for one employee (create or replace the day's record)
+  const fixMutation = useMutation({
+    mutationFn: async (payload: {
+      employeeId: string;
+      date: string;
+      checkInTime?: string;
+      checkOutTime?: string;
+      status?: string;
+      reason: string;
+    }) => adminAttendanceApi.setAttendance(payload),
+    onSuccess: (data: any) => {
+      queryClient.invalidateQueries({ queryKey: ["companyAttendanceRecords"] });
+      setFixError("");
+      setFixRecord(null);
+      setFixReason("");
+      toast({
+        title: "Attendance corrected",
+        description: data?.message || "The record was updated.",
+        variant: "success",
+      });
+    },
+    onError: (err: any) => {
+      setFixError(
+        err.response?.data?.message || "Failed to update attendance."
+      );
+    },
+  });
+
+  // Admin: re-issue (void) an employee's clock for the selected day
+  const reissueMutation = useMutation({
+    mutationFn: async (payload: {
+      employeeId: string;
+      date: string;
+      reason: string;
+    }) => adminAttendanceApi.reissueClock(payload),
+    onSuccess: (data: any) => {
+      queryClient.invalidateQueries({ queryKey: ["companyAttendanceRecords"] });
+      setReissueError("");
+      setReissueRecord(null);
+      setReissueReason("");
+      toast({
+        title: "Clock re-issued",
+        description: data?.message || "The employee can now clock in again.",
+        variant: "success",
+      });
+    },
+    onError: (err: any) => {
+      setReissueError(
+        err.response?.data?.message || "Failed to re-issue clock."
+      );
+    },
+  });
+
+  const openFixDialog = (record: any) => {
+    setFixError("");
+    setFixRecord(record);
+    setFixStatus("AUTO");
+    setFixReason("");
+    setFixCheckIn(
+      record.checkInTime
+        ? new Date(record.checkInTime).toLocaleTimeString("en-GB", {
+            hour: "2-digit",
+            minute: "2-digit",
+            hour12: false,
+          })
+        : "09:00"
+    );
+    setFixCheckOut(
+      record.checkOutTime
+        ? new Date(record.checkOutTime).toLocaleTimeString("en-GB", {
+            hour: "2-digit",
+            minute: "2-digit",
+            hour12: false,
+          })
+        : "18:00"
+    );
+  };
+
+  const handleFixSubmit = () => {
+    setFixError("");
+    if (!fixReason.trim()) {
+      setFixError("A reason is required (stored on the audit trail).");
+      return;
+    }
+    const checkInIso = fixCheckIn
+      ? `${selectedDate}T${fixCheckIn}:00`
+      : undefined;
+    const checkOutIso = fixCheckOut
+      ? `${selectedDate}T${fixCheckOut}:00`
+      : undefined;
+    fixMutation.mutate({
+      employeeId: fixRecord.employeeId,
+      date: selectedDate,
+      checkInTime: fixStatus === "ABSENT" || fixStatus === "ON_LEAVE" ? undefined : checkInIso,
+      checkOutTime: fixStatus === "ABSENT" || fixStatus === "ON_LEAVE" ? undefined : checkOutIso,
+      status: fixStatus === "AUTO" ? undefined : fixStatus,
+      reason: fixReason.trim(),
+    });
+  };
+
+  const handleReissueSubmit = () => {
+    setReissueError("");
+    if (!reissueReason.trim()) {
+      setReissueError("Please enter the reason for re-issuing the clock.");
+      return;
+    }
+    reissueMutation.mutate({
+      employeeId: reissueRecord.employeeId,
+      date: selectedDate,
+      reason: reissueReason.trim(),
     });
   };
 
@@ -537,6 +665,7 @@ export default function AttendanceHubPage() {
                           <TableHead>Work Hours</TableHead>
                           <TableHead>Overtime</TableHead>
                           <TableHead>Verification</TableHead>
+                          {canEdit && <TableHead className="text-right">Actions</TableHead>}
                         </TableRow>
                       </TableHeader>
                       <TableBody>
@@ -605,6 +734,37 @@ export default function AttendanceHubPage() {
                             <TableCell>
                               {getVerificationBadge(record.verificationMethod)}
                             </TableCell>
+
+                            {canEdit && (
+                              <TableCell className="text-right">
+                                <div className="flex justify-end gap-1.5">
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    className="h-8 px-2.5 text-xs"
+                                    onClick={() => openFixDialog(record)}
+                                    title="Fix attendance (set exact in/out times)"
+                                  >
+                                    <Wrench className="w-3.5 h-3.5 mr-1" />
+                                    Fix
+                                  </Button>
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    className="h-8 px-2.5 text-xs text-amber-700 border-amber-200 hover:bg-amber-50"
+                                    onClick={() => {
+                                      setReissueRecord(record);
+                                      setReissueReason("");
+                                      setReissueError("");
+                                    }}
+                                    title="Void this day's clock so the employee can punch again"
+                                  >
+                                    <RotateCcw className="w-3.5 h-3.5 mr-1" />
+                                    Re-issue
+                                  </Button>
+                                </div>
+                              </TableCell>
+                            )}
                           </TableRow>
                         ))}
                       </TableBody>
@@ -615,6 +775,154 @@ export default function AttendanceHubPage() {
             </Card>
           </TabsContent>
         )}
+
+        {/* ADMIN: FIX ATTENDANCE DIALOG */}
+        <Dialog open={fixRecord !== null} onOpenChange={(o) => !o && setFixRecord(null)}>
+          <DialogContent className="sm:max-w-md">
+            <DialogHeader>
+              <DialogTitle className="flex items-center gap-2">
+                <Wrench className="w-4 h-4 text-primary" />
+                Fix Attendance
+              </DialogTitle>
+              <DialogDescription>
+                Set exact in/out times for{" "}
+                <span className="font-semibold text-foreground">
+                  {fixRecord?.name}
+                </span>{" "}
+                on {selectedDate}. Hours, late flag and status are recomputed
+                automatically and the employee is notified.
+              </DialogDescription>
+            </DialogHeader>
+            <div className="space-y-3 py-1">
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="text-xs font-medium text-muted-foreground">
+                    Check In
+                  </label>
+                  <Input
+                    type="time"
+                    value={fixCheckIn}
+                    onChange={(e) => setFixCheckIn(e.target.value)}
+                    className="mt-1"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-medium text-muted-foreground">
+                    Check Out
+                  </label>
+                  <Input
+                    type="time"
+                    value={fixCheckOut}
+                    onChange={(e) => setFixCheckOut(e.target.value)}
+                    className="mt-1"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="text-xs font-medium text-muted-foreground">
+                  Status
+                </label>
+                <select
+                  value={fixStatus}
+                  onChange={(e) => setFixStatus(e.target.value)}
+                  className="mt-1 w-full h-9 rounded-md border border-input bg-background px-3 text-sm"
+                >
+                  <option value="AUTO">Auto (derive from times)</option>
+                  <option value="PRESENT">Force Present</option>
+                  <option value="LATE">Force Late</option>
+                  <option value="HALF_DAY">Force Half Day</option>
+                  <option value="ABSENT">Mark Absent</option>
+                  <option value="ON_LEAVE">Mark On Leave</option>
+                </select>
+              </div>
+              <div>
+                <label className="text-xs font-medium text-muted-foreground">
+                  Reason (audit trail) *
+                </label>
+                <Input
+                  value={fixReason}
+                  onChange={(e) => setFixReason(e.target.value)}
+                  placeholder="e.g. Missed punch — biometric device offline"
+                  className="mt-1"
+                />
+              </div>
+              {fixError && (
+                <p className="text-xs text-rose-600">{fixError}</p>
+              )}
+            </div>
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setFixRecord(null)}>
+                Cancel
+              </Button>
+              <Button
+                onClick={handleFixSubmit}
+                disabled={fixMutation.isPending}
+              >
+                {fixMutation.isPending ? "Saving..." : "Save Correction"}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+
+        {/* ADMIN: RE-ISSUE CLOCK DIALOG */}
+        <Dialog
+          open={reissueRecord !== null}
+          onOpenChange={(o) => !o && setReissueRecord(null)}
+        >
+          <DialogContent className="sm:max-w-md">
+            <DialogHeader>
+              <DialogTitle className="flex items-center gap-2">
+                <RotateCcw className="w-4 h-4 text-amber-600" />
+                Re-issue Clock
+              </DialogTitle>
+              <DialogDescription>
+                This voids{" "}
+                <span className="font-semibold text-foreground">
+                  {reissueRecord?.name}
+                </span>
+                {"'"}s clock for {selectedDate} so they can clock in again.
+                The removed record and your reason are kept in the audit
+                trail.
+              </DialogDescription>
+            </DialogHeader>
+            <div className="space-y-3 py-1">
+              <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-800">
+                {reissueRecord?.status !== "ABSENT" &&
+                String(reissueRecord?.id || "").startsWith("virt-")
+                  ? "No existing clock record for this day — the employee can clock in normally."
+                  : "The existing record will be deleted. If the employee is currently clocked in, their active session is also cleared."}
+              </div>
+              <div>
+                <label className="text-xs font-medium text-muted-foreground">
+                  Reason (audit trail) *
+                </label>
+                <Input
+                  value={reissueReason}
+                  onChange={(e) => setReissueReason(e.target.value)}
+                  placeholder="e.g. Admin misclick — wrong person marked"
+                  className="mt-1"
+                />
+              </div>
+              {reissueError && (
+                <p className="text-xs text-rose-600">{reissueError}</p>
+              )}
+            </div>
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setReissueRecord(null)}>
+                Cancel
+              </Button>
+              <Button
+                onClick={handleReissueSubmit}
+                disabled={reissueMutation.isPending}
+                className="bg-amber-600 hover:bg-amber-700 text-white"
+              >
+                {reissueMutation.isPending
+                  ? "Re-issuing..."
+                  : "Void & Re-issue Clock"}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
 
         {/* ========================================================================= */}
         {/* TAB 2: MY ATTENDANCE (PERSONAL 30-DAY LOG) */}

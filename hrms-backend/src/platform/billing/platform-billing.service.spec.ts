@@ -1,6 +1,14 @@
+jest.mock('../../common/pdf/tax-invoice-pdf', () => ({
+  renderTaxInvoicePdf: jest.fn(() => Buffer.from('%PDF-1.4 mock-invoice')),
+}));
+jest.mock('../../common/pdf/pdf.util', () => ({
+  loadLogoBuffer: jest.fn(async () => null),
+}));
 import { Test, TestingModule } from '@nestjs/testing';
 import { PlatformBillingService } from './platform-billing.service';
 import { PrismaService } from '../../prisma/prisma.service';
+import { PlatformSettingsService } from '../settings/platform-settings.service';
+import { SubscriptionGuard } from '../subscriptions/guards/subscription.guard';
 
 describe('PlatformBillingService', () => {
   let service: PlatformBillingService;
@@ -36,6 +44,9 @@ describe('PlatformBillingService', () => {
       subscription: {
         update: jest.fn().mockResolvedValue({ id: 'sub-1', status: 'ACTIVE' }),
       },
+      systemConfig: {
+        findUnique: jest.fn().mockResolvedValue({ invoicePrefix: 'INV' }),
+      },
       platformAuditLog: {
         create: jest.fn().mockResolvedValue({}),
       },
@@ -45,6 +56,22 @@ describe('PlatformBillingService', () => {
       providers: [
         PlatformBillingService,
         { provide: PrismaService, useValue: prisma },
+        {
+          provide: SubscriptionGuard,
+          useValue: { assert: jest.fn().mockResolvedValue(undefined), invalidate: jest.fn() },
+        },
+        {
+          provide: PlatformSettingsService,
+          useValue: {
+            getConfig: jest.fn().mockResolvedValue({
+              trialDays: 0,
+              freemiumMonths: 3,
+              freemiumMaxUsers: 5,
+              pricePerUserPerMonth: 49,
+              annualBilling: true,
+            }),
+          },
+        },
       ],
     }).compile();
 

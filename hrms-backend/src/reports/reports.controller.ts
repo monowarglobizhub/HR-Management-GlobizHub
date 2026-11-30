@@ -295,7 +295,7 @@ export class ReportsController {
         const { rows, totals } = await this.reports.payroll(companyId, range);
         return [
           {
-            title: `Payroll — ${range.label} (net total ${totals.net.toLocaleString('en-IN')} across ${totals.count} record(s))`,
+            title: `Payroll — ${range.label} (net total \u20B9${totals.net.toLocaleString('en-IN')} across ${totals.count} record(s))`,
             columns: [
               { key: 'code', label: 'Employee ID' },
               { key: 'name', label: 'Name' },

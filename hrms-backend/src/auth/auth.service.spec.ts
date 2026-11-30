@@ -6,10 +6,17 @@ import { EmailService } from '../email/email.service';
 import { AuditService } from '../audit/audit.service';
 import * as bcrypt from 'bcrypt';
 import * as crypto from 'crypto';
+import { PlatformSettingsService } from '../platform/settings/platform-settings.service';
+import { SubscriptionLimitsService } from '../platform/subscriptions/subscription-limits.service';
+import { UserService } from '../user/user.service';
 
 describe('AuthService', () => {
   let service: AuthService;
   const prisma = {
+    user: {
+      findUnique: jest.fn().mockResolvedValue(null),
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+    },
     employee: {
       findUnique: jest.fn(),
       findFirst: jest.fn(),
@@ -61,7 +68,37 @@ describe('AuthService', () => {
           provide: AuditService,
           useValue: auditService,
         },
-      ],
+        {
+          provide: PlatformSettingsService,
+          useValue: {
+            getConfig: jest.fn().mockResolvedValue({
+              trialDays: 0,
+              freemiumMonths: 3,
+              freemiumMaxUsers: 5,
+              pricePerUserPerMonth: 49,
+              annualBilling: true,
+            }),
+          },
+        },
+              {
+          provide: SubscriptionLimitsService,
+          useValue: {
+            assertCanAddUsers: jest.fn().mockResolvedValue(undefined),
+            assertEmailAllowedForOrg: jest.fn().mockResolvedValue(undefined),
+            assertModuleAllowed: jest.fn().mockResolvedValue(undefined),
+            sanitizeAssignableRole: jest.fn((r: string) => r),
+            chargeNewSeats: jest.fn().mockResolvedValue(undefined),
+            getUsageInfo: jest.fn().mockResolvedValue({ currentUsers: 1, maxUsers: 5, canAdd: true }),
+          },
+        },
+        {
+          provide: UserService,
+          useValue: {
+            syncForPlatformUser: jest.fn().mockResolvedValue(undefined),
+            syncForEmployee: jest.fn().mockResolvedValue(undefined),
+          },
+        },
+],
     }).compile();
 
     service = module.get<AuthService>(AuthService);

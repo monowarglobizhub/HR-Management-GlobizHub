@@ -20,6 +20,10 @@ import { ClockInDto } from './dto/clock-in.dto';
 import { RequestCorrectionDto } from './dto/request-correction.dto';
 import { ReviewCorrectionDto } from './dto/review-correction.dto';
 import { QueryAttendanceRecordsDto } from './dto/query-attendance-records.dto';
+import {
+  AdminSetAttendanceDto,
+  AdminReissueClockDto,
+} from './dto/admin-attendance.dto';
 
 @Controller('attendance')
 @UseGuards(AuthGuard, PermissionsGuard)
@@ -123,6 +127,66 @@ export class AttendanceController {
       req.user.companyId,
       dto.status,
       dto.note || dto.reviewerNote || dto.reviewNote,
+    );
+  }
+
+  // ==========================================
+  // ADMIN MANUAL ATTENDANCE / RE-ISSUE CLOCK
+  // Fixes missed punches & admin misclicks for any organisation:
+  //  - POST /attendance/admin/manual        → set one day's attendance
+  //  - PATCH /attendance/admin/records/:id  → edit an existing record
+  //  - POST /attendance/admin/reissue-clock → void a day's clock (employee can punch again)
+  //  - GET  /attendance/admin/audit/:employeeId → correction audit trail
+  // ==========================================
+  @Post('admin/manual')
+  @RequirePermissions('attendance.manage')
+  async adminSetAttendance(@Request() req, @Body() dto: AdminSetAttendanceDto) {
+    return this.attendanceService.adminSetAttendance(
+      req.user.sub,
+      req.user.companyId,
+      dto,
+    );
+  }
+
+  @Patch('admin/records/:id')
+  @RequirePermissions('attendance.manage')
+  async adminUpdateAttendance(
+    @Request() req,
+    @Param('id') id: string,
+    @Body() dto: AdminSetAttendanceDto,
+  ) {
+    return this.attendanceService.adminUpdateAttendance(
+      req.user.sub,
+      req.user.companyId,
+      id,
+      {
+        checkInTime: dto.checkInTime,
+        checkOutTime: dto.checkOutTime,
+        status: dto.status,
+        reason: dto.reason,
+      },
+    );
+  }
+
+  @Post('admin/reissue-clock')
+  @RequirePermissions('attendance.manage')
+  async adminReissueClock(
+    @Request() req,
+    @Body() dto: AdminReissueClockDto,
+  ) {
+    return this.attendanceService.adminReissueClock(
+      req.user.sub,
+      req.user.companyId,
+      dto,
+    );
+  }
+
+  @Get('admin/audit/:employeeId')
+  @RequirePermissions('attendance.manage')
+  async adminAuditTrail(@Request() req, @Param('employeeId') employeeId: string) {
+    return this.attendanceService.adminAttendanceAuditTrail(
+      req.user.companyId,
+      employeeId,
     );
   }
 

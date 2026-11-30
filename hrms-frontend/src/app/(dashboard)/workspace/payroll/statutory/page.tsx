@@ -705,19 +705,19 @@ export default function StatutoryCompliancePage() {
                 <div className="p-4 bg-indigo-50/50 rounded-xl border border-indigo-100">
                   <span className="text-xs font-semibold text-indigo-700 uppercase">EPF (Employee Share)</span>
                   <div className="text-2xl font-bold text-indigo-950 mt-1">12.00%</div>
-                  <p className="text-xs text-slate-500 mt-1">Capped at ₹15,000 monthly wage ceiling (₹1,800 max)</p>
+                  <p className="text-xs text-slate-500 mt-1">Capped at ₹25,000 monthly wage ceiling (₹3,000 max) — revised w.e.f. 17 Sep 2026</p>
                 </div>
 
                 <div className="p-4 bg-indigo-50/50 rounded-xl border border-indigo-100">
                   <span className="text-xs font-semibold text-indigo-700 uppercase">EPS (Pension - Employer)</span>
                   <div className="text-2xl font-bold text-indigo-950 mt-1">8.33%</div>
-                  <p className="text-xs text-slate-500 mt-1">Capped at ₹1,250 max (Zero for age &gt;= 58)</p>
+                  <p className="text-xs text-slate-500 mt-1">Capped at ₹2,083 max (Zero for age &gt;= 58)</p>
                 </div>
 
                 <div className="p-4 bg-indigo-50/50 rounded-xl border border-indigo-100">
                   <span className="text-xs font-semibold text-indigo-700 uppercase">EDLI (Insurance - Employer)</span>
                   <div className="text-2xl font-bold text-indigo-950 mt-1">0.50%</div>
-                  <p className="text-xs text-slate-500 mt-1">Capped at ₹75 max (0.5% of ₹15,000)</p>
+                  <p className="text-xs text-slate-500 mt-1">Capped at ₹125 max (0.5% of ₹25,000)</p>
                 </div>
 
                 <div className="p-4 bg-indigo-50/50 rounded-xl border border-indigo-100">

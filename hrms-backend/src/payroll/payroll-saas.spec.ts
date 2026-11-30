@@ -57,6 +57,9 @@ describe('Payroll SaaS Enterprise Features', () => {
     employeeTaxDeclaration: {
       findFirst: jest.fn().mockResolvedValue(null),
     },
+    subscription: {
+      findUnique: jest.fn().mockResolvedValue(null),
+    },
     employeeLoan: {
       findFirst: jest.fn().mockResolvedValue(null),
     },
@@ -65,7 +68,11 @@ describe('Payroll SaaS Enterprise Features', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     reflector = new Reflector();
-    tierGuard = new PayrollTierGuard(reflector, mockPrisma);
+    tierGuard = new PayrollTierGuard(
+      reflector,
+      mockPrisma,
+      { getUsageInfo: jest.fn().mockResolvedValue({ currentEmployees: 10 }) } as any,
+    );
     batchQueueService = new PayrollBatchQueueService(mockPrisma, null as any);
     payrollService = new PayrollService(
       mockPrisma,
@@ -216,8 +223,8 @@ describe('Payroll SaaS Enterprise Features', () => {
     };
 
     it('allows access to Starter features for Normal plan', async () => {
-      mockPrisma.company.findUnique.mockResolvedValue({
-        subscription: 'NORMAL',
+      mockPrisma.subscription.findUnique.mockResolvedValue({
+        plan: { code: 'PLAN_STARTER' },
       });
       const context = createMockContext('NORMAL', PayrollFeatureTier.STARTER);
 
@@ -226,8 +233,8 @@ describe('Payroll SaaS Enterprise Features', () => {
     });
 
     it('blocks Normal (Starter) plan from accessing Growth statutory returns', async () => {
-      mockPrisma.company.findUnique.mockResolvedValue({
-        subscription: 'NORMAL',
+      mockPrisma.subscription.findUnique.mockResolvedValue({
+        plan: { code: 'PLAN_STARTER' },
       });
       const context = createMockContext('NORMAL', PayrollFeatureTier.GROWTH);
 
@@ -237,7 +244,9 @@ describe('Payroll SaaS Enterprise Features', () => {
     });
 
     it('allows Pro (Growth) plan to access Statutory returns', async () => {
-      mockPrisma.company.findUnique.mockResolvedValue({ subscription: 'PRO' });
+      mockPrisma.subscription.findUnique.mockResolvedValue({
+        plan: { code: 'PLAN_PRO' },
+      });
       const context = createMockContext('PRO', PayrollFeatureTier.GROWTH);
 
       const canActivate = await tierGuard.canActivate(context);
@@ -245,7 +254,9 @@ describe('Payroll SaaS Enterprise Features', () => {
     });
 
     it('blocks Pro (Growth) plan from accessing Enterprise JV and Form 24Q export', async () => {
-      mockPrisma.company.findUnique.mockResolvedValue({ subscription: 'PRO' });
+      mockPrisma.subscription.findUnique.mockResolvedValue({
+        plan: { code: 'PLAN_PRO' },
+      });
       const context = createMockContext('PRO', PayrollFeatureTier.ENTERPRISE);
 
       await expect(tierGuard.canActivate(context)).rejects.toThrow(
@@ -254,8 +265,8 @@ describe('Payroll SaaS Enterprise Features', () => {
     });
 
     it('allows Enterprise plan to access all advanced payroll capabilities', async () => {
-      mockPrisma.company.findUnique.mockResolvedValue({
-        subscription: 'ENTERPRISE',
+      mockPrisma.subscription.findUnique.mockResolvedValue({
+        plan: { code: 'PLAN_ENTERPRISE' },
       });
       const context = createMockContext(
         'ENTERPRISE',
@@ -266,17 +277,24 @@ describe('Payroll SaaS Enterprise Features', () => {
       expect(canActivate).toBe(true);
     });
 
-    it('grants full preview access during Free Trial', async () => {
-      mockPrisma.company.findUnique.mockResolvedValue({
-        subscription: 'FREE_TRIAL',
+    it('freemium (PLAN_FREE) can access Starter features but is blocked from Enterprise', async () => {
+      mockPrisma.subscription.findUnique.mockResolvedValue({
+        plan: { code: 'PLAN_FREE' },
       });
-      const context = createMockContext(
-        'FREE_TRIAL',
+
+      const starter = createMockContext(
+        'FREE',
+        PayrollFeatureTier.STARTER,
+      );
+      expect(await tierGuard.canActivate(starter)).toBe(true);
+
+      const enterprise = createMockContext(
+        'FREE',
         PayrollFeatureTier.ENTERPRISE,
       );
-
-      const canActivate = await tierGuard.canActivate(context);
-      expect(canActivate).toBe(true);
+      await expect(tierGuard.canActivate(enterprise)).rejects.toThrow(
+        ForbiddenException,
+      );
     });
   });
 });

@@ -153,4 +153,28 @@ export const loansApi = {
     const res = await api.get(`/loans/${id}`);
     return res.data;
   },
+  // v3.7: full admin CRUD
+  update: async (
+    id: string,
+    dto: {
+      type?: string;
+      principalAmount?: number;
+      interestRate?: number;
+      tenureMonths?: number;
+      reason?: string;
+      deductionStartMonth?: number;
+      deductionStartYear?: number;
+    },
+  ): Promise<Loan> => {
+    const res = await api.patch(`/loans/${id}`, dto);
+    return res.data;
+  },
+  remove: async (id: string): Promise<{ message: string; deletedId: string }> => {
+    const res = await api.delete(`/loans/${id}`);
+    return res.data;
+  },
+  removeRepayment: async (id: string, repaymentId: string): Promise<Loan> => {
+    const res = await api.delete(`/loans/${id}/repayments/${repaymentId}`);
+    return res.data;
+  },
 };

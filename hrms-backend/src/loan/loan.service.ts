@@ -11,6 +11,7 @@ import { RazorpayService } from '../platform/billing/razorpay.service';
 import {
   LoanRepaymentDto,
   LoanRequestDto,
+  LoanUpdateDto,
   LoanSettingsDto,
 } from './dto/loan.dto';
 
@@ -279,6 +280,112 @@ export class LoanService {
       `${dto.type} of ${dto.principalAmount} over ${dto.tenureMonths} month(s) @ ${interestRate}% — EMI ${monthlyEmi}`,
     );
     return loan;
+  }
+
+  /**
+   * v3.7: admin edit of an existing loan. Recomputes EMI and outstanding
+   * balance; refused once the loan is settled or rejected.
+   */
+  async updateLoan(
+    companyId: string,
+    loanId: string,
+    dto: LoanUpdateDto,
+    actor: { id: string; role: string; name: string },
+  ) {
+    const loan = await this.assertAccess(companyId, loanId);
+    if (['PAID_OFF', 'REJECTED'].includes(loan.status)) {
+      throw new BadRequestException(
+        'Settled or rejected loans cannot be edited — delete them instead',
+      );
+    }
+
+    const principalAmount = dto.principalAmount ?? loan.principalAmount;
+    const interestRate = dto.interestRate ?? loan.interestRate;
+    const tenureMonths = dto.tenureMonths ?? loan.tenureMonths;
+    const monthlyEmi = this.computeEmi(principalAmount, interestRate, tenureMonths);
+    const remainingBalance = Math.max(0, round2(principalAmount - loan.totalPaid));
+
+    const updated = await this.prisma.employeeLoan.update({
+      where: { id: loan.id },
+      data: {
+        type: dto.type ?? loan.type,
+        principalAmount,
+        interestRate,
+        tenureMonths,
+        monthlyEmi,
+        remainingBalance,
+        reason: dto.reason ?? loan.reason,
+        deductionStartMonth: dto.deductionStartMonth ?? loan.deductionStartMonth,
+        deductionStartYear: dto.deductionStartYear ?? loan.deductionStartYear,
+      },
+    });
+    await this.log(
+      loan.id,
+      'UPDATED',
+      actor.id,
+      actor.name,
+      `Loan edited — principal ${principalAmount}, tenure ${tenureMonths}m @ ${interestRate}%, EMI ${monthlyEmi}`,
+    );
+    return updated;
+  }
+
+  /** v3.7: admin deletes a loan and its repayment history (cascade). */
+  async deleteLoan(
+    companyId: string,
+    loanId: string,
+    actor: { id: string; role: string; name: string },
+  ) {
+    const loan = await this.assertAccess(companyId, loanId);
+    await this.prisma.employeeLoan.delete({ where: { id: loan.id } });
+    return {
+      message: `Loan ${loan.type} (${loan.principalAmount}) for employee ${loan.employeeId} deleted with its ${loan.totalPaid > 0 ? 'repayment history' : 'record'}`,
+      deletedId: loan.id,
+    };
+  }
+
+  /**
+   * v3.7: admin removes a repayment entry (mis-recorded payroll deduction or
+   * manual receipt). Total paid / outstanding are recalculated and a
+   * PAID_OFF loan reopens when a balance reappears.
+   */
+  async deleteRepayment(
+    companyId: string,
+    loanId: string,
+    repaymentId: string,
+    actor: { id: string; role: string; name: string },
+  ) {
+    const loan = await this.assertAccess(companyId, loanId);
+    const repayment = await this.prisma.loanRepayment.findFirst({
+      where: { id: repaymentId, loanId: loan.id },
+    });
+    if (!repayment) throw new NotFoundException('Repayment not found');
+    if (repayment.status === 'WAIVED') {
+      throw new BadRequestException('Waived installments cannot be deleted');
+    }
+
+    await this.prisma.loanRepayment.delete({ where: { id: repayment.id } });
+
+    const agg = await this.prisma.loanRepayment.aggregate({
+      where: { loanId: loan.id, status: 'PAID' },
+      _sum: { amount: true },
+    });
+    const totalPaid = round2(agg._sum.amount ?? 0);
+    const remainingBalance = Math.max(0, round2(loan.principalAmount - totalPaid));
+    const status =
+      loan.status === 'PAID_OFF' && remainingBalance > 0 ? 'ACTIVE' : loan.status;
+
+    const updated = await this.prisma.employeeLoan.update({
+      where: { id: loan.id },
+      data: { totalPaid, remainingBalance, status },
+    });
+    await this.log(
+      loan.id,
+      'REPAYMENT_DELETED',
+      actor.id,
+      actor.name,
+      `Repayment of ${repayment.amount} (${repayment.method}) removed — outstanding ${remainingBalance}`,
+    );
+    return updated;
   }
 
   async approve(companyId: string, loanId: string, actor: { id: string; name: string }) {

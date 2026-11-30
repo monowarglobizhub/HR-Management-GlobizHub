@@ -42,8 +42,9 @@ export function calculateStateProfessionalTax(input: StatePtInput): number {
 
     case 'KARNATAKA':
     case 'KA': {
-      // Karnataka: <= 15,000: 0 | > 15,000: 200
-      return gross > 15000 ? 200 : 0;
+      // Karnataka (amendment effective Apr 2025): < 25,000: 0 | >= 25,000: 200 (Feb is 300)
+      if (gross < 25000) return 0;
+      return month === 2 ? 300 : 200;
     }
 
     case 'TELANGANA':

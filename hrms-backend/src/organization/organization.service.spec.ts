@@ -6,6 +6,7 @@ import {
   ForbiddenException,
   NotFoundException,
 } from '@nestjs/common';
+import { PlatformSettingsService } from '../platform/settings/platform-settings.service';
 
 describe('OrganizationService', () => {
   let service: OrganizationService;
@@ -55,6 +56,18 @@ describe('OrganizationService', () => {
       providers: [
         OrganizationService,
         { provide: PrismaService, useValue: prisma },
+        {
+          provide: PlatformSettingsService,
+          useValue: {
+            getConfig: jest.fn().mockResolvedValue({
+              trialDays: 0,
+              freemiumMonths: 3,
+              freemiumMaxUsers: 5,
+              pricePerUserPerMonth: 49,
+              annualBilling: true,
+            }),
+          },
+        },
       ],
     }).compile();
 

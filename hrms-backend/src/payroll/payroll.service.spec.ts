@@ -357,18 +357,18 @@ describe('PayrollService', () => {
 
       // Verify calculated values
       // Gross = 25000 + 15000 + 2000 = 42000
-      // EPF Wage capped at 15000
-      // EE 12% = 1800
-      // ER EPS 8.33% = 1250
-      // ER EPF diff = 1800 - 1250 = 550
+      // EPF Wage capped at 25,000 (statutory ceiling w.e.f. 17 Sep 2026)
+      // EE 12% = 3000
+      // ER EPS 8.33% = 2083
+      // ER EPF diff = 3000 - 2083 = 917
       // NCP days = 2
       expect(csv).toContain('100123456789');
       expect(csv).toContain('"Rahul Sharma"');
       expect(csv).toContain('42000'); // Gross Wages
-      expect(csv).toContain('15000'); // EPF Wages
-      expect(csv).toContain('1800'); // EE 12%
-      expect(csv).toContain('1250'); // ER EPS
-      expect(csv).toContain('550'); // ER Diff
+      expect(csv).toContain('25000'); // EPF Wages
+      expect(csv).toContain('3000'); // EE 12%
+      expect(csv).toContain('2083'); // ER EPS
+      expect(csv).toContain('917'); // ER Diff
       expect(csv).toContain('38500.00'); // Net Salary
     });
   });

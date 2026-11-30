@@ -2,6 +2,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { PlatformSubscriptionService } from './platform-subscription.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { NotFoundException, ConflictException } from '@nestjs/common';
+import { PlatformSettingsService } from '../../platform/settings/platform-settings.service';
 
 describe('PlatformSubscriptionService', () => {
   let service: PlatformSubscriptionService;
@@ -42,6 +43,18 @@ describe('PlatformSubscriptionService', () => {
       providers: [
         PlatformSubscriptionService,
         { provide: PrismaService, useValue: prisma },
+        {
+          provide: PlatformSettingsService,
+          useValue: {
+            getConfig: jest.fn().mockResolvedValue({
+              trialDays: 0,
+              freemiumMonths: 3,
+              freemiumMaxUsers: 5,
+              pricePerUserPerMonth: 49,
+              annualBilling: true,
+            }),
+          },
+        },
       ],
     }).compile();
 

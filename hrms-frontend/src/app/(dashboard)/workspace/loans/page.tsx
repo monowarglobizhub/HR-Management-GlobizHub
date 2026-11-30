@@ -17,6 +17,8 @@ import {
   History,
   CalendarClock,
   Settings2,
+  Pencil,
+  Trash2,
 } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -92,6 +94,19 @@ function LoansPageInner() {
   // repayment form
   const [repayAmount, setRepayAmount] = useState("");
   const [repayRef, setRepayRef] = useState("");
+  // v3.7: full admin CRUD
+  const [showEdit, setShowEdit] = useState(false);
+  const [editId, setEditId] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [editForm, setEditForm] = useState({
+    type: "SALARY_ADVANCE",
+    principalAmount: "",
+    interestRate: "0",
+    tenureMonths: "3",
+    deductionStartMonth: "",
+    deductionStartYear: "",
+    reason: "",
+  });
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -149,6 +164,88 @@ function LoansPageInner() {
     } catch (e: any) {
       toast({
         title: "Request failed",
+        description: e?.response?.data?.message ?? e?.message,
+        variant: "destructive",
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  /** v3.7: open the admin edit dialog prefilled with the loan's values. */
+  const openEdit = (l: Loan) => {
+    setEditId(l.id);
+    setEditForm({
+      type: l.type,
+      principalAmount: String(l.principalAmount),
+      interestRate: String(l.interestRate ?? 0),
+      tenureMonths: String(l.tenureMonths),
+      deductionStartMonth: l.deductionStartMonth ? String(l.deductionStartMonth) : "",
+      deductionStartYear: l.deductionStartYear ? String(l.deductionStartYear) : "",
+      reason: l.reason ?? "",
+    });
+    setShowEdit(true);
+  };
+
+  const submitEdit = async () => {
+    if (!editId) return;
+    setBusy(true);
+    try {
+      await loansApi.update(editId, {
+        type: editForm.type,
+        principalAmount: Number(editForm.principalAmount),
+        interestRate: Number(editForm.interestRate || 0),
+        tenureMonths: Number(editForm.tenureMonths),
+        deductionStartMonth: editForm.deductionStartMonth ? Number(editForm.deductionStartMonth) : undefined,
+        deductionStartYear: editForm.deductionStartYear ? Number(editForm.deductionStartYear) : undefined,
+        reason: editForm.reason || undefined,
+      });
+      toast({ title: "Loan updated" });
+      setShowEdit(false);
+      setEditId(null);
+      if (detail) setDetail(await loansApi.detail(editId));
+      load();
+    } catch (e: any) {
+      toast({
+        title: "Update failed",
+        description: e?.response?.data?.message ?? e?.message,
+        variant: "destructive",
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const removeLoan = async (id: string) => {
+    setBusy(true);
+    try {
+      const res = await loansApi.remove(id);
+      toast({ title: "Loan deleted", description: res?.message });
+      setConfirmDeleteId(null);
+      if (detail?.id === id) setDetail(null);
+      load();
+    } catch (e: any) {
+      toast({
+        title: "Delete failed",
+        description: e?.response?.data?.message ?? e?.message,
+        variant: "destructive",
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const removeRepayment = async (repaymentId: string) => {
+    if (!detail) return;
+    setBusy(true);
+    try {
+      const fresh = await loansApi.removeRepayment(detail.id, repaymentId);
+      setDetail(fresh);
+      toast({ title: "Repayment removed", description: "Totals recalculated" });
+      load();
+    } catch (e: any) {
+      toast({
+        title: "Could not remove repayment",
         description: e?.response?.data?.message ?? e?.message,
         variant: "destructive",
       });
@@ -250,7 +347,7 @@ function LoansPageInner() {
     const active = summary.find((s) => s.status === "ACTIVE");
     const paidOff = summary.find((s) => s.status === "PAID_OFF");
     return [
-      { label: "Pending requests", value: pending?.count ?? 0, sub: money(pending?.totalPrincipal ?? 0), icon: Clock, tone: "text-amber-500" },
+      { label: "Pending requests", value: pending?.count ?? 0, sub: money(pending?.totalPrincipal ?? 0), icon: Clock, tone: "text-amber-600" },
       { label: "Active loans", value: active?.count ?? 0, sub: `${money(active?.totalOutstanding ?? 0)} outstanding`, icon: PiggyBank, tone: "text-primary" },
       { label: "Closed loans", value: paidOff?.count ?? 0, sub: money(paidOff?.totalPrincipal ?? 0) + " disbursed", icon: CheckCircle2, tone: "text-emerald-500" },
       { label: "Repayments logged", value: loans.reduce((a, l) => a + (l.repaymentCount ?? 0), 0), sub: "payroll + manual + online", icon: History, tone: "text-muted-foreground" },
@@ -379,6 +476,18 @@ function LoansPageInner() {
                             <Send className="h-3.5 w-3.5 mr-1" />Disburse
                           </Button>
                         )}
+                        {isAdmin && !["PAID_OFF", "REJECTED"].includes(l.status) && (
+                          <Button size="sm" variant="ghost" className="h-7 w-7 p-0" title="Edit loan"
+                            onClick={() => openEdit(l)}>
+                            <Pencil className="h-3.5 w-3.5" />
+                          </Button>
+                        )}
+                        {isAdmin && (
+                          <Button size="sm" variant="ghost" className="h-7 w-7 p-0 text-destructive hover:text-destructive"
+                            title="Delete loan" onClick={() => setConfirmDeleteId(l.id)}>
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </Button>
+                        )}
                         <Button size="sm" variant="ghost" className="h-7 px-2.5 text-[11px]" onClick={() => openDetail(l.id)}>
                           Details
                         </Button>
@@ -450,6 +559,86 @@ function LoansPageInner() {
             <Button className="w-full" disabled={busy || !form.principalAmount} onClick={submitRequest}>
               {busy ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : <Plus className="h-4 w-4 mr-2" />}
               Submit request
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* v3.7: admin edit loan dialog */}
+      <Dialog open={showEdit} onOpenChange={(v) => { setShowEdit(v); if (!v) setEditId(null); }}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Edit loan</DialogTitle>
+          </DialogHeader>
+          <div className="grid grid-cols-2 gap-3">
+            <div className="col-span-2 space-y-1.5">
+              <Label>Type</Label>
+              <select
+                className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
+                value={editForm.type}
+                onChange={(e) => setEditForm({ ...editForm, type: e.target.value })}
+              >
+                <option value="SALARY_ADVANCE">Salary advance</option>
+                <option value="PERSONAL_LOAN">Personal loan</option>
+                <option value="EMERGENCY_LOAN">Emergency loan</option>
+              </select>
+            </div>
+            <div className="space-y-1.5">
+              <Label>Principal (₹) *</Label>
+              <Input type="number" value={editForm.principalAmount}
+                onChange={(e) => setEditForm({ ...editForm, principalAmount: e.target.value })} />
+            </div>
+            <div className="space-y-1.5">
+              <Label>Tenure (months) *</Label>
+              <Input type="number" min="1" value={editForm.tenureMonths}
+                onChange={(e) => setEditForm({ ...editForm, tenureMonths: e.target.value })} />
+            </div>
+            <div className="space-y-1.5">
+              <Label>Interest % p.a.</Label>
+              <Input type="number" min="0" value={editForm.interestRate}
+                onChange={(e) => setEditForm({ ...editForm, interestRate: e.target.value })} />
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <div className="space-y-1.5">
+                <Label>Start month</Label>
+                <Input type="number" min="1" max="12" placeholder="1-12" value={editForm.deductionStartMonth}
+                  onChange={(e) => setEditForm({ ...editForm, deductionStartMonth: e.target.value })} />
+              </div>
+              <div className="space-y-1.5">
+                <Label>Start year</Label>
+                <Input type="number" placeholder="2026" value={editForm.deductionStartYear}
+                  onChange={(e) => setEditForm({ ...editForm, deductionStartYear: e.target.value })} />
+              </div>
+            </div>
+            <div className="col-span-2 space-y-1.5">
+              <Label>Note / reason</Label>
+              <Input value={editForm.reason}
+                onChange={(e) => setEditForm({ ...editForm, reason: e.target.value })} />
+            </div>
+            <p className="col-span-2 text-[11px] text-muted-foreground">
+              EMI and outstanding balance are recalculated automatically when principal, rate or tenure change.
+            </p>
+          </div>
+          <Button className="w-full" disabled={busy || !editForm.principalAmount || !editForm.tenureMonths} onClick={submitEdit}>
+            {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : "Save changes"}
+          </Button>
+        </DialogContent>
+      </Dialog>
+
+      {/* v3.7: admin delete confirmation */}
+      <Dialog open={!!confirmDeleteId} onOpenChange={(v) => !v && setConfirmDeleteId(null)}>
+        <DialogContent className="sm:max-w-sm">
+          <DialogHeader>
+            <DialogTitle>Delete this loan?</DialogTitle>
+          </DialogHeader>
+          <p className="text-sm text-muted-foreground">
+            The loan and its repayment history will be permanently removed. Payroll will stop deducting the EMI. This cannot be undone.
+          </p>
+          <div className="flex justify-end gap-2">
+            <Button variant="outline" size="sm" onClick={() => setConfirmDeleteId(null)}>Cancel</Button>
+            <Button variant="destructive" size="sm" disabled={busy}
+              onClick={() => confirmDeleteId && removeLoan(confirmDeleteId)}>
+              <Trash2 className="h-3.5 w-3.5 mr-1.5" />Delete loan
             </Button>
           </div>
         </DialogContent>
@@ -581,6 +770,18 @@ function LoansPageInner() {
                     <Wallet className="h-4 w-4 mr-1.5" />Pay online (Razorpay)
                   </Button>
                 )}
+                {isAdmin && !["PAID_OFF", "REJECTED"].includes(detail.status) && (
+                  <Button size="sm" variant="outline" disabled={busy} onClick={() => { setDetail(null); openEdit(detail); }}>
+                    <Pencil className="h-4 w-4 mr-1.5" />Edit
+                  </Button>
+                )}
+                {isAdmin && (
+                  <Button size="sm" variant="outline" disabled={busy}
+                    className="text-destructive hover:text-destructive"
+                    onClick={() => { setConfirmDeleteId(detail.id); }}>
+                    <Trash2 className="h-4 w-4 mr-1.5" />Delete
+                  </Button>
+                )}
               </div>
 
               {/* Manual repayment (admin) */}
@@ -651,6 +852,17 @@ function LoansPageInner() {
                           <Badge variant="outline" className="text-[10px] px-1.5 py-0">{r.method}</Badge>
                           {r.reference && <span className="hidden sm:inline font-mono text-[10px]">{r.reference}</span>}
                           {dateFmt(r.repaymentDate)}
+                          {isAdmin && r.status !== "WAIVED" && (
+                            <button
+                              type="button"
+                              title="Remove this repayment entry (totals recalculated)"
+                              className="rounded p-1 text-destructive hover:bg-destructive/10 disabled:opacity-50"
+                              disabled={busy}
+                              onClick={() => removeRepayment(r.id)}
+                            >
+                              <Trash2 className="h-3 w-3" />
+                            </button>
+                          )}
                         </div>
                       </div>
                     ))}

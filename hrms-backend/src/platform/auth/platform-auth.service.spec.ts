@@ -4,6 +4,7 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { JwtService } from '@nestjs/jwt';
 import { UnauthorizedException, ConflictException } from '@nestjs/common';
 import * as bcrypt from 'bcrypt';
+import { UserService } from '../../user/user.service';
 
 describe('PlatformAuthService', () => {
   let service: PlatformAuthService;
@@ -12,6 +13,10 @@ describe('PlatformAuthService', () => {
 
   beforeEach(async () => {
     prisma = {
+      user: {
+        findUnique: jest.fn().mockResolvedValue(null),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      },
       platformUser: {
         findUnique: jest.fn(),
         create: jest.fn(),
@@ -32,6 +37,13 @@ describe('PlatformAuthService', () => {
         PlatformAuthService,
         { provide: PrismaService, useValue: prisma },
         { provide: JwtService, useValue: jwt },
+        {
+          provide: UserService,
+          useValue: {
+            syncForPlatformUser: jest.fn().mockResolvedValue(undefined),
+            syncForEmployee: jest.fn().mockResolvedValue(undefined),
+          },
+        },
       ],
     }).compile();
 

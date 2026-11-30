@@ -1,8 +1,10 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   Param,
+  Patch,
   Post,
   Put,
   Query,
@@ -18,6 +20,7 @@ import {
   LoanRepaymentDto,
   LoanRequestDto,
   LoanSettingsDto,
+  LoanUpdateDto,
 } from './dto/loan.dto';
 
 /**
@@ -99,6 +102,38 @@ export class LoanController {
   @RequirePermissions('payroll.manage')
   repay(@Request() req, @Param('id') id: string, @Body() dto: LoanRepaymentDto) {
     return this.loans.repay(req.user.companyId, id, dto, this.actor(req));
+  }
+
+  // ---------- v3.7: full admin CRUD ----------
+  @Patch(':id')
+  @RequirePermissions('payroll.manage')
+  update(
+    @Request() req,
+    @Param('id') id: string,
+    @Body() dto: LoanUpdateDto,
+  ) {
+    return this.loans.updateLoan(req.user.companyId, id, dto, this.actor(req));
+  }
+
+  @Delete(':id')
+  @RequirePermissions('payroll.manage')
+  remove(@Request() req, @Param('id') id: string) {
+    return this.loans.deleteLoan(req.user.companyId, id, this.actor(req));
+  }
+
+  @Delete(':id/repayments/:repaymentId')
+  @RequirePermissions('payroll.manage')
+  removeRepayment(
+    @Request() req,
+    @Param('id') id: string,
+    @Param('repaymentId') repaymentId: string,
+  ) {
+    return this.loans.deleteRepayment(
+      req.user.companyId,
+      id,
+      repaymentId,
+      this.actor(req),
+    );
   }
 
   // ---------- Razorpay online repayment ----------

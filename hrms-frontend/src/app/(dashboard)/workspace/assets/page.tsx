@@ -403,7 +403,7 @@ function AssetsPageInner() {
 
   return (
     <ModuleGate moduleKey="assets">
-      <div className="space-y-4">
+      <div className="p-4 md:p-8 max-w-6xl mx-auto space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
             <div className="rounded-xl bg-primary/10 p-2.5">

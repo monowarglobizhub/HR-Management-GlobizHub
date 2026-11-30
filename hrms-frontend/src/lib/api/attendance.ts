@@ -65,3 +65,52 @@ export const attendanceApi = {
   },
 };
 
+
+// ==========================================
+// ADMIN MANUAL ATTENDANCE / RE-ISSUE CLOCK
+// ==========================================
+
+export const adminAttendanceApi = {
+  /** Create or fully set one employee's attendance for one date */
+  setAttendance: async (payload: {
+    employeeId: string;
+    date: string;
+    checkInTime?: string;
+    checkOutTime?: string;
+    status?: string;
+    reason: string;
+  }) => {
+    const res = await api.post("/attendance/admin/manual", payload);
+    return res.data;
+  },
+
+  /** Edit an existing attendance record by id */
+  updateAttendance: async (
+    id: string,
+    payload: {
+      checkInTime?: string;
+      checkOutTime?: string;
+      status?: string;
+      reason: string;
+    }
+  ) => {
+    const res = await api.patch(`/attendance/admin/records/${id}`, payload);
+    return res.data;
+  },
+
+  /** Void an employee's clock for one day so they can clock in again */
+  reissueClock: async (payload: {
+    employeeId: string;
+    date?: string;
+    reason: string;
+  }) => {
+    const res = await api.post("/attendance/admin/reissue-clock", payload);
+    return res.data;
+  },
+
+  /** Correction audit trail for one employee */
+  auditTrail: async (employeeId: string) => {
+    const res = await api.get(`/attendance/admin/audit/${employeeId}`);
+    return res.data;
+  },
+};

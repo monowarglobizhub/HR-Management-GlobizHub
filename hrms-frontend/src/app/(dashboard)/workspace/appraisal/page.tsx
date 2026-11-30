@@ -95,7 +95,7 @@ const RatingStars = ({
       >
         <Star
           className={`h-5 w-5 ${
-            value && s <= value ? "fill-amber-400 text-amber-400" : "text-muted-foreground/40"
+            value && s <= value ? "fill-amber-500 text-amber-500" : "text-muted-foreground/40"
           }`}
         />
       </button>
@@ -497,7 +497,7 @@ function AppraisalPageInner() {
 
   return (
     <ModuleGate moduleKey="appraisal">
-      <div className="space-y-4">
+      <div className="p-4 md:p-8 max-w-6xl mx-auto space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
             <div className="rounded-xl bg-primary/10 p-2.5">
@@ -871,7 +871,7 @@ function AppraisalPageInner() {
                       </span>
                       {myData.feedback.averageRating != null && (
                         <span className="flex items-center gap-1">
-                          <Star className="h-4 w-4 fill-amber-400 text-amber-400" />
+                          <Star className="h-4 w-4 fill-amber-500 text-amber-500" />
                           avg {myData.feedback.averageRating} / 5
                         </span>
                       )}

@@ -304,7 +304,7 @@ export default function EmployeePayslipPage() {
                       {taxForm.regime === "NEW" && <CheckCircle2 className="w-5 h-5 text-indigo-600" />}
                     </div>
                     <p className="text-xs text-slate-500 mt-1">
-                      Lower tax slab rates, ₹75,000 standard deduction. Zero tax up to ₹7,75,000 annual gross salary. No investment proofs required.
+                      Lower tax slab rates, ₹75,000 standard deduction. Zero tax up to ₹12,75,000 annual gross salary (₹12,00,000 taxable + marginal relief above). No investment proofs required.
                     </p>
                   </div>
 

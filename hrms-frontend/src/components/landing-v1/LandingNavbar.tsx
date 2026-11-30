@@ -2,8 +2,8 @@
 
 import { useState, useEffect } from "react";
 import Link from "next/link";
-import Image from "next/image";
 import { Button } from "@/components/ui/button";
+import Logo from "@/components/brand/Logo";
 import {
   Menu,
   X,
@@ -80,38 +80,14 @@ export default function LandingNavbar({ data }: { data?: Record<string, any> }) 
             scrolled ? "h-16" : "h-20"
           }`}
         >
-          {/* Brand Logo with Official GlobizHR Branding */}
+          {/* Brand: shared crisp text-lockup (emblem + GlobizHr) — the old
+              custom block clipped the stacked logo image inside a 3:2 box */}
           <Link
             href="/"
-            className="flex items-center gap-2.5 sm:gap-3 group focus:outline-none shrink-0"
+            className="group focus:outline-none shrink-0"
             aria-label="GlobizHR Homepage"
           >
-            {/* Logo Image Container with exact aspect ratio (3:2) */}
-            <div className="relative h-11 w-[66px] sm:h-12 sm:w-[72px] shrink-0 flex items-center justify-center transition-transform group-hover:scale-105 duration-200">
-              <Image
-                src="/globizhr-logo.png"
-                alt="GlobizHR Official Logo"
-                fill
-                priority
-                className="object-contain object-center"
-                sizes="(max-width: 640px) 66px, 72px"
-              />
-            </div>
-
-            {/* Prominent brand name with no wrapping */}
-            <div className="flex flex-col justify-center">
-              <div className="flex items-center gap-1.5 whitespace-nowrap">
-                <span className="text-xl sm:text-2xl font-black tracking-tight text-slate-900 leading-tight">
-                  Globiz<span className="text-[#F97316]">HR</span>
-                </span>
-                <span className="text-[10px] font-black px-1.5 py-0.5 bg-orange-100 text-[#F97316] rounded-md border border-orange-200 uppercase tracking-wide">
-                  HRMS
-                </span>
-              </div>
-              <span className="text-xs font-semibold text-slate-500 leading-tight tracking-tight mt-0.5 hidden xl:block whitespace-nowrap">
-                {defaultData.tagline ?? "A complete HR management solution"}
-              </span>
-            </div>
+            <Logo variant="text-lockup" size="md" priority />
           </Link>
 
           {/* Desktop Navigation Links with Generous Spacing & Active Indicator */}

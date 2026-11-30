@@ -182,39 +182,59 @@ export function calculateTds(input: TdsCalculationInput): TdsCalculationResult {
       monthlyTds,
     };
   } else {
-    // NEW REGIME SLABS (FY 2024-25 & FY 2025-26):
-    // 0 - 3,00,000: NIL
-    // 3,00,001 - 7,00,000: 5%
-    // 7,00,001 - 10,00,000: 10%
-    // 10,00,001 - 12,00,000: 15%
-    // 12,00,001 - 15,00,000: 20%
-    // Above 15,00,000: 30%
-    if (taxableIncome > 1500000) {
-      tax += (taxableIncome - 1500000) * 0.3;
-      tax += 300000 * 0.2;
-      tax += 200000 * 0.15;
-      tax += 300000 * 0.1;
+    // NEW REGIME SLABS (FY 2025-26 & FY 2026-27 — Budget 2025 slabs,
+    // confirmed unchanged by Union Budget 2026):
+    // 0 - 4,00,000: NIL
+    // 4,00,001 - 8,00,000: 5%
+    // 8,00,001 - 12,00,000: 10%
+    // 12,00,001 - 16,00,000: 15%
+    // 16,00,001 - 20,00,000: 20%
+    // 20,00,001 - 24,00,000: 25%
+    // Above 24,00,000: 30%
+    if (taxableIncome > 2400000) {
+      tax += (taxableIncome - 2400000) * 0.3;
+      tax += 400000 * 0.25;
+      tax += 400000 * 0.2;
+      tax += 400000 * 0.15;
+      tax += 400000 * 0.1;
+      tax += 400000 * 0.05;
+    } else if (taxableIncome > 2000000) {
+      tax += (taxableIncome - 2000000) * 0.25;
+      tax += 400000 * 0.2;
+      tax += 400000 * 0.15;
+      tax += 400000 * 0.1;
+      tax += 400000 * 0.05;
+    } else if (taxableIncome > 1600000) {
+      tax += (taxableIncome - 1600000) * 0.2;
+      tax += 400000 * 0.15;
+      tax += 400000 * 0.1;
       tax += 400000 * 0.05;
     } else if (taxableIncome > 1200000) {
-      tax += (taxableIncome - 1200000) * 0.2;
-      tax += 200000 * 0.15;
-      tax += 300000 * 0.1;
+      tax += (taxableIncome - 1200000) * 0.15;
+      tax += 400000 * 0.1;
       tax += 400000 * 0.05;
-    } else if (taxableIncome > 1000000) {
-      tax += (taxableIncome - 1000000) * 0.15;
-      tax += 300000 * 0.1;
+    } else if (taxableIncome > 800000) {
+      tax += (taxableIncome - 800000) * 0.1;
       tax += 400000 * 0.05;
-    } else if (taxableIncome > 700000) {
-      tax += (taxableIncome - 700000) * 0.1;
-      tax += 400000 * 0.05;
-    } else if (taxableIncome > 300000) {
-      tax += (taxableIncome - 300000) * 0.05;
+    } else if (taxableIncome > 400000) {
+      tax += (taxableIncome - 400000) * 0.05;
     }
 
-    // Section 87A rebate under New Regime: zero tax if taxable income <= 7,00,000
+    // Section 87A rebate (resident individuals, new regime, FY 2025-26 on):
+    // 100% rebate up to ₹60,000 when TOTAL INCOME <= ₹12,00,000
+    // (slab tax at ₹12L is exactly ₹60,000 → effective zero tax up to ₹12L).
     let rebate87A = 0;
-    if (taxableIncome <= 700000) {
-      rebate87A = tax;
+    if (taxableIncome <= 1200000) {
+      rebate87A = Math.min(tax, 60000);
+    } else {
+      // Marginal relief just above ₹12,00,000: tax payable cannot exceed
+      // (total income − ₹12,00,000). E.g. at ₹12.1L income the slab tax is
+      // ₹61,000 but the excess income is only ₹10,000 → tax capped there.
+      const slabTax = tax;
+      const excessIncome = taxableIncome - 1200000;
+      if (slabTax > excessIncome) {
+        rebate87A = slabTax - excessIncome;
+      }
     }
 
     const taxAfterRebate = Math.max(0, tax - rebate87A);

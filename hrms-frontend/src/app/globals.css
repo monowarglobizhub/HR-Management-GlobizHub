@@ -104,12 +104,13 @@
   --popover: #FFFFFF;
   --popover-foreground: #1E2022;
 
-  /* Accent (Warm Golden Brand Color) */
-  --primary: #FDCD56;
-  --primary-foreground: #1E2022;
-  --primary-halo: rgba(253, 205, 86, 0.25);
-  --accent: #FDCD56;
-  --accent-foreground: #1E2022;
+  /* Accent (Warm Amber on light backgrounds — the pale brand gold #FDCD56
+     had poor contrast on white; dark theme keeps the golden tone) */
+  --primary: #D97706;
+  --primary-foreground: #FFFFFF;
+  --primary-halo: rgba(217, 119, 6, 0.22);
+  --accent: #D97706;
+  --accent-foreground: #FFFFFF;
 
   --secondary: #262729;
   --secondary-foreground: #FFFFFF;
@@ -121,22 +122,22 @@
   --status-green: #10B981;
   --status-orange: #F59E0B;
   --status-red: #E11D48;
-  --status-yellow: #FBBF24;
+  --status-yellow: #F59E0B;
   --destructive: #E11D48;
   --destructive-foreground: #FFFFFF;
 
   --border: #E2E8F0;
   --input: #E2E8F0;
-  --ring: #FDCD56;
+  --ring: #D97706;
 
   --sidebar: #FFFFFF;
   --sidebar-foreground: #1E2022;
-  --sidebar-primary: #FDCD56;
-  --sidebar-primary-foreground: #1E2022;
+  --sidebar-primary: #D97706;
+  --sidebar-primary-foreground: #FFFFFF;
   --sidebar-accent: #F8FAFC;
   --sidebar-accent-foreground: #1E2022;
   --sidebar-border: #E2E8F0;
-  --sidebar-ring: #FDCD56;
+  --sidebar-ring: #D97706;
 
   /* Standard Slate palette */
   --slate-50: #f8fafc;
