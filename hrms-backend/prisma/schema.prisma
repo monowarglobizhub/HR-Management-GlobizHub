@@ -164,6 +164,8 @@ model Company {
   invoices             Invoice[]
   supportTickets       SupportTicket[]
   platformAuditLogs    PlatformAuditLog[]
+  smtpConfig           SmtpConfig?
+  emailTemplates       EmailTemplate[]
 
   taxDeclarations      EmployeeTaxDeclaration[]
   employeeLoans        EmployeeLoan[]
@@ -254,6 +256,7 @@ model Employee {
   // Staff messaging
   conversationMemberships ConversationParticipant[] @relation("ConversationParticipants")
   sentMessages            Message[]                 @relation("SentMessages")
+  messageReactions        MessageReaction[]         @relation("MessageReactions")
   // Asset management
   currentAssets           Asset[]                   @relation("CurrentAssetAssignee")
   assetAssignments        AssetAssignment[]         @relation("AssetAssignments")
@@ -3299,6 +3302,9 @@ model SystemConfig {
   selfSignupEnabled       Boolean  @default(true)
   publicCareersPage       Boolean  @default(true)
 
+  // ---- Platform-level email (GlobizHR's own SMTP for platform work) ----
+  platformSmtp Json? // {host,port,secure,username,passwordEnc,fromName,fromEmail,enabled}
+
   updatedAt               DateTime @updatedAt
   updatedBy               String?
 }
@@ -3329,6 +3335,47 @@ model EmailLog {
 
   @@index([status, createdAt])
   @@index([companyId, createdAt])
+}
+
+
+// ============================================================
+// Email Delivery System (tenant SMTP + editable templates)
+// ============================================================
+
+model SmtpConfig {
+  id          String   @id @default(uuid())
+  companyId   String   @unique
+  company     Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  host        String
+  port        Int      @default(587)
+  secure      Boolean  @default(false) // true = TLS-on-connect (465), false = STARTTLS (587)
+  username    String
+  passwordEnc String // AES-256-GCM encrypted with APP_SECRET
+  fromName    String
+  fromEmail   String
+  enabled     Boolean  @default(true)
+  lastTestAt  DateTime?
+  lastTestOk  Boolean?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+}
+
+model EmailTemplate {
+  id          String    @id @default(uuid())
+  companyId   String? // null = platform-level default template
+  company     Company?  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  key         String // e.g. LEAVE_REQUEST_APPROVED
+  name        String
+  description String?
+  subject     String
+  bodyHtml    String    @db.Text
+  variables   String? // comma-separated documentation of supported variables
+  isSystem    Boolean   @default(false) // seeded defaults cannot be deleted, only edited
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@unique([companyId, key])
+  @@index([companyId])
 }
 
 model PlatformAnnouncement {
@@ -3407,6 +3454,8 @@ model ConversationParticipant {
   employee       Employee     @relation("ConversationParticipants", fields: [employeeId], references: [id], onDelete: Cascade)
   lastReadAt     DateTime?
   isAdmin        Boolean      @default(false)
+  isPinned       Boolean      @default(false)
+  isMuted        Boolean      @default(false)
   joinedAt       DateTime     @default(now())
 
   @@unique([conversationId, employeeId])
@@ -3421,10 +3470,28 @@ model Message {
   sender         Employee     @relation("SentMessages", fields: [senderId], references: [id], onDelete: Cascade)
   body           String       @db.Text
   isDeleted      Boolean      @default(false)
+  editedAt       DateTime?
+  replyToId      String?
+  replyTo        Message?     @relation("MessageReplies", fields: [replyToId], references: [id], onDelete: SetNull)
+  replies        Message[]    @relation("MessageReplies")
   createdAt      DateTime     @default(now())
   attachments    MessageAttachment[]
+  reactions      MessageReaction[]
 
   @@index([conversationId, createdAt])
+}
+
+model MessageReaction {
+  id         String   @id @default(uuid())
+  messageId  String
+  message    Message  @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  employeeId String
+  employee   Employee @relation("MessageReactions", fields: [employeeId], references: [id], onDelete: Cascade)
+  emoji      String
+  createdAt  DateTime @default(now())
+
+  @@unique([messageId, employeeId, emoji])
+  @@index([messageId])
 }
 
 model MessageAttachment {

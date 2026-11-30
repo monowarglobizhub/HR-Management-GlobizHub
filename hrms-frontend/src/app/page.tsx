@@ -1,59 +1,67 @@
 import type { Metadata } from "next";
-import ScrollToTopButton from "@/components/landing/ScrollToTop";
 
 import { getSitePayload, getSiteBaseUrl } from "@/lib/cms-server";
-import LandingNavbar from "@/components/landing/LandingNavbar";
-import HeroSection from "@/components/landing/HeroSection";
-import StepsSection from "@/components/landing/StepsSection";
-import CoreHRSection from "@/components/landing/CoreHRSection";
-import AttendanceSection from "@/components/landing/AttendanceSection";
-import PayrollSection from "@/components/landing/PayrollSection";
-import ComplianceSection from "@/components/landing/ComplianceSection";
-import OperationsSection from "@/components/landing/OperationsSection";
-import MobileSection from "@/components/landing/MobileSection";
-import StatsSection from "@/components/landing/StatsSection";
-import SecurityBanner from "@/components/landing/SecurityBanner";
-import FAQSection from "@/components/landing/FAQSection";
-import PricingSection from "@/components/landing/PricingSection";
-import CTASection from "@/components/landing/CTASection";
-import CustomSection from "@/components/landing/CustomSection";
-import LandingFooter from "@/components/landing/LandingFooter";
-import { SectionType, SiteSection } from "@/lib/cms-types";
+import { SiteSection, SiteConfig } from "@/lib/cms-types";
 
 /**
- * Marketing landing page — fully DB-driven via the CMS module:
- * header menu, hero copy, section order/visibility/copy, footer columns,
- * social links, contact/WhatsApp details and SEO all come from
- * SiteContent (editable by the super admin in Platform Admin -> CMS).
- * Pricing figures come from SystemConfig (super-admin billing settings).
+ * Marketing landing page — EXACT copy of the original GlobizHR landing
+ * (hrms-project-v1) rendering pipeline, now fully driven by the super-admin
+ * CMS: header menu, hero copy, section order/visibility/copy, footer columns,
+ * social links, contact/WhatsApp details, SEO and pricing (₹49 per user per
+ * month, billed annually; free plan months/users) all come from the database
+ * (SiteContent + SystemConfig) editable in Platform Admin -> CMS.
+ *
+ * Components live in src/components/landing-v1/ (verbatim port of the v1
+ * marketing components) and accept optional data overrides from the CMS.
  */
+import LandingNavbar from "@/components/landing-v1/LandingNavbar";
+import LandingHero from "@/components/landing-v1/LandingHero";
+import LandingHowItWorks from "@/components/landing-v1/LandingHowItWorks";
+import LandingCoreHR from "@/components/landing-v1/LandingCoreHR";
+import LandingAttendance from "@/components/landing-v1/LandingAttendance";
+import LandingPayroll from "@/components/landing-v1/LandingPayroll";
+import LandingBuiltForIndia from "@/components/landing-v1/LandingBuiltForIndia";
+import LandingOperations from "@/components/landing-v1/LandingOperations";
+import LandingMobileApp from "@/components/landing-v1/LandingMobileApp";
+import LandingSecurity from "@/components/landing-v1/LandingSecurity";
+import LandingPricing from "@/components/landing-v1/LandingPricing";
+import LandingFaq from "@/components/landing-v1/LandingFaq";
+import LandingCta from "@/components/landing-v1/LandingCta";
+import LandingFooter from "@/components/landing-v1/LandingFooter";
+import ScrollToTopButton from "@/components/landing/ScrollToTop";
+import StatsSection from "@/components/landing/StatsSection";
+import CustomSection from "@/components/landing/CustomSection";
+
+// The landing page is fully CMS-driven — always render fresh from the DB
+// so super-admin edits appear immediately (no build-time caching).
+export const dynamic = "force-dynamic";
 
 export async function generateMetadata(): Promise<Metadata> {
   const { config } = await getSitePayload();
-  const seo = config.seo;
-  const title = seo.title || config.brand.nameLight + config.brand.nameAccent;
-  const base = getSiteBaseUrl(seo.canonicalUrl);
+  const seo = (config as any).seo;
+  const title = seo?.title || `${config.brand?.nameLight ?? "Globiz"}${config.brand?.nameAccent ?? "HR"}`;
+  const base = getSiteBaseUrl(seo?.canonicalUrl);
   return {
-    title: { default: title, template: seo.titleTemplate || "%s | GlobizHR" },
-    description: seo.description,
-    keywords: seo.keywords ? seo.keywords.split(",").map((k) => k.trim()) : undefined,
-    robots: seo.robots || "index, follow",
+    title: { default: title, template: seo?.titleTemplate || "%s | GlobizHR" },
+    description: seo?.description,
+    keywords: seo?.keywords ? seo.keywords.split(",").map((k) => k.trim()) : undefined,
+    robots: seo?.robots || "index, follow",
     metadataBase: new URL(base),
     openGraph: {
       title,
-      description: seo.description,
-      images: seo.ogImage ? [seo.ogImage] : undefined,
+      description: seo?.description,
+      images: seo?.ogImage ? [seo.ogImage] : undefined,
       type: "website",
-      siteName: config.brand.nameLight + config.brand.nameAccent,
+      siteName: `${config.brand?.nameLight ?? "Globiz"}${config.brand?.nameAccent ?? "HR"}`,
     },
     twitter: {
       card: "summary_large_image",
       title,
-      description: seo.description,
-      images: seo.ogImage ? [seo.ogImage] : undefined,
-      ...(seo.twitterHandle ? { site: seo.twitterHandle } : {}),
+      description: seo?.description,
+      images: seo?.ogImage ? [seo.ogImage] : undefined,
+      ...(seo?.twitterHandle ? { site: seo.twitterHandle } : {}),
     },
-    ...(seo.googleSiteVerification
+    ...(seo?.googleSiteVerification
       ? { verification: { google: seo.googleSiteVerification } }
       : {}),
   };
@@ -61,31 +69,31 @@ export async function generateMetadata(): Promise<Metadata> {
 
 function renderSection(section: SiteSection, key: string, pricing: any) {
   const data = section.data || {};
-  switch (section.type as SectionType) {
+  switch (section.type) {
     case "steps":
-      return <StepsSection key={key} data={data} />;
+      return <LandingHowItWorks key={key} data={data} />;
     case "core-hr":
-      return <CoreHRSection key={key} data={data} />;
+      return <LandingCoreHR key={key} data={data} />;
     case "attendance":
-      return <AttendanceSection key={key} data={data} />;
+      return <LandingAttendance key={key} data={data} />;
     case "payroll":
-      return <PayrollSection key={key} data={data} />;
+      return <LandingPayroll key={key} data={data} />;
     case "compliance":
-      return <ComplianceSection key={key} data={data} />;
+      return <LandingBuiltForIndia key={key} data={data} />;
     case "operations":
-      return <OperationsSection key={key} data={data} />;
+      return <LandingOperations key={key} data={data} />;
     case "mobile":
-      return <MobileSection key={key} data={data} />;
+      return <LandingMobileApp key={key} data={data} />;
     case "stats":
       return <StatsSection key={key} data={data} />;
     case "security":
-      return <SecurityBanner key={key} data={data} />;
+      return <LandingSecurity key={key} data={data} />;
     case "pricing":
-      return <PricingSection key={key} data={data} pricing={pricing} />;
+      return <LandingPricing key={key} data={data} pricing={pricing} />;
     case "faq":
-      return <FAQSection key={key} data={data} />;
+      return <LandingFaq key={key} data={data} />;
     case "cta":
-      return <CTASection key={key} data={data} />;
+      return <LandingCta key={key} data={data} />;
     case "custom":
       return <CustomSection key={key} data={data} />;
     default:
@@ -95,16 +103,56 @@ function renderSection(section: SiteSection, key: string, pricing: any) {
 
 export default async function LandingPage() {
   const { config, pricing } = await getSitePayload();
-  const sections = (config.sections || []).filter((s) => s.visible !== false);
+  const cfg = config as any;
+  const sections = (cfg.sections || []).filter((s: SiteSection) => s.visible !== false);
+
+  // Map the CMS hero config onto the v1 hero component props.
+  const hero = {
+    ...(cfg.hero || {}),
+    badge: cfg.hero?.badge || "HR, Payroll & Attendance for growing Indian teams",
+    titleMain: cfg.hero?.titleLine1 || "Run HR, attendance and payroll from one",
+    titleHighlight: cfg.hero?.titleHighlight || "simple system",
+  };
+
+  // Map the CMS footer config onto the v1 footer component props.
+  const footerConfig = {
+    aboutText: cfg.footer?.aboutText,
+    addressLines: cfg.footer?.contact?.addressLines,
+    complianceNote: cfg.footer?.contact?.complianceNote,
+    whatsappNumber: cfg.footer?.contact?.whatsappNumber,
+    social: cfg.footer?.social,
+    columns: cfg.footer?.columns,
+    companyLegalName: cfg.brand?.companyLegalName,
+    companyUrl: cfg.brand?.companyUrl,
+    showBackToTop: cfg.footer?.showBackToTop,
+    copyright: cfg.footer?.copyright,
+  };
+
+  // Map the CMS header config onto the v1 navbar props.
+  const navbarData = {
+    menuItems: cfg.header?.menuItems,
+    signInLabel: cfg.header?.signInLabel,
+    signInHref: cfg.header?.signInHref,
+    ctaLabel: cfg.header?.ctaLabel,
+    ctaHref: cfg.header?.ctaHref,
+    tagline: cfg.brand?.tagline,
+  };
 
   return (
-    <main className="min-h-screen bg-background font-sans selection:bg-primary/30 selection:text-foreground text-foreground antialiased">
-      <LandingNavbar header={config.header} />
-      <HeroSection hero={config.hero} pricing={pricing} />
-      {sections.map((s, idx) =>
-        renderSection(s, `${s.id}-${idx}`, pricing)
+    <main className="min-h-screen bg-white font-sans text-slate-900 antialiased selection:bg-orange-500/20 selection:text-orange-900">
+      {/* 1. Header & Navigation */}
+      <LandingNavbar data={navbarData} />
+
+      {/* 2. Hero Section + Interactive Window Mockup + 5 Feature Tiles */}
+      <LandingHero data={hero} />
+
+      {/* Ordered, editable sections (exact v1 order in the seeded default) */}
+      {sections.map((s: SiteSection, idx: number) =>
+        renderSection(s, `${s.id}-${idx}`, pricing),
       )}
-      <LandingFooter footer={config.footer} brand={config.brand} />
+
+      {/* 14. Official GlobizHR Footer by GlobizHub India Pvt Ltd */}
+      <LandingFooter config={footerConfig} />
 
       {/* Floating Scroll to Top Button */}
       <ScrollToTopButton />

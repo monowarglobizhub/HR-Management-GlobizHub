@@ -5,6 +5,7 @@ import { PlatformPublicController } from '../settings/platform-public.controller
 import { RazorpayService } from '../billing/razorpay.service';
 import { SubscriptionLimitsService } from '../subscriptions/subscription-limits.service';
 import { SubscriptionGuard } from '../subscriptions/guards/subscription.guard';
+import { EmailModule } from '../../email/email.module';
 
 /**
  * Global billing/subscription core: settings, gateway, limits, guard.
@@ -13,6 +14,7 @@ import { SubscriptionGuard } from '../subscriptions/guards/subscription.guard';
  */
 @Global()
 @Module({
+  imports: [EmailModule],
   controllers: [PlatformSettingsController, PlatformPublicController],
   providers: [
     PlatformSettingsService,

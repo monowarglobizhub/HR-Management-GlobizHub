@@ -33,10 +33,13 @@ import {
   Check,
   Calendar,
   CreditCard,
+  Mail,
 } from "lucide-react";
 import Link from "next/link";
 import { Badge } from "@/components/ui/badge";
 import { SettingsSkeleton } from "@/components/skeletons";
+import EmailSettingsTab from "@/components/settings/EmailSettingsTab";
+import { useViewMode } from "@/context/ViewModeContext";
 
 const HOURS = Array.from({ length: 12 }, (_, i) => (i + 1).toString().padStart(2, "0"));
 const MINUTES = Array.from({ length: 60 }, (_, i) => i.toString().padStart(2, "0"));
@@ -71,6 +74,11 @@ function format12hTo24h(hour: number, minute: number, period: string) {
 }
 
 export default function SettingsPage() {
+  const { user: viewUser } = useViewMode();
+  const canManageEmail = ["SUPER_ADMIN", "OWNER", "HR_HEAD", "MANAGER"].includes(
+    viewUser?.role || "",
+  );
+
   const { data: branches } = useQuery({
     queryKey: ["branches"],
     queryFn: () => organizationApi.getBranches(),
@@ -391,7 +399,7 @@ export default function SettingsPage() {
       </div>
 
       <Tabs defaultValue="general" className="w-full">
-        <TabsList className="flex flex-row overflow-x-auto max-w-full w-full justify-start gap-1 p-1.5 bg-card border-0 dark:border dark:border-hairline dark:border-separator rounded-[14px] apple-shadow-card lg:grid lg:grid-cols-8 lg:h-auto whitespace-nowrap scrollbar-none flex-nowrap h-auto shrink-0">
+        <TabsList className="flex flex-row overflow-x-auto max-w-full w-full justify-start gap-1 p-1.5 bg-card border-0 dark:border dark:border-hairline dark:border-separator rounded-[14px] apple-shadow-card lg:grid lg:grid-cols-9 lg:h-auto whitespace-nowrap scrollbar-none flex-nowrap h-auto shrink-0">
           <TabsTrigger value="general" className="flex-none flex-shrink-0 min-w-0 px-4 py-2.5 text-xs sm:text-sm">
             <Building className="mr-1.5 h-4 w-4 shrink-0" /> General
           </TabsTrigger>
@@ -413,6 +421,11 @@ export default function SettingsPage() {
           <TabsTrigger value="security" className="flex-none flex-shrink-0 min-w-0 px-4 py-2.5 text-xs sm:text-sm">
             <Shield className="mr-1.5 h-4 w-4 shrink-0" /> Security
           </TabsTrigger>
+          {canManageEmail && (
+            <TabsTrigger value="email" className="flex-none flex-shrink-0 min-w-0 px-4 py-2.5 text-xs sm:text-sm">
+              <Mail className="mr-1.5 h-4 w-4 shrink-0" /> Email
+            </TabsTrigger>
+          )}
           <Link
             href="/workspace/settings/billing"
             className="flex-none flex-shrink-0 min-w-0 px-4 py-2.5 text-xs sm:text-sm inline-flex items-center justify-center font-medium rounded-lg text-muted-foreground hover:text-foreground hover:bg-muted/50 transition-colors"
@@ -1669,6 +1682,13 @@ export default function SettingsPage() {
             </CardContent>
           </Card>
         </TabsContent>
+
+        {/* ... TAB 9: EMAIL & TEMPLATES (Admin/HR only) ... */}
+        {canManageEmail && (
+          <TabsContent value="email" className="mt-6">
+            <EmailSettingsTab />
+          </TabsContent>
+        )}
       </Tabs>
     </div>
   );

@@ -39,7 +39,11 @@ export class MessagingService {
 
   // ---------- conversations ----------
 
-  async listConversations(companyId: string, employeeId: string) {
+  async listConversations(
+    companyId: string,
+    employeeId: string,
+    q?: string,
+  ) {
     const memberships = await this.prisma.conversationParticipant.findMany({
       where: { employeeId, conversation: { companyId } },
       include: {
@@ -60,7 +64,7 @@ export class MessagingService {
           },
         },
       },
-      orderBy: { conversation: { updatedAt: 'desc' } },
+      orderBy: [{ isPinned: 'desc' }, { conversation: { updatedAt: 'desc' } }],
     });
 
     const unreadCounts = await Promise.all(
@@ -75,47 +79,62 @@ export class MessagingService {
       }),
     );
 
-    return memberships.map((m, i) => {
-      const conv = m.conversation as any;
-      const others = conv.participants.filter((p) => p.employeeId !== employeeId);
-      const last = conv.messages[0];
-      return {
-        id: conv.id,
-        type: conv.type,
-        title:
-          conv.type === 'GROUP'
-            ? conv.title
-            : others.length > 0
-              ? this.nameOf(others[0].employee)
-              : 'You',
-        subtitle:
-          conv.type === 'GROUP'
-            ? `${conv.participants.length} members`
-            : others[0]?.employee?.designation?.name || others[0]?.employee?.email || '',
-        avatar: conv.type === 'DIRECT' ? others[0]?.employee?.profilePhoto || null : null,
-        participants: conv.participants.map((p) => ({
-          id: p.employeeId,
-          name: this.nameOf(p.employee),
-          photo: p.employee.profilePhoto,
-          email: p.employee.email,
-          role: p.employee.role,
-          isAdmin: p.isAdmin,
-        })),
-        lastMessage: last
-          ? {
-              id: last.id,
-              body: last.body,
-              senderId: last.senderId,
-              senderName: this.nameOf(last.sender),
-              mine: last.senderId === employeeId,
-              createdAt: last.createdAt,
-              hasAttachment: last.attachments.length > 0,
-            }
-          : null,
-        unreadCount: unreadCounts[i],
-        updatedAt: conv.updatedAt,
-      };
-    });
+    const term = q?.trim().toLowerCase();
+    return memberships
+      .map((m, i) => {
+        const conv = m.conversation as any;
+        const others = conv.participants.filter((p) => p.employeeId !== employeeId);
+        const last = conv.messages[0];
+        const memberNames = conv.participants.map((p) => this.nameOf(p.employee));
+        return {
+          id: conv.id,
+          type: conv.type,
+          title:
+            conv.type === 'GROUP'
+              ? conv.title
+              : others.length > 0
+                ? this.nameOf(others[0].employee)
+                : 'You',
+          subtitle:
+            conv.type === 'GROUP'
+              ? `${conv.participants.length} members`
+              : others[0]?.employee?.designation?.name || others[0]?.employee?.email || '',
+          avatar: conv.type === 'DIRECT' ? others[0]?.employee?.profilePhoto || null : null,
+          participants: conv.participants.map((p) => ({
+            id: p.employeeId,
+            name: this.nameOf(p.employee),
+            photo: p.employee.profilePhoto,
+            email: p.employee.email,
+            role: p.employee.role,
+            isAdmin: p.isAdmin,
+          })),
+          memberNames,
+          lastMessage: last
+            ? {
+                id: last.id,
+                body: last.body,
+                senderId: last.senderId,
+                senderName: this.nameOf(last.sender),
+                mine: last.senderId === employeeId,
+                createdAt: last.createdAt,
+                hasAttachment: last.attachments.length > 0,
+              }
+            : null,
+          unreadCount: unreadCounts[i],
+          isPinned: m.isPinned,
+          isMuted: m.isMuted,
+          isAdmin: m.isAdmin,
+          updatedAt: conv.updatedAt,
+        };
+      })
+      .filter((c) => {
+        if (!term) return true;
+        return (
+          (c.title || '').toLowerCase().includes(term) ||
+          c.memberNames.some((n: string) => n.toLowerCase().includes(term)) ||
+          (c.lastMessage?.body || '').toLowerCase().includes(term)
+        );
+      });
   }
 
   async createDirect(companyId: string, meId: string, otherEmployeeId: string) {
@@ -229,6 +248,104 @@ export class MessagingService {
     return { ok: true };
   }
 
+  // ---------- group admin operations ----------
+
+  private async requireGroupAdmin(companyId: string, conversationId: string, meId: string) {
+    const conv = await this.getConversationOrThrow(companyId, conversationId);
+    if (conv.type !== 'GROUP')
+      throw new BadRequestException('Only group chats support this action');
+    const me = conv.participants.find((p) => p.employeeId === meId);
+    if (!me) throw new ForbiddenException('Not a participant');
+    if (!me.isAdmin && conv.createdBy !== meId)
+      throw new ForbiddenException('Only a group admin can do this');
+    return conv;
+  }
+
+  /** Admin deletes the whole group for everyone (and all its messages). */
+  async deleteGroup(companyId: string, conversationId: string, meId: string) {
+    const conv = await this.requireGroupAdmin(companyId, conversationId, meId);
+    await this.prisma.conversation.delete({ where: { id: conv.id } });
+    return { ok: true };
+  }
+
+  /** Admin renames the group. */
+  async renameGroup(
+    companyId: string,
+    conversationId: string,
+    meId: string,
+    title: string,
+  ) {
+    const conv = await this.requireGroupAdmin(companyId, conversationId, meId);
+    if (!title?.trim()) throw new BadRequestException('Group name is required');
+    await this.prisma.conversation.update({
+      where: { id: conv.id },
+      data: { title: title.trim() },
+    });
+    return { ok: true, title: title.trim() };
+  }
+
+  /** Admin removes a member from the group. */
+  async removeMember(
+    companyId: string,
+    conversationId: string,
+    meId: string,
+    memberId: string,
+  ) {
+    const conv = await this.requireGroupAdmin(companyId, conversationId, meId);
+    if (memberId === meId)
+      throw new BadRequestException('Use "Leave group" to remove yourself');
+    const removed = await this.prisma.conversationParticipant.deleteMany({
+      where: { conversationId, employeeId: memberId },
+    });
+    if (removed.count === 0) throw new NotFoundException('Member not found in this group');
+    return { ok: true };
+  }
+
+  /** Admin promotes/demotes another member. */
+  async setMemberAdmin(
+    companyId: string,
+    conversationId: string,
+    meId: string,
+    memberId: string,
+    isAdmin: boolean,
+  ) {
+    const conv = await this.requireGroupAdmin(companyId, conversationId, meId);
+    if (memberId === meId)
+      throw new BadRequestException('You are already an admin of this group');
+    const updated = await this.prisma.conversationParticipant.updateMany({
+      where: { conversationId, employeeId: memberId },
+      data: { isAdmin },
+    });
+    if (updated.count === 0) throw new NotFoundException('Member not found in this group');
+    return { ok: true };
+  }
+
+  // ---------- per-user conversation preferences ----------
+
+  async togglePin(companyId: string, conversationId: string, meId: string) {
+    const member = await this.prisma.conversationParticipant.findFirst({
+      where: { conversationId, employeeId: meId, conversation: { companyId } },
+    });
+    if (!member) throw new ForbiddenException('Not a participant');
+    const updated = await this.prisma.conversationParticipant.update({
+      where: { id: member.id },
+      data: { isPinned: !member.isPinned },
+    });
+    return { ok: true, isPinned: updated.isPinned };
+  }
+
+  async toggleMute(companyId: string, conversationId: string, meId: string) {
+    const member = await this.prisma.conversationParticipant.findFirst({
+      where: { conversationId, employeeId: meId, conversation: { companyId } },
+    });
+    if (!member) throw new ForbiddenException('Not a participant');
+    const updated = await this.prisma.conversationParticipant.update({
+      where: { id: member.id },
+      data: { isMuted: !member.isMuted },
+    });
+    return { ok: true, isMuted: updated.isMuted };
+  }
+
   // ---------- messages ----------
 
   private async getConversationOrThrow(companyId: string, conversationId: string) {
@@ -273,6 +390,10 @@ export class MessagingService {
       include: {
         sender: { select: EMPLOYEE_SELECT },
         attachments: true,
+        reactions: { include: { employee: { select: { id: true, firstName: true, lastName: true } } } },
+        replyTo: {
+          include: { sender: { select: { id: true, firstName: true, lastName: true } } },
+        },
       },
     });
 
@@ -293,6 +414,7 @@ export class MessagingService {
           photo: p.employee.profilePhoto,
           designation: p.employee.designation?.name || null,
           department: p.employee.department?.name || null,
+          isAdmin: p.isAdmin,
         })),
       },
       messages: messages.reverse().map((m) => this.serializeMessage(m, employeeId)),
@@ -301,11 +423,21 @@ export class MessagingService {
   }
 
   private serializeMessage(m: any, viewerId: string) {
+    // group reactions by emoji
+    const reactionMap = new Map<string, any>();
+    for (const r of m.reactions || []) {
+      const entry = reactionMap.get(r.emoji) || { emoji: r.emoji, count: 0, mine: false, names: [] };
+      entry.count += 1;
+      if (r.employeeId === viewerId) entry.mine = true;
+      entry.names.push(this.nameOf(r.employee));
+      reactionMap.set(r.emoji, entry);
+    }
     return {
       id: m.id,
       conversationId: m.conversationId,
       body: m.isDeleted ? '' : m.body,
       isDeleted: m.isDeleted,
+      editedAt: m.editedAt,
       createdAt: m.createdAt,
       mine: m.senderId === viewerId,
       sender: {
@@ -313,6 +445,15 @@ export class MessagingService {
         name: this.nameOf(m.sender),
         photo: m.sender.profilePhoto,
       },
+      replyTo: m.replyTo
+        ? {
+            id: m.replyTo.id,
+            senderName: this.nameOf(m.replyTo.sender),
+            body: m.replyTo.isDeleted ? '' : m.replyTo.body,
+            hasAttachment: (m.replyTo.attachments || []).length > 0,
+          }
+        : null,
+      reactions: Array.from(reactionMap.values()),
       attachments: m.attachments,
     };
   }
@@ -328,11 +469,18 @@ export class MessagingService {
       mimeType?: string;
       sizeBytes?: number;
     }>,
+    replyToId?: string,
   ) {
     const conv = await this.getConversationOrThrow(companyId, conversationId);
     this.assertParticipant(conv, meId);
     if (!body?.trim() && (!files || files.length === 0)) {
       throw new BadRequestException('Message cannot be empty');
+    }
+    if (replyToId) {
+      const parent = await this.prisma.message.findFirst({
+        where: { id: replyToId, conversationId, isDeleted: false },
+      });
+      if (!parent) throw new BadRequestException('Message being replied to was not found');
     }
 
     const me = conv.participants.find((p) => p.employeeId === meId);
@@ -341,6 +489,7 @@ export class MessagingService {
         conversationId,
         senderId: meId,
         body: body?.trim() || '',
+        replyToId: replyToId || null,
         attachments: files?.length
           ? {
               create: files.map((f) => ({
@@ -394,6 +543,59 @@ export class MessagingService {
     await this.prisma.conversationParticipant.updateMany({
       where: { conversationId, employeeId },
       data: { lastReadAt: new Date() },
+    });
+    return { ok: true };
+  }
+
+  /** Add a reaction if missing, remove it if already present (toggle). */
+  async toggleReaction(
+    companyId: string,
+    messageId: string,
+    employeeId: string,
+    emoji: string,
+  ) {
+    if (!emoji?.trim()) throw new BadRequestException('emoji is required');
+    const message = await this.prisma.message.findFirst({
+      where: { id: messageId, conversation: { companyId }, isDeleted: false },
+      include: { conversation: { include: { participants: { select: { employeeId: true } } } } },
+    });
+    if (!message) throw new NotFoundException('Message not found');
+    if (!message.conversation.participants.some((p) => p.employeeId === employeeId)) {
+      throw new ForbiddenException('Not a participant');
+    }
+    const existing = await this.prisma.messageReaction.findUnique({
+      where: {
+        messageId_employeeId_emoji: { messageId, employeeId, emoji: emoji.trim() },
+      },
+    });
+    if (existing) {
+      await this.prisma.messageReaction.delete({ where: { id: existing.id } });
+      return { ok: true, action: 'REMOVED' };
+    }
+    await this.prisma.messageReaction.create({
+      data: { messageId, employeeId, emoji: emoji.trim() },
+    });
+    return { ok: true, action: 'ADDED' };
+  }
+
+  /** Sender edits their own message (shows an "edited" marker). */
+  async editMessage(
+    companyId: string,
+    messageId: string,
+    employeeId: string,
+    body: string,
+  ) {
+    if (!body?.trim()) throw new BadRequestException('Message cannot be empty');
+    const message = await this.prisma.message.findFirst({
+      where: { id: messageId, conversation: { companyId } },
+    });
+    if (!message) throw new NotFoundException('Message not found');
+    if (message.senderId !== employeeId)
+      throw new ForbiddenException('You can only edit your own messages');
+    if (message.isDeleted) throw new BadRequestException('Message was deleted');
+    await this.prisma.message.update({
+      where: { id: messageId },
+      data: { body: body.trim(), editedAt: new Date() },
     });
     return { ok: true };
   }

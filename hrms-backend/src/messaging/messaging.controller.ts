@@ -5,6 +5,7 @@ import {
   Delete,
   Get,
   Param,
+  Patch,
   Post,
   Query,
   Request,
@@ -48,9 +49,9 @@ export class MessagingController {
   }
 
   @Get('conversations')
-  listConversations(@Request() req) {
+  listConversations(@Request() req, @Query('q') q?: string) {
     const { companyId, employeeId } = this.scope(req);
-    return this.messaging.listConversations(companyId, employeeId);
+    return this.messaging.listConversations(companyId, employeeId, q);
   }
 
   @Post('conversations/direct')
@@ -98,6 +99,59 @@ export class MessagingController {
     return this.messaging.leaveGroup(companyId, id, employeeId);
   }
 
+  // ---- group admin ----
+
+  @Delete('conversations/:id')
+  deleteGroup(@Request() req, @Param('id') id: string) {
+    const { companyId, employeeId } = this.scope(req);
+    return this.messaging.deleteGroup(companyId, id, employeeId);
+  }
+
+  @Patch('conversations/:id')
+  renameGroup(
+    @Request() req,
+    @Param('id') id: string,
+    @Body() body: { title: string },
+  ) {
+    const { companyId, employeeId } = this.scope(req);
+    return this.messaging.renameGroup(companyId, id, employeeId, body?.title || '');
+  }
+
+  @Delete('conversations/:id/members/:employeeId')
+  removeMember(
+    @Request() req,
+    @Param('id') id: string,
+    @Param('employeeId') employeeId: string,
+  ) {
+    const { companyId, employeeId: meId } = this.scope(req);
+    return this.messaging.removeMember(companyId, id, meId, employeeId);
+  }
+
+  @Post('conversations/:id/members/:employeeId/admin')
+  setMemberAdmin(
+    @Request() req,
+    @Param('id') id: string,
+    @Param('employeeId') employeeId: string,
+    @Body() body: { isAdmin: boolean },
+  ) {
+    const { companyId, employeeId: meId } = this.scope(req);
+    return this.messaging.setMemberAdmin(companyId, id, meId, employeeId, !!body?.isAdmin);
+  }
+
+  // ---- per-user preferences ----
+
+  @Post('conversations/:id/pin')
+  togglePin(@Request() req, @Param('id') id: string) {
+    const { companyId, employeeId } = this.scope(req);
+    return this.messaging.togglePin(companyId, id, employeeId);
+  }
+
+  @Post('conversations/:id/mute')
+  toggleMute(@Request() req, @Param('id') id: string) {
+    const { companyId, employeeId } = this.scope(req);
+    return this.messaging.toggleMute(companyId, id, employeeId);
+  }
+
   @Get('conversations/:id/messages')
   getMessages(
     @Request() req,
@@ -137,7 +191,7 @@ export class MessagingController {
   sendMessage(
     @Request() req,
     @Param('id') id: string,
-    @Body() body: { body?: string },
+    @Body() body: { body?: string; replyToId?: string },
     @UploadedFiles() files?: Express.Multer.File[],
   ) {
     const { companyId, employeeId } = this.scope(req);
@@ -147,7 +201,14 @@ export class MessagingController {
       mimeType: f.mimetype,
       sizeBytes: f.size,
     }));
-    return this.messaging.sendMessage(companyId, id, employeeId, body?.body || '', attachments);
+    return this.messaging.sendMessage(
+      companyId,
+      id,
+      employeeId,
+      body?.body || '',
+      attachments,
+      body?.replyToId,
+    );
   }
 
   @Post('conversations/:id/read')
@@ -160,6 +221,26 @@ export class MessagingController {
   deleteMessage(@Request() req, @Param('id') id: string) {
     const { companyId, employeeId } = this.scope(req);
     return this.messaging.deleteMessage(companyId, id, employeeId);
+  }
+
+  @Patch('messages/:id')
+  editMessage(
+    @Request() req,
+    @Param('id') id: string,
+    @Body() body: { body: string },
+  ) {
+    const { companyId, employeeId } = this.scope(req);
+    return this.messaging.editMessage(companyId, id, employeeId, body?.body || '');
+  }
+
+  @Post('messages/:id/reactions')
+  toggleReaction(
+    @Request() req,
+    @Param('id') id: string,
+    @Body() body: { emoji: string },
+  ) {
+    const { companyId, employeeId } = this.scope(req);
+    return this.messaging.toggleReaction(companyId, id, employeeId, body?.emoji || '');
   }
 
   @Get('unread-count')

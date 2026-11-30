@@ -6,6 +6,7 @@ import {
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { NotificationService } from '../notification/notification.service';
+import { EmailService } from '../email/email.service';
 
 const ADMIN_ROLES = ['SUPER_ADMIN', 'OWNER', 'HR_HEAD'];
 const MANAGER_ROLES = [...ADMIN_ROLES, 'MANAGER'];
@@ -47,6 +48,7 @@ export class AppraisalService {
   constructor(
     private prisma: PrismaService,
     private notifications: NotificationService,
+    private email: EmailService,
   ) {}
 
   private isAdmin(req: any) {
@@ -64,6 +66,35 @@ export class AppraisalService {
   private async notify(companyId: string, employeeId: string, title: string, message: string) {
     try {
       await this.notifications.sendInternalNotification(companyId, employeeId, title, message, 'SYSTEM');
+    } catch {
+      // best-effort
+    }
+  }
+
+  /** Send the APPRAISAL_REVIEW_REQUESTED email to a reviewer (best-effort). */
+  private async emailReviewer(params: {
+    companyId: string;
+    to: string;
+    employeeName: string;
+    cycleName: string;
+    reviewerName: string;
+    role: string;
+    dueDate?: string;
+  }) {
+    try {
+      await this.email.sendCompanyTemplate({
+        companyId: params.companyId,
+        key: 'APPRAISAL_REVIEW_REQUESTED',
+        to: params.to,
+        vars: {
+          employeeName: params.employeeName,
+          cycleName: params.cycleName,
+          reviewerName: params.reviewerName,
+          role: params.role,
+          dueDate: params.dueDate || 'At your earliest convenience',
+          reviewUrl: `${process.env.FRONTEND_URL || 'http://localhost:3000'}/workspace/appraisal`,
+        },
+      });
     } catch {
       // best-effort
     }
@@ -446,6 +477,20 @@ export class AppraisalService {
     });
     if (review.managerId) {
       this.notify(req.user.companyId, review.managerId, 'Self review submitted', `${this.nameOf(review.employee as any)} submitted their self review for "${review.cycle.name}".`);
+      const manager = await this.prisma.employee.findUnique({
+        where: { id: review.managerId },
+        select: { email: true, firstName: true, lastName: true },
+      });
+      if (manager) {
+        await this.emailReviewer({
+          companyId: req.user.companyId,
+          to: manager.email,
+          employeeName: this.nameOf(review.employee as any),
+          cycleName: review.cycle.name,
+          reviewerName: `${manager.firstName} ${manager.lastName}`.trim(),
+          role: 'Manager review',
+        });
+      }
     }
     return updated;
   }
@@ -488,6 +533,20 @@ export class AppraisalService {
       include: REVIEW_INCLUDE,
     });
     this.notify(req.user.companyId, review.employeeId, 'Manager review completed', `Your manager review for "${review.cycle.name}" is ready. Please acknowledge it.`);
+    const reviewedEmployee = await this.prisma.employee.findUnique({
+      where: { id: review.employeeId },
+      select: { email: true, firstName: true, lastName: true },
+    });
+    if (reviewedEmployee) {
+      await this.emailReviewer({
+        companyId: req.user.companyId,
+        to: reviewedEmployee.email,
+        employeeName: `${reviewedEmployee.firstName} ${reviewedEmployee.lastName}`.trim(),
+        cycleName: review.cycle.name,
+        reviewerName: `${reviewedEmployee.firstName} ${reviewedEmployee.lastName}`.trim(),
+        role: 'Acknowledgement needed',
+      });
+    }
     return updated;
   }
 
@@ -506,11 +565,35 @@ export class AppraisalService {
     if (!(rating >= 1 && rating <= 5)) {
       throw new BadRequestException('Final rating must be between 1 and 5');
     }
-    return this.prisma.appraisalReview.update({
+    const finalized = await this.prisma.appraisalReview.update({
       where: { id: reviewId },
       data: { finalRating: rating, finalComments: data.finalComments?.trim() || null },
       include: REVIEW_INCLUDE,
     });
+    // release email to the employee (best-effort)
+    try {
+      const emp = await this.prisma.employee.findUnique({
+        where: { id: review.employeeId },
+        select: { email: true, firstName: true, lastName: true },
+      });
+      if (emp) {
+        await this.email.sendCompanyTemplate({
+          companyId: req.user.companyId,
+          key: 'APPRAISAL_COMPLETED',
+          to: emp.email,
+          vars: {
+            employeeName: `${emp.firstName} ${emp.lastName}`.trim(),
+            cycleName: review.cycle.name,
+            overallRating: `${rating.toFixed(1)} / 5`,
+            outcomeSummary: data.finalComments?.trim() || 'See your full appraisal report for details.',
+            resultUrl: `${process.env.FRONTEND_URL || 'http://localhost:3000'}/workspace/appraisal`,
+          },
+        });
+      }
+    } catch {
+      // best-effort
+    }
+    return finalized;
   }
 
   async acknowledgeReview(req: any, reviewId: string, data: { comment?: string }) {

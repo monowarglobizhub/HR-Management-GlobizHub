@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Put, UseGuards } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Delete, Get, Post, Put, UseGuards } from '@nestjs/common';
 import { PlatformAuthGuard } from '../auth/guards/platform-auth.guard';
 import { PlatformRolesGuard } from '../auth/guards/platform-roles.guard';
 import { PlatformRoles } from '../auth/decorators/platform-roles.decorator';
@@ -54,5 +54,34 @@ export class PlatformSettingsController {
     @CurrentPlatformUser() currentUser: any,
   ) {
     return this.settingsService.updateConfig(dto, currentUser.email);
+  }
+
+  // ---- platform SMTP (GlobizHR's own outgoing email) ----
+
+  @Get('smtp')
+  @PlatformRoles('SUPER_ADMIN', 'PLATFORM_ADMIN')
+  async getSmtp() {
+    return this.settingsService.getPlatformSmtp();
+  }
+
+  @Put('smtp')
+  @PlatformRoles('SUPER_ADMIN')
+  async saveSmtp(@Body() body: any) {
+    return this.settingsService.savePlatformSmtp(body || {});
+  }
+
+  @Delete('smtp')
+  @PlatformRoles('SUPER_ADMIN')
+  async clearSmtp() {
+    return this.settingsService.clearPlatformSmtp();
+  }
+
+  @Post('smtp/test')
+  @PlatformRoles('SUPER_ADMIN')
+  async testSmtp(@Body() body: { to: string }) {
+    if (!body?.to || !body.to.includes('@')) {
+      throw new BadRequestException('A valid "to" email address is required');
+    }
+    return this.settingsService.testPlatformSmtp(body.to.trim());
   }
 }

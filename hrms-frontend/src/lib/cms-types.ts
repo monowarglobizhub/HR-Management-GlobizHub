@@ -177,16 +177,17 @@ export const FALLBACK_SITE_CONFIG: SiteConfig = {
     ctaHref: '/register/wizard',
   },
   hero: {
-    badge: 'Modern Workforce Operating Platform',
+    badge: 'HR, Payroll & Attendance for growing Indian teams',
     badgeBold: 'Payroll • Attendance • Shifts • Onboarding',
-    titleLine1: 'HR, Payroll & Attendance for growing Indian teams',
-    titleHighlight: 'Run HR, attendance and payroll from one simple system',
+    titleLine1: 'Run HR, attendance and payroll from one',
+    titleHighlight: 'simple system',
     subtitle:
       'Manage employee records, track time and overtime, approve leave, plan shifts and run payroll with automatic payslips. Built for Indian compliance.',
     primaryCtaLabel: 'Start Free',
-    primaryCtaHref: '/register/wizard',
+    primaryCtaHref: '/register',
     secondaryCtaLabel: 'Book a Free Demo',
-    secondaryCtaHref: '#',
+    secondaryCtaHref:
+      'https://wa.me/918402010207?text=Hi%20GlobizHR%20team%2C%20I%20would%20like%20to%20request%20a%20demo%20of%20the%20platform.',
     bullets: ['No credit card', 'Free for up to 5 users', 'Setup in minutes'],
     highlights: [
       { icon: 'clock', title: 'Accurate Attendance', text: 'Clock-in, breaks and overtime, recorded automatically' },
@@ -203,7 +204,6 @@ export const FALLBACK_SITE_CONFIG: SiteConfig = {
     { id: 's5', type: 'compliance', visible: true },
     { id: 's6', type: 'operations', visible: true },
     { id: 's7', type: 'mobile', visible: true },
-    { id: 's8', type: 'stats', visible: true },
     { id: 's9', type: 'security', visible: true },
     { id: 's10', type: 'pricing', visible: true },
     { id: 's11', type: 'faq', visible: true },
@@ -232,8 +232,8 @@ export const FALLBACK_SITE_CONFIG: SiteConfig = {
           { id: 'l1', label: 'Employee Directory', href: '#core-hr' },
           { id: 'l2', label: 'Time & Attendance', href: '#attendance' },
           { id: 'l3', label: 'Leave Management', href: '#attendance' },
-          { id: 'l4', label: 'Shift Scheduling', href: '#operations' },
-          { id: 'l5', label: 'Peer Shift Swaps', href: '#operations' },
+          { id: 'l4', label: 'Shift Scheduling', href: '#shifts' },
+          { id: 'l5', label: 'Peer Shift Swaps', href: '#shifts' },
         ],
       },
       {
@@ -242,8 +242,8 @@ export const FALLBACK_SITE_CONFIG: SiteConfig = {
         links: [
           { id: 'l1', label: '1-Click Payroll Run', href: '#payroll' },
           { id: 'l2', label: 'Payslip Downloads', href: '#payroll' },
-          { id: 'l3', label: 'Task Management', href: '#operations' },
-          { id: 'l4', label: 'Document Vault', href: '#operations' },
+          { id: 'l3', label: 'Task Management', href: '#shifts' },
+          { id: 'l4', label: 'Document Vault', href: '#shifts' },
           { id: 'l5', label: 'Statutory EPF & ESI', href: '#compliance' },
         ],
       },

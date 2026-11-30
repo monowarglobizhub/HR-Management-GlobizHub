@@ -11,13 +11,102 @@ import { CreateLeavePolicyDto } from './dto/create-leave-policy.dto';
 import { UpdateLeavePolicyDto } from './dto/update-leave-policy.dto';
 import { AdjustLeaveBalanceDto } from './dto/adjust-leave-balance.dto';
 import { AuditService } from '../audit/audit.service';
+import { EmailService } from '../email/email.service';
+import { NotificationService } from '../notification/notification.service';
 
 @Injectable()
 export class LeaveService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly auditService: AuditService,
+    private readonly email: EmailService,
+    private readonly notifications: NotificationService,
   ) {}
+
+  /**
+   * Shared email + in-app notification helper for leave workflow events.
+   * Best-effort: never blocks or breaks the leave action itself.
+   */
+  private async notifyLeaveEvent(params: {
+    companyId: string;
+    employeeId: string;
+    key: 'LEAVE_REQUEST_SUBMITTED' | 'LEAVE_REQUEST_APPROVER' | 'LEAVE_REQUEST_APPROVED' | 'LEAVE_REQUEST_REJECTED';
+    request: any;
+    approverName?: string;
+    rejectionReason?: string;
+  }) {
+    const { companyId, employeeId, key, request } = params;
+    try {
+      const [employee, company] = await Promise.all([
+        this.prisma.employee.findUnique({ where: { id: employeeId } }),
+        this.prisma.company.findUnique({ where: { id: companyId } }),
+      ]);
+      if (!employee) return;
+      const employeeName = `${employee.firstName} ${employee.lastName}`.trim();
+      const fmt = (d: any) =>
+        new Date(d).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
+      const baseUrl = process.env.FRONTEND_URL || 'http://localhost:3000';
+      const statusUrl = `${baseUrl}/workspace/leave`;
+      const commonVars = {
+        employeeName,
+        companyName: company?.name || '',
+        leaveType: String(request.type).replace(/_/g, ' '),
+        startDate: fmt(request.startDate),
+        endDate: fmt(request.endDate),
+        totalDays: String(request.totalDays),
+        reason: request.reason || '',
+        approverName: params.approverName || '',
+        rejectionReason: params.rejectionReason || '',
+        statusUrl,
+        approvalUrl: `${baseUrl}/workspace/leave`,
+      };
+
+      // in-app notification
+      const titleBy: Record<string, string> = {
+        LEAVE_REQUEST_SUBMITTED: 'Leave request submitted',
+        LEAVE_REQUEST_APPROVER: `Leave approval needed: ${employeeName}`,
+        LEAVE_REQUEST_APPROVED: `Leave approved (${commonVars.leaveType})`,
+        LEAVE_REQUEST_REJECTED: `Leave request not approved (${commonVars.leaveType})`,
+      };
+      const msg = `${commonVars.leaveType} · ${commonVars.startDate} to ${commonVars.endDate} (${commonVars.totalDays} days)`;
+
+      if (key === 'LEAVE_REQUEST_APPROVER') {
+        // notify every admin/HR/manager of the company except the requester
+        const approvers = await this.prisma.employee.findMany({
+          where: {
+            companyId,
+            role: { in: ['SUPER_ADMIN', 'OWNER', 'HR_HEAD', 'MANAGER'] },
+            employmentStatus: 'ACTIVE',
+            id: { not: employeeId },
+          },
+          select: { id: true, email: true, firstName: true, lastName: true },
+        });
+        for (const a of approvers) {
+          await this.notifications
+            .sendInternalNotification(companyId, a.id, titleBy[key], msg, 'LEAVE')
+            .catch(() => undefined);
+          await this.email
+            .sendCompanyTemplate({
+              companyId,
+              key,
+              to: a.email,
+              vars: { ...commonVars, approverName: `${a.firstName} ${a.lastName}`.trim() },
+            })
+            .catch(() => undefined);
+        }
+        return;
+      }
+
+      await this.notifications
+        .sendInternalNotification(companyId, employeeId, titleBy[key], msg, 'LEAVE')
+        .catch(() => undefined);
+      await this.email
+        .sendCompanyTemplate({ companyId, key, to: employee.email, vars: commonVars })
+        .catch(() => undefined);
+    } catch {
+      // notification/email is best-effort
+    }
+  }
 
   // ==========================================
   // HELPERS: SMART DATE CALCULATION
@@ -417,6 +506,20 @@ export class LeaveService {
       });
     });
 
+    // emails + notifications (submitted ack + approvers)
+    await this.notifyLeaveEvent({
+      companyId,
+      employeeId,
+      key: 'LEAVE_REQUEST_SUBMITTED',
+      request,
+    });
+    await this.notifyLeaveEvent({
+      companyId,
+      employeeId,
+      key: 'LEAVE_REQUEST_APPROVER',
+      request,
+    });
+
     await this.auditService.logAction(
       companyId,
       employeeId,
@@ -526,6 +629,22 @@ export class LeaveService {
         { status: request.status },
         { status: result.status, rejectionReason },
       );
+
+      const approver = await this.prisma.employee.findUnique({
+        where: { id: managerId },
+        select: { firstName: true, lastName: true },
+      });
+      await this.notifyLeaveEvent({
+        companyId,
+        employeeId: request.employeeId,
+        key:
+          status === LeaveStatus.APPROVED
+            ? 'LEAVE_REQUEST_APPROVED'
+            : 'LEAVE_REQUEST_REJECTED',
+        request: result,
+        approverName: approver ? `${approver.firstName} ${approver.lastName}`.trim() : undefined,
+        rejectionReason,
+      });
     }
 
     return result;

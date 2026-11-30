@@ -1,6 +1,7 @@
 import { Injectable, BadRequestException } from '@nestjs/common';
 import { Announcement } from '../../generated/prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { EmailService } from '../email/email.service';
 import {
   BroadcastNotificationDto,
   NotificationTargetAudience,
@@ -8,7 +9,10 @@ import {
 
 @Injectable()
 export class NotificationService {
-  constructor(private prisma: PrismaService) {}
+  constructor(
+    private prisma: PrismaService,
+    private email: EmailService,
+  ) {}
 
   // 1. Fetch unread notifications for a specific user
   async getMyUnreadNotifications(userId: string) {
@@ -159,6 +163,31 @@ export class NotificationService {
       await this.prisma.notification.createMany({
         data: notificationsData,
       });
+
+      // ---- email delivery through the tenant SMTP (best-effort) ----
+      const sender = await this.prisma.employee.findUnique({
+        where: { id: senderId },
+        select: { firstName: true, lastName: true },
+      });
+      const senderName = sender
+        ? `${sender.firstName} ${sender.lastName}`.trim()
+        : 'HR Admin';
+      for (const emp of finalRecipients.slice(0, 200)) {
+        if (!emp.email) continue;
+        await this.email
+          .sendCompanyTemplate({
+            companyId,
+            key: 'ANNOUNCEMENT_BROADCAST',
+            to: emp.email,
+            vars: {
+              employeeName: `${emp.firstName} ${emp.lastName}`.trim(),
+              title: finalTitle,
+              message: dto.message,
+              senderName,
+            },
+          })
+          .catch(() => undefined);
+      }
     }
 
     // 4. Optionally create an Announcement record (for dashboard widgets)

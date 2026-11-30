@@ -1,27 +1,66 @@
-import { Injectable, InternalServerErrorException, Logger } from '@nestjs/common';
+import { Injectable, InternalServerErrorException, Logger, OnModuleInit } from '@nestjs/common';
 import { Resend } from 'resend';
 import { PrismaService } from '../prisma/prisma.service';
+import { SmtpService, SmtpSettings } from './smtp.service';
+import { DEFAULT_EMAIL_TEMPLATES } from './email-templates';
 
 /**
- * Central email delivery through Resend with full delivery logging.
+ * Central email delivery with full delivery logging.
  *
- * - Every send attempt is recorded in the EmailLog table (platform admins can
- *   inspect it from the monitoring console).
- * - When no real Resend API key is configured, emails are recorded as
- *   SIMULATED instead of throwing — registration / invites keep working in
- *   development and the OTP is surfaced through the dev debug channel.
+ * Delivery chain for company-scoped emails:
+ *   1. Tenant SMTP (business configured their own SMTP)
+ *   2. Platform SMTP (GlobizHR's own SMTP — SystemConfig.platformSmtp or env)
+ *   3. Resend API (if RESEND_API_KEY configured)
+ *   4. SIMULATED (development: logged only)
+ *
+ * Platform emails (registration OTP, password reset, invites) skip the
+ * tenant step and use platform SMTP -> Resend -> SIMULATED.
+ *
+ * Templates: seeded defaults live in email-templates.ts; companies can
+ * override subject/body per template key from Settings -> Email & Templates.
  */
 @Injectable()
-export class EmailService {
+export class EmailService implements OnModuleInit {
   private readonly logger = new Logger(EmailService.name);
   private resend: Resend;
   private readonly isPlaceholderKey: boolean;
 
-  constructor(private prisma: PrismaService) {
+  constructor(
+    private prisma: PrismaService,
+    private smtp: SmtpService,
+  ) {
     const apiKey = process.env.RESEND_API_KEY || '';
     this.isPlaceholderKey =
       !apiKey || apiKey.startsWith('re_placeholder') || apiKey === 're_your-resend-api-key-here';
     this.resend = new Resend(this.isPlaceholderKey ? 're_placeholder_key' : apiKey);
+  }
+
+  /** Seed the platform-level default templates on boot (idempotent). */
+  async onModuleInit() {
+    try {
+      for (const t of DEFAULT_EMAIL_TEMPLATES) {
+        const existing = await this.prisma.emailTemplate.findFirst({
+          where: { companyId: null, key: t.key },
+        });
+        if (!existing) {
+          await this.prisma.emailTemplate.create({
+            data: {
+              companyId: null,
+              key: t.key,
+              name: t.name,
+              description: t.description,
+              subject: t.subject,
+              bodyHtml: t.bodyHtml,
+              variables: t.variables,
+              isSystem: true,
+            },
+          });
+        }
+      }
+      this.logger.log('Email templates seeded');
+    } catch (e: any) {
+      this.logger.warn(`Email template seeding skipped: ${e?.message}`);
+    }
   }
 
   private async logEmail(
@@ -49,9 +88,52 @@ export class EmailService {
     type: string;
     companyId?: string;
     throwOnError?: boolean;
+    /** company-scoped emails try the tenant's own SMTP first */
+    preferTenantSmtp?: boolean;
   }): Promise<boolean> {
-    const { from, to, subject, html, type, companyId, throwOnError } = params;
+    const { from, to, subject, html, type, companyId, throwOnError, preferTenantSmtp } = params;
 
+    // ---- 1. Tenant SMTP (business's own sender identity) ----
+    if (preferTenantSmtp && companyId) {
+      const tenant = await this.smtp.getTenantSettings(companyId);
+      if (tenant) {
+        const r = await this.smtp.trySend(tenant, { to, subject, html });
+        if (r.ok) {
+          await this.logEmail(to, subject, type, 'SENT', undefined, companyId);
+          return true;
+        }
+        await this.logEmail(
+          to,
+          subject,
+          type,
+          'FAILED',
+          `tenant SMTP: ${r.error}`,
+          companyId,
+        );
+        // fall through to platform channels
+      }
+    }
+
+    // ---- 2. Platform SMTP (GlobizHR's own) ----
+    const platform = await this.smtp.getPlatformSettings();
+    if (platform) {
+      const r = await this.smtp.trySend(platform, { to, subject, html });
+      if (r.ok) {
+        await this.logEmail(to, subject, type, 'SENT', undefined, companyId);
+        return true;
+      }
+      await this.logEmail(
+        to,
+        subject,
+        type,
+        'FAILED',
+        `platform SMTP: ${r.error}`,
+        companyId,
+      );
+      // fall through to Resend
+    }
+
+    // ---- 3. Resend API ----
     if (this.isPlaceholderKey) {
       this.logger.log(
         `[EMAIL SIMULATED] type=${type} to=${to} subject="${subject}" (no RESEND_API_KEY configured)`,
@@ -89,6 +171,292 @@ export class EmailService {
       process.env.SENDER_EMAIL ||
       'GlobizHR <onboarding@resend.dev>'
     );
+  }
+
+  // ========================================================
+  // TEMPLATE ENGINE — company emails for core HR actions
+  // ========================================================
+
+  private renderTemplate(text: string, vars: Record<string, any>): string {
+    return (text || '').replace(/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g, (_, name) => {
+      const v = vars[name];
+      return v === undefined || v === null || v === '' ? '—' : String(v);
+    });
+  }
+
+  /**
+   * Send an email for a company-scoped workflow using the configured template.
+   * Resolution order: company override -> platform default -> raw fallback.
+   * Delivery order: tenant SMTP -> platform SMTP -> Resend -> SIMULATED.
+   * Best-effort by default: never throws (workflow actions must not fail).
+   */
+  async sendCompanyTemplate(params: {
+    companyId: string;
+    key: string;
+    to: string;
+    vars: Record<string, any>;
+    fallbackSubject?: string;
+    fallbackHtml?: string;
+  }): Promise<boolean> {
+    const { companyId, key, to, vars } = params;
+    if (!to) return false;
+
+    try {
+      const override = await this.prisma.emailTemplate.findFirst({
+        where: { companyId, key },
+      });
+      const def = await this.prisma.emailTemplate.findFirst({
+        where: { companyId: null, key },
+      });
+
+      const subject =
+        override?.subject || def?.subject || params.fallbackSubject || `Notification (${key})`;
+      const bodyHtml =
+        override?.bodyHtml || def?.bodyHtml || params.fallbackHtml || '<p>{{message}}</p>';
+
+      const companyName = await this.resolveCompanyName(companyId, vars.companyName);
+
+      return await this.deliver({
+        from: this.fromEmail(),
+        to,
+        subject: this.renderTemplate(subject, { ...vars, companyName }),
+        html: this.renderTemplate(bodyHtml, { ...vars, companyName }),
+        type: key,
+        companyId,
+        preferTenantSmtp: true,
+      });
+    } catch (e: any) {
+      this.logger.warn(`sendCompanyTemplate(${key}) failed: ${e?.message}`);
+      await this.logEmail(to, params.fallbackSubject || key, key, 'FAILED', String(e?.message || e), companyId);
+      return false;
+    }
+  }
+
+  private async resolveCompanyName(companyId: string, hint?: string): Promise<string> {
+    if (hint) return hint;
+    try {
+      const c = await this.prisma.company.findUnique({ where: { id: companyId } });
+      return c?.name || 'Your Company';
+    } catch {
+      return 'Your Company';
+    }
+  }
+
+  // ========================================================
+  // SMTP SETTINGS (tenant) + TEMPLATE CRUD for the settings UI
+  // ========================================================
+
+  async getTenantSmtp(companyId: string) {
+    const cfg = await this.prisma.smtpConfig.findUnique({ where: { companyId } });
+    if (!cfg) {
+      return {
+        configured: false,
+        enabled: false,
+        host: '',
+        port: 587,
+        secure: false,
+        username: '',
+        fromName: '',
+        fromEmail: '',
+        hasPassword: false,
+        lastTestAt: null,
+        lastTestOk: null,
+      };
+    }
+    return {
+      configured: true,
+      enabled: cfg.enabled,
+      host: cfg.host,
+      port: cfg.port,
+      secure: cfg.secure,
+      username: cfg.username,
+      fromName: cfg.fromName,
+      fromEmail: cfg.fromEmail,
+      hasPassword: !!cfg.passwordEnc,
+      lastTestAt: cfg.lastTestAt,
+      lastTestOk: cfg.lastTestOk,
+    };
+  }
+
+  async saveTenantSmtp(companyId: string, data: any) {
+    const required = ['host', 'port', 'username', 'fromEmail'];
+    for (const f of required) {
+      if (data[f] === undefined || data[f] === null || data[f] === '') {
+        throw new InternalServerErrorException(`${f} is required`);
+      }
+    }
+    const payload: any = {
+      host: String(data.host).trim(),
+      port: Number(data.port) || 587,
+      secure: !!data.secure,
+      username: String(data.username).trim(),
+      fromName: String(data.fromName || '').trim(),
+      fromEmail: String(data.fromEmail).trim(),
+      enabled: data.enabled !== false,
+    };
+    // only overwrite the password when a new one is provided
+    if (data.password) {
+      payload.passwordEnc = this.smtp.encryptSecret(String(data.password));
+    } else if (data.deletePassword) {
+      payload.passwordEnc = '';
+    }
+    const existing = await this.prisma.smtpConfig.findUnique({ where: { companyId } });
+    if (existing) {
+      await this.prisma.smtpConfig.update({ where: { companyId }, data: payload });
+    } else {
+      await this.prisma.smtpConfig.create({ data: { ...payload, companyId } });
+    }
+    return this.getTenantSmtp(companyId);
+  }
+
+  async deleteTenantSmtp(companyId: string) {
+    await this.prisma.smtpConfig.deleteMany({ where: { companyId } });
+    return { ok: true };
+  }
+
+  async testTenantSmtp(companyId: string, to: string) {
+    const settings = await this.smtp.getTenantSettings(companyId);
+    if (!settings) {
+      return { ok: false, error: 'SMTP is not configured yet' };
+    }
+    const r = await this.smtp.trySend(settings, {
+      to,
+      subject: 'GlobizHR test email — SMTP works!',
+      html: '<p>Congratulations! Your SMTP configuration works. Emails for core HR actions (leave approvals, tasks, assets, appraisals, payslips) will be delivered from this address.</p>',
+    });
+    await this.prisma.smtpConfig.updateMany({
+      where: { companyId },
+      data: { lastTestAt: new Date(), lastTestOk: r.ok },
+    });
+    return r;
+  }
+
+  /** Company templates merged over the platform defaults. */
+  async listTemplatesForCompany(companyId: string) {
+    const [defaults, overrides] = await Promise.all([
+      this.prisma.emailTemplate.findMany({ where: { companyId: null } }),
+      this.prisma.emailTemplate.findMany({ where: { companyId } }),
+    ]);
+    const overrideMap = new Map(overrides.map((o) => [o.key, o]));
+    return defaults.map((d) => {
+      const o = overrideMap.get(d.key);
+      return {
+        key: d.key,
+        name: d.name,
+        description: d.description,
+        variables: d.variables,
+        isSystem: d.isSystem,
+        overridden: !!o,
+        subject: o?.subject ?? d.subject,
+        bodyHtml: o?.bodyHtml ?? d.bodyHtml,
+        updatedAt: o?.updatedAt || d.updatedAt,
+      };
+    });
+  }
+
+  async saveCompanyTemplate(companyId: string, key: string, data: { subject: string; bodyHtml: string }) {
+    if (!data?.subject?.trim() || !data?.bodyHtml?.trim()) {
+      throw new InternalServerErrorException('subject and bodyHtml are required');
+    }
+    const def = await this.prisma.emailTemplate.findFirst({
+      where: { companyId: null, key },
+    });
+    if (!def) throw new InternalServerErrorException(`Unknown template key: ${key}`);
+
+    const existing = await this.prisma.emailTemplate.findFirst({
+      where: { companyId, key },
+    });
+    if (existing) {
+      await this.prisma.emailTemplate.update({
+        where: { id: existing.id },
+        data: { subject: data.subject, bodyHtml: data.bodyHtml },
+      });
+    } else {
+      await this.prisma.emailTemplate.create({
+        data: {
+          companyId,
+          key,
+          name: def.name,
+          description: def.description,
+          variables: def.variables,
+          isSystem: false,
+          subject: data.subject,
+          bodyHtml: data.bodyHtml,
+        },
+      });
+    }
+    // also reset the override row when content matches the default
+    return { ok: true };
+  }
+
+  async resetCompanyTemplate(companyId: string, key: string) {
+    await this.prisma.emailTemplate.deleteMany({ where: { companyId, key } });
+    return { ok: true };
+  }
+
+  async sendTemplateTestEmail(companyId: string, key: string, to: string) {
+    const templates = await this.listTemplatesForCompany(companyId);
+    const t = templates.find((x) => x.key === key);
+    if (!t) throw new InternalServerErrorException(`Unknown template key: ${key}`);
+    const sampleVars: Record<string, string> = {
+      employeeName: 'Rahul Sharma',
+      approverName: 'Priya Nair',
+      assigneeName: 'Rahul Sharma',
+      assignerName: 'Priya Nair',
+      adminName: 'Priya Nair',
+      reviewerName: 'Priya Nair',
+      requesterName: 'Amit Patel',
+      recipientName: 'Rahul Sharma',
+      companyName: 'Demo Textiles Pvt Ltd',
+      leaveType: 'Casual Leave',
+      startDate: '05 Jan 2026',
+      endDate: '07 Jan 2026',
+      totalDays: '3',
+      reason: 'Family function',
+      statusUrl: '#',
+      approvalUrl: '#',
+      taskTitle: 'Quarterly stock audit',
+      dueDate: '12 Jan 2026',
+      priority: 'High',
+      taskUrl: '#',
+      assetName: 'MacBook Pro 14',
+      assetTag: 'AST-0007',
+      category: 'IT Equipment',
+      assignedBy: 'Priya Nair',
+      assetsUrl: '#',
+      condition: 'Good',
+      returnedAt: new Date().toLocaleString('en-IN'),
+      cycleName: 'FY2026 Mid-Year Review',
+      overallRating: '4.2 / 5',
+      outcomeSummary: 'Strong performer — recommended for promotion',
+      resultUrl: '#',
+      month: 'January',
+      year: '2026',
+      netSalary: '45,000.00',
+      payslipUrl: '#',
+      title: 'Town hall on Friday',
+      message: 'Join us for the quarterly town hall at 4 PM in the main hall.',
+      senderName: 'Priya Nair',
+      myShift: 'Morning (9 AM - 6 PM)',
+      theirShift: 'Evening (2 PM - 11 PM)',
+      swapUrl: '#',
+      rejectionReason: 'Team is short-staffed that week',
+    };
+    return this.sendCompanyTemplate({
+      companyId,
+      key,
+      to,
+      vars: sampleVars,
+      fallbackSubject: t.subject,
+    });
+  }
+
+  async listCompanyEmailLogs(companyId: string, limit = 100) {
+    return this.prisma.emailLog.findMany({
+      where: { companyId },
+      orderBy: { createdAt: 'desc' },
+      take: Math.min(Math.max(limit, 1), 300),
+    });
   }
 
   async sendPasswordResetEmail(email: string, resetUrl: string) {

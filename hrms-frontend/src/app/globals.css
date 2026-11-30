@@ -1,4 +1,11 @@
 @import "tailwindcss";
+
+/* Explicit sources — guarantees every component directory is scanned
+   (the landing-v1 marketing components use arbitrary hex utilities). */
+@source "../../src/components";
+@source "../../src/app";
+@source "../../src/lib";
+@source "../../src/context";
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
 

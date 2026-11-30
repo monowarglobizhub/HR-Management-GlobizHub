@@ -24,7 +24,7 @@ function renderInline(text: string, keyBase: string): React.ReactNode[] {
       nodes.push(
         <code
           key={key}
-          className="px-1.5 py-0.5 rounded bg-slate-800 text-sky-300 text-[0.85em] font-mono"
+          className="px-1.5 py-0.5 rounded bg-slate-100 text-orange-700 text-[0.85em] font-mono"
         >
           {tok.slice(1, -1)}
         </code>
@@ -38,7 +38,7 @@ function renderInline(text: string, keyBase: string): React.ReactNode[] {
             href={mm[2]}
             target={mm[2].startsWith("http") ? "_blank" : undefined}
             rel={mm[2].startsWith("http") ? "noopener noreferrer" : undefined}
-            className="text-sky-400 hover:text-sky-300 underline underline-offset-2"
+            className="text-[#F97316] font-bold hover:underline underline-offset-2"
           >
             {mm[1]}
           </a>
@@ -68,11 +68,11 @@ export default function Markdown({ content }: { content: string }) {
     ));
     blocks.push(
       L.ordered ? (
-        <ol key={`b${key++}`} className="list-decimal list-inside space-y-1.5 pl-1">
+        <ol key={`b${key++}`} className="list-decimal list-inside space-y-1.5 pl-1 marker:text-slate-400">
           {items}
         </ol>
       ) : (
-        <ul key={`b${key++}`} className="list-disc list-inside space-y-1.5 pl-1 marker:text-sky-400">
+        <ul key={`b${key++}`} className="list-disc list-inside space-y-2 pl-5 marker:text-slate-400">
           {items}
         </ul>
       )
@@ -104,7 +104,7 @@ export default function Markdown({ content }: { content: string }) {
       flushList();
       const txt = t.slice(4);
       blocks.push(
-        <h3 key={`b${key++}`} className="text-base font-bold text-white pt-2">
+        <h3 key={`b${key++}`} className="text-base font-bold text-slate-900 pt-2">
           {renderInline(txt, `h3${key}`)}
         </h3>
       );
@@ -117,7 +117,7 @@ export default function Markdown({ content }: { content: string }) {
       blocks.push(
         <h2
           key={`b${key++}`}
-          className="text-lg font-bold text-white border-b border-slate-800 pb-2 pt-4"
+          className="text-lg sm:text-xl font-bold text-slate-900 border-b border-slate-100 pb-2 pt-4"
         >
           {renderInline(txt, `h2${key}`)}
         </h2>
@@ -128,7 +128,7 @@ export default function Markdown({ content }: { content: string }) {
       flushParagraph();
       flushList();
       blocks.push(
-        <h1 key={`b${key++}`} className="text-2xl font-extrabold text-white">
+        <h1 key={`b${key++}`} className="text-2xl font-extrabold text-slate-900">
           {renderInline(t.slice(2), `h1${key}`)}
         </h1>
       );
@@ -137,7 +137,7 @@ export default function Markdown({ content }: { content: string }) {
     if (t === "---") {
       flushParagraph();
       flushList();
-      blocks.push(<hr key={`b${key++}`} className="border-slate-800" />);
+      blocks.push(<hr key={`b${key++}`} className="border-slate-200" />);
       continue;
     }
     if (t.startsWith("> ")) {
@@ -146,7 +146,7 @@ export default function Markdown({ content }: { content: string }) {
       blocks.push(
         <blockquote
           key={`b${key++}`}
-          className="border-l-4 border-sky-500/60 pl-4 py-2 text-slate-400 italic"
+          className="border-l-4 border-orange-400/70 pl-4 py-2 text-slate-600 italic"
         >
           {renderInline(t.slice(2), `q${key}`)}
         </blockquote>
@@ -179,5 +179,5 @@ export default function Markdown({ content }: { content: string }) {
   flushParagraph();
   flushList();
 
-  return <div className="space-y-4 text-sm text-slate-300">{blocks}</div>;
+  return <div className="space-y-4 text-sm sm:text-base text-slate-600">{blocks}</div>;
 }

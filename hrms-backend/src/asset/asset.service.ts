@@ -6,6 +6,8 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
+import { EmailService } from '../email/email.service';
+import { NotificationService } from '../notification/notification.service';
 
 const ADMIN_ROLES = ['SUPER_ADMIN', 'OWNER', 'HR_HEAD'];
 
@@ -18,7 +20,11 @@ const ADMIN_ROLES = ['SUPER_ADMIN', 'OWNER', 'HR_HEAD'];
  */
 @Injectable()
 export class AssetService {
-  constructor(private prisma: PrismaService) {}
+  constructor(
+    private prisma: PrismaService,
+    private email: EmailService,
+    private notifications: NotificationService,
+  ) {}
 
   private assertAdmin(req: any) {
     if (!ADMIN_ROLES.includes(req.user.role)) {
@@ -351,6 +357,57 @@ export class AssetService {
         data: { status: 'ASSIGNED', currentAssigneeId: data.employeeId },
       }),
     ]);
+
+    // ---- notifications + email (best-effort) ----
+    try {
+      const [assigner, category, company] = await Promise.all([
+        this.prisma.employee.findUnique({
+          where: { id: actorId },
+          select: { firstName: true, lastName: true },
+        }),
+        asset.categoryId
+          ? this.prisma.assetCategory.findUnique({ where: { id: asset.categoryId } })
+          : Promise.resolve(null),
+        this.prisma.company.findUnique({ where: { id: companyId } }),
+      ]);
+      const assignedByName = assigner
+        ? `${assigner.firstName} ${assigner.lastName}`.trim()
+        : 'HR Admin';
+      const dueReturnDate = data.dueReturnDate
+        ? new Date(data.dueReturnDate).toLocaleDateString('en-IN', {
+            day: '2-digit', month: 'short', year: 'numeric',
+          })
+        : 'No due date';
+      await this.notifications
+        .sendInternalNotification(
+          companyId,
+          data.employeeId,
+          `Asset assigned: ${asset.name}`,
+          `${asset.assetTag} · return due ${dueReturnDate}`,
+          'SYSTEM',
+        )
+        .catch(() => undefined);
+      await this.email
+        .sendCompanyTemplate({
+          companyId,
+          key: 'ASSET_ASSIGNED',
+          to: assignment.employee.email,
+          vars: {
+            employeeName: `${assignment.employee.firstName} ${assignment.employee.lastName}`.trim(),
+            companyName: company?.name || '',
+            assetName: asset.name,
+            assetTag: asset.assetTag,
+            category: category?.name || 'General',
+            assignedBy: assignedByName,
+            dueReturnDate,
+            assetsUrl: `${process.env.FRONTEND_URL || 'http://localhost:3000'}/workspace/assets`,
+          },
+        })
+        .catch(() => undefined);
+    } catch {
+      // best-effort
+    }
+
     return assignment;
   }
 
@@ -388,6 +445,47 @@ export class AssetService {
         data: { status: nextStatus, currentAssigneeId: null, condition },
       }),
     ]);
+
+    // ---- notify asset admins by email (best-effort) ----
+    try {
+      const returner = open.employeeId
+        ? await this.prisma.employee.findUnique({
+            where: { id: open.employeeId },
+            select: { firstName: true, lastName: true },
+          })
+        : null;
+      const admins = await this.prisma.employee.findMany({
+        where: {
+          companyId,
+          role: { in: ['SUPER_ADMIN', 'OWNER', 'HR_HEAD'] },
+          employmentStatus: 'ACTIVE',
+        },
+        select: { id: true, email: true, firstName: true, lastName: true },
+      });
+      for (const a of admins) {
+        await this.email
+          .sendCompanyTemplate({
+            companyId,
+            key: 'ASSET_RETURNED',
+            to: a.email,
+            vars: {
+              adminName: `${a.firstName} ${a.lastName}`.trim(),
+              employeeName: returner
+                ? `${returner.firstName} ${returner.lastName}`.trim()
+                : 'Unknown',
+              assetName: asset.name,
+              assetTag: asset.assetTag,
+              condition,
+              returnedAt: new Date().toLocaleString('en-IN'),
+              assetsUrl: `${process.env.FRONTEND_URL || 'http://localhost:3000'}/workspace/assets`,
+            },
+          })
+          .catch(() => undefined);
+      }
+    } catch {
+      // best-effort
+    }
+
     return { ok: true, assetStatus: nextStatus };
   }
 

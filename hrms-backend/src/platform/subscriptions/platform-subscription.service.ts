@@ -637,7 +637,7 @@ export class PlatformSubscriptionService implements OnModuleInit {
       where: { companyId: dto.companyId },
       update: {
         planId: dto.planId,
-        billingCycle: (dto.billingCycle as any) || 'MONTHLY',
+        billingCycle: (dto.billingCycle as any) || 'ANNUAL',
         status: (dto.status as any) || 'ACTIVE',
         currentPeriodEnd: periodEnd,
         ...(plan.code === 'PLAN_FREE' ? { freemiumEndsAt: periodEnd } : {}),
@@ -645,7 +645,7 @@ export class PlatformSubscriptionService implements OnModuleInit {
       create: {
         companyId: dto.companyId,
         planId: dto.planId,
-        billingCycle: (dto.billingCycle as any) || 'MONTHLY',
+        billingCycle: (dto.billingCycle as any) || 'ANNUAL',
         status: (dto.status as any) || 'ACTIVE',
         currentPeriodEnd: periodEnd,
         freemiumEndsAt: plan.code === 'PLAN_FREE' ? periodEnd : null,

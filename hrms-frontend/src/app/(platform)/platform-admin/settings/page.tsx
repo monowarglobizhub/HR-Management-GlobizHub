@@ -18,6 +18,7 @@ import {
   RefreshCw,
 } from "lucide-react";
 import { platformApi } from "@/lib/platform-api";
+import { useToast } from "@/components/ToastProvider";
 
 interface SystemConfig {
   currency: string;
@@ -53,7 +54,172 @@ const TABS = [
   { key: "freemium", label: "Freemium & Contracts", icon: Users },
   { key: "gst", label: "GST & Invoicing", icon: FileText },
   { key: "access", label: "Access & Domains", icon: ShieldCheck },
+  { key: "email", label: "Platform Email", icon: Mail },
 ] as const;
+
+
+/* ---------- Platform SMTP (GlobizHR's own outgoing email) ---------- */
+
+function PlatformEmailCard() {
+  const { toast } = useToast();
+  const [state, setState] = useState<any>(null);
+  const [form, setForm] = useState({ host: "", port: "587", secure: false, username: "", password: "", fromName: "GlobizHR", fromEmail: "" });
+  const [busy, setBusy] = useState(false);
+  const [testTo, setTestTo] = useState("");
+
+  const load = useCallback(async () => {
+    try {
+      const res = await platformApi.get("/platform/settings/smtp");
+      setState(res.data);
+      setForm((f) => ({
+        ...f,
+        host: res.data.host || "",
+        port: String(res.data.port || 587),
+        secure: !!res.data.secure,
+        username: res.data.username || "",
+        fromName: res.data.fromName || "GlobizHR",
+        fromEmail: res.data.fromEmail || "",
+      }));
+    } catch {
+      /* ignore */
+    }
+  }, []);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  const save = async () => {
+    if (!form.host || !form.username || !form.fromEmail) {
+      toast({ title: "Host, username and from email are required", variant: "destructive" });
+      return;
+    }
+    setBusy(true);
+    try {
+      await platformApi.put("/platform/settings/smtp", {
+        ...form,
+        port: Number(form.port) || 587,
+        password: form.password || undefined,
+      });
+      toast({ title: "Platform SMTP saved — platform emails now use this server" });
+      setForm((f) => ({ ...f, password: "" }));
+      await load();
+    } catch (e: any) {
+      toast({ title: "Could not save", description: e?.response?.data?.message ?? e?.message, variant: "destructive" });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const test = async () => {
+    if (!testTo.includes("@")) {
+      toast({ title: "Enter a valid test email", variant: "destructive" });
+      return;
+    }
+    setBusy(true);
+    try {
+      const r = await platformApi.post("/platform/settings/smtp/test", { to: testTo });
+      if (r.data?.ok) toast({ title: "Test email sent successfully!" });
+      else toast({ title: "Test failed", description: r.data?.error, variant: "destructive" });
+    } catch (e: any) {
+      toast({ title: "Test failed", description: e?.response?.data?.message ?? e?.message, variant: "destructive" });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const clear = async () => {
+    setBusy(true);
+    try {
+      await platformApi.delete("/platform/settings/smtp");
+      toast({ title: "Platform SMTP cleared — falling back to environment variables" });
+      await load();
+    } catch {
+      toast({ title: "Could not clear", variant: "destructive" });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="rounded-2xl border border-border bg-card p-5 space-y-4">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h3 className="text-base font-semibold flex items-center gap-2">
+            <Mail className="h-5 w-5 text-primary" />
+            GlobizHR Platform Email (SMTP)
+          </h3>
+          <p className="mt-1 text-sm text-muted-foreground max-w-2xl">
+            Outgoing mail for platform-level work: registration OTP codes, password resets,
+            employee invitations and billing notices. Companies configure their own SMTP inside
+            their workspace for their HR action emails — this server is the platform's identity.
+          </p>
+        </div>
+        {state && (
+          <span className="rounded-full border px-3 py-1 text-xs font-semibold">
+            {state.source === "DATABASE"
+              ? "Saved configuration"
+              : state.source === "ENV"
+                ? "Environment variables"
+                : "Not configured (emails are simulated)"}
+          </span>
+        )}
+      </div>
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div>
+          <label className="block text-sm font-medium mb-1.5">SMTP host</label>
+          <input className="w-full px-3 py-2 rounded-lg bg-background border border-border text-sm" value={form.host} onChange={(e) => setForm({ ...form, host: e.target.value })} placeholder="smtp.yourdomain.com" />
+        </div>
+        <div>
+          <label className="block text-sm font-medium mb-1.5">Port</label>
+          <input className="w-full px-3 py-2 rounded-lg bg-background border border-border text-sm" value={form.port} onChange={(e) => setForm({ ...form, port: e.target.value })} placeholder="587" />
+        </div>
+        <div>
+          <label className="block text-sm font-medium mb-1.5">Username</label>
+          <input className="w-full px-3 py-2 rounded-lg bg-background border border-border text-sm" value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} placeholder="no-reply@globizhr.com" />
+        </div>
+        <div>
+          <label className="block text-sm font-medium mb-1.5">
+            Password {state?.hasPassword && <span className="text-xs text-muted-foreground">(stored — leave blank to keep)</span>}
+          </label>
+          <input type="password" className="w-full px-3 py-2 rounded-lg bg-background border border-border text-sm" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} placeholder="••••••••" />
+        </div>
+        <div>
+          <label className="block text-sm font-medium mb-1.5">From name</label>
+          <input className="w-full px-3 py-2 rounded-lg bg-background border border-border text-sm" value={form.fromName} onChange={(e) => setForm({ ...form, fromName: e.target.value })} />
+        </div>
+        <div>
+          <label className="block text-sm font-medium mb-1.5">From email</label>
+          <input className="w-full px-3 py-2 rounded-lg bg-background border border-border text-sm" value={form.fromEmail} onChange={(e) => setForm({ ...form, fromEmail: e.target.value })} placeholder="no-reply@globizhr.com" />
+        </div>
+      </div>
+      <label className="flex items-center gap-2 text-sm">
+        <input type="checkbox" className="h-4 w-4" checked={form.secure} onChange={(e) => setForm({ ...form, secure: e.target.checked })} />
+        TLS/SSL direct connection (port 465)
+      </label>
+      <div className="flex flex-wrap items-center gap-2 border-t pt-4">
+        <button onClick={save} disabled={busy} className="px-4 py-2 rounded-xl bg-primary text-primary-foreground text-xs font-semibold disabled:opacity-50">
+          Save platform SMTP
+        </button>
+        <div className="flex items-center gap-1.5">
+          <input className="w-52 px-3 py-2 rounded-lg bg-background border border-border text-sm" placeholder="test@yourdomain.com" value={testTo} onChange={(e) => setTestTo(e.target.value)} />
+          <button onClick={test} disabled={busy} className="px-4 py-2 rounded-xl border text-xs font-semibold hover:bg-muted disabled:opacity-50">
+            Send test
+          </button>
+        </div>
+        {state?.isDbConfigured && (
+          <button onClick={clear} disabled={busy} className="px-4 py-2 rounded-xl border border-destructive/40 text-destructive text-xs font-semibold hover:bg-destructive/10">
+            Clear
+          </button>
+        )}
+      </div>
+      <p className="text-[11px] text-muted-foreground">
+        Fallback order: this saved configuration, then SMTP_* environment variables, then the
+        Resend API key, then simulation (logged only, nothing leaves the server).
+      </p>
+    </div>
+  );
+}
 
 export default function PlatformSettingsPage() {
   const [activeTab, setActiveTab] = useState<(typeof TABS)[number]["key"]>("billing");
@@ -451,6 +617,9 @@ export default function PlatformSettingsPage() {
           </div>
         </div>
       )}
+
+      {/* Platform Email tab */}
+      {activeTab === "email" && <PlatformEmailCard />}
 
       {/* Sticky save bar */}
       {hasChanges && (

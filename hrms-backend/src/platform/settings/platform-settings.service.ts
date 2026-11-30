@@ -4,6 +4,7 @@ import {
   OnModuleInit,
 } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
+import { SmtpService } from '../../email/smtp.service';
 
 /**
  * Public-safe shape of the system configuration (no secrets, no internal flags).
@@ -54,7 +55,10 @@ export class PlatformSettingsService implements OnModuleInit {
   private cacheAt = 0;
   private readonly CACHE_TTL_MS = 30_000;
 
-  constructor(private prisma: PrismaService) {}
+  constructor(
+    private prisma: PrismaService,
+    private smtp: SmtpService,
+  ) {}
 
   async onModuleInit() {
     await this.ensureConfig();
@@ -257,5 +261,85 @@ export class PlatformSettingsService implements OnModuleInit {
    */
   invalidate() {
     this.cache = null;
+  }
+
+  // ========================================================
+  // PLATFORM SMTP — GlobizHR's own outgoing email server
+  // Used for platform-level work: registration OTP, password
+  // reset, employee invites, billing notices, verification.
+  // Stored in SystemConfig.platformSmtp (encrypted password);
+  // falls back to SMTP_* environment variables when unset.
+  // ========================================================
+
+  async getPlatformSmtp() {
+    await this.ensureConfig();
+    const settings = await this.smtp.getPlatformSettings();
+    const stored: any = (await this.prisma.systemConfig.findUnique({
+      where: { singletonKey: 'GLOBAL' },
+    }))?.platformSmtp as any;
+    return {
+      source: stored?.enabled ? 'DATABASE' : process.env.SMTP_HOST ? 'ENV' : 'NONE',
+      configured: !!settings,
+      enabled: !!settings,
+      host: settings?.host || '',
+      port: settings?.port || 587,
+      secure: !!settings?.secure,
+      username: settings?.username || '',
+      fromName: settings?.fromName || '',
+      fromEmail: settings?.fromEmail || '',
+      hasPassword: !!(stored?.passwordEnc || process.env.SMTP_PASS),
+      isDbConfigured: !!stored?.enabled,
+    };
+  }
+
+  async savePlatformSmtp(data: any) {
+    await this.ensureConfig();
+    const required = ['host', 'port', 'username', 'fromEmail'];
+    for (const f of required) {
+      if (data[f] === undefined || data[f] === null || data[f] === '') {
+        throw new Error(`${f} is required`);
+      }
+    }
+    const payload: any = {
+      host: String(data.host).trim(),
+      port: Number(data.port) || 587,
+      secure: !!data.secure,
+      username: String(data.username).trim(),
+      fromName: String(data.fromName || 'GlobizHR').trim(),
+      fromEmail: String(data.fromEmail).trim(),
+      enabled: data.enabled !== false,
+    };
+    const current = await this.prisma.systemConfig.findUnique({ where: { singletonKey: 'GLOBAL' } });
+    const stored: any = (current?.platformSmtp as any) || {};
+    if (data.password) {
+      payload.passwordEnc = this.smtp.encryptSecret(String(data.password));
+    } else {
+      payload.passwordEnc = stored.passwordEnc || '';
+    }
+    await this.prisma.systemConfig.update({
+      where: { singletonKey: 'GLOBAL' },
+      data: { platformSmtp: payload },
+    });
+    return this.getPlatformSmtp();
+  }
+
+  async clearPlatformSmtp() {
+    await this.ensureConfig();
+    await this.prisma.systemConfig.update({
+      where: { singletonKey: 'GLOBAL' },
+      data: { platformSmtp: { enabled: false } },
+    });
+    return { ok: true };
+  }
+
+  async testPlatformSmtp(to: string) {
+    const settings = await this.smtp.getPlatformSettings();
+    if (!settings) return { ok: false, error: 'Platform SMTP is not configured' };
+    const r = await this.smtp.trySend(settings, {
+      to,
+      subject: 'GlobizHR platform email — SMTP test successful',
+      html: '<p>Your GlobizHR platform SMTP configuration works. Platform-level emails (registration OTP, password resets, employee invites, billing notices) will be delivered from this server.</p>',
+    });
+    return r;
   }
 }

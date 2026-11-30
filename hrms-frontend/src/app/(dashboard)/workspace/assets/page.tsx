@@ -18,6 +18,7 @@ import {
   Wallet,
   AlertTriangle,
   Tag,
+  Download,
 } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -290,6 +291,52 @@ function AssetsPageInner() {
     }
   };
 
+  // Export the asset register as CSV (advanced reporting)
+  const exportCsv = () => {
+    const rows = [
+      [
+        "Asset Tag",
+        "Name",
+        "Category",
+        "Brand",
+        "Model",
+        "Serial Number",
+        "Status",
+        "Condition",
+        "Location",
+        "Assignee",
+        "Purchase Date",
+        "Purchase Cost (INR)",
+        "Notes",
+      ],
+      ...assets.map((a) => [
+        a.assetTag,
+        a.name,
+        a.category?.name || "",
+        a.brand || "",
+        a.model || "",
+        a.serialNumber || "",
+        a.status,
+        a.condition || "",
+        a.location || "",
+        [a.currentAssignee?.firstName, a.currentAssignee?.lastName].filter(Boolean).join(" ") || "",
+        a.purchaseDate ? new Date(a.purchaseDate).toLocaleDateString("en-IN") : "",
+        a.purchaseCost != null ? String(a.purchaseCost) : "",
+        (a.notes || "").replace(/\n/g, " "),
+      ]),
+    ];
+    const csv = rows
+      .map((r) => r.map((c) => `"${String(c ?? "").replace(/"/g, '""')}"`).join(","))
+      .join("\n");
+    const blob = new Blob(["\ufeff" + csv], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `asset-register-${new Date().toISOString().slice(0, 10)}.csv`;
+    link.click();
+    URL.revokeObjectURL(url);
+  };
+
   const openMaintenance = (a: Asset) => {
     setMaintAsset(a);
     setMaintForm({ type: "SERVICE", description: "", vendor: "", cost: "", scheduledDate: "" });
@@ -371,6 +418,9 @@ function AssetsPageInner() {
           </div>
           {isAdmin && (
             <div className="flex gap-2">
+              <Button variant="outline" size="sm" onClick={exportCsv} title="Download the full asset register as CSV">
+                <Download className="mr-1.5 h-4 w-4" /> Export CSV
+              </Button>
               <Button variant="outline" size="sm" onClick={() => setShowCategory(true)}>
                 <Tag className="mr-1.5 h-4 w-4" /> Categories
               </Button>

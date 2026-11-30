@@ -885,7 +885,7 @@ function AppraisalPageInner() {
                         {myData.feedback.items.map((f) => (
                           <div key={f.id} className="rounded-md border px-3 py-2 text-sm">
                             <div className="flex items-center justify-between">
-                              <span className="font-medium">{f.fromName || f.from?.name}</span>
+                              <span className="font-medium">{f.from?.name}</span>
                               <RatingStars value={f.rating} readOnly />
                             </div>
                             {f.strengths && (
