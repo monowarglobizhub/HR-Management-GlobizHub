@@ -528,6 +528,29 @@ export async function loadLogoBuffer(url?: string | null): Promise<Buffer | null
   return null;
 }
 
+/**
+ * v3.9: the bundled GlobizHR brand logo shipped with the backend
+ * (assets/globizhr-logo.png). Used as the letterhead fallback when a
+ * customer-facing invoice has no company logo — every tax invoice carries
+ * the GlobizHR identity even before the tenant uploads their own mark.
+ */
+export function loadGlobizhrLogo(): Buffer | null {
+  const candidates = [
+    path.resolve(process.cwd(), 'assets', 'globizhr-logo.png'),
+    path.resolve(process.cwd(), 'dist', 'assets', 'globizhr-logo.png'),
+    path.resolve(__dirname, '..', '..', '..', '..', 'assets', 'globizhr-logo.png'),
+    path.resolve(__dirname, '..', '..', '..', '..', '..', 'assets', 'globizhr-logo.png'),
+  ];
+  for (const p of candidates) {
+    try {
+      if (fs.existsSync(p)) return fs.readFileSync(p);
+    } catch {
+      /* keep scanning */
+    }
+  }
+  return null;
+}
+
 export const fmtMoney = (n: number | string | null | undefined, currency = 'INR') => {
   const sym = currency === 'INR' ? '₹' : currency === 'USD' ? '$' : currency + ' ';
   const v = Number(n ?? 0);

@@ -16,12 +16,15 @@ describe('PlatformSubscriptionService', () => {
         findFirst: jest.fn(),
         create: jest.fn(),
         update: jest.fn(),
+        delete: jest.fn(),
         count: jest.fn().mockResolvedValue(4),
       },
       planEntitlement: {
         create: jest.fn(),
         upsert: jest.fn(),
+        deleteMany: jest.fn(),
       },
+      $transaction: jest.fn(async (ops) => Promise.all(ops)),
       subscription: {
         findMany: jest.fn(),
         count: jest.fn(),
@@ -140,6 +143,59 @@ describe('PlatformSubscriptionService', () => {
       });
 
       expect(prisma.planEntitlement.upsert).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  // v3.9: super-admin plan deletion
+  describe('deletePlan', () => {
+    it('should refuse structural freemium/trial plans', async () => {
+      prisma.platformPlan.findUnique.mockResolvedValue({
+        id: 'plan-free',
+        code: 'PLAN_FREE',
+        name: 'Freemium',
+        _count: { subscriptions: 0 },
+      });
+      await expect(service.deletePlan('plan-free')).rejects.toThrow(
+        ConflictException,
+      );
+      expect(prisma.platformPlan.delete).not.toHaveBeenCalled();
+    });
+
+    it('should refuse plans that still have subscriptions attached', async () => {
+      prisma.platformPlan.findUnique.mockResolvedValue({
+        id: 'plan-starter',
+        code: 'PLAN_STARTER',
+        name: 'Pay As You Grow',
+        _count: { subscriptions: 2 },
+      });
+      await expect(service.deletePlan('plan-starter')).rejects.toThrow(
+        ConflictException,
+      );
+      expect(prisma.platformPlan.delete).not.toHaveBeenCalled();
+    });
+
+    it('should delete an unused custom plan with its entitlement matrix', async () => {
+      prisma.platformPlan.findUnique.mockResolvedValue({
+        id: 'plan-custom',
+        code: 'PLAN_CUSTOM',
+        name: 'Custom Tier',
+        _count: { subscriptions: 0 },
+      });
+      prisma.planEntitlement.deleteMany.mockResolvedValue({ count: 3 });
+      prisma.platformPlan.delete.mockResolvedValue({});
+      prisma.$transaction = jest.fn().mockResolvedValue([]);
+
+      const result = await service.deletePlan('plan-custom');
+
+      expect(result.deleted).toBe(true);
+      expect(prisma.$transaction).toHaveBeenCalled();
+    });
+
+    it('should throw NotFound for an unknown plan', async () => {
+      prisma.platformPlan.findUnique.mockResolvedValue(null);
+      await expect(service.deletePlan('nope')).rejects.toThrow(
+        NotFoundException,
+      );
     });
   });
 });

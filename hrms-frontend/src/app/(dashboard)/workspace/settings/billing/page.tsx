@@ -21,6 +21,9 @@ import {
   BadgeCheck,
   Hourglass,
   FileDown,
+  Minus,
+  Plus,
+  ShoppingCart,
 } from "lucide-react";
 import api from "@/lib/api";
 import { organizationApi } from "@/lib/api/organization";
@@ -141,6 +144,28 @@ export default function WorkspaceBillingPage() {
   const [checkout, setCheckout] = useState<CheckoutResponse | null>(null);
   const [checkoutDone, setCheckoutDone] = useState(false);
 
+  // v3.9: modal mode — pay a pending invoice, start/renew the contract, or
+  // buy additional seats on the active contract.
+  const [modalMode, setModalMode] = useState<"contract" | "invoice" | "seats">(
+    "contract"
+  );
+  const [seatsCount, setSeatsCount] = useState(1);
+  const [seatQuote, setSeatQuote] = useState<
+    | {
+        seats: number;
+        perSeatAmount: number;
+        baseAmount: number;
+        prorationDays: number;
+        contractEndsAt: string;
+        amount: number;
+        currency: string;
+        gstPercent: number;
+        tax: { label: string | null; amount: number } | null;
+      }
+    | null
+  >(null);
+  const [isLoadingSeatQuote, setIsLoadingSeatQuote] = useState(false);
+
   // Invoice Receipt Modal
   const [selectedInvoice, setSelectedInvoice] = useState<InvoiceDetail | null>(null);
   const [receiptModalOpen, setReceiptModalOpen] = useState(false);
@@ -216,9 +241,46 @@ export default function WorkspaceBillingPage() {
     setCheckout(null);
     setCheckoutDone(false);
     setCouponCode("");
+    // v3.9: with a pending (ISSUED) invoice — e.g. a seat top-up — the modal
+    // must collect THAT amount, never the full-contract quote.
+    const pending = (data?.recentInvoices || []).filter(
+      (inv) => inv.status === "ISSUED"
+    );
+    setModalMode(pending.length > 0 ? "invoice" : "contract");
     setUpgradeModalOpen(true);
     if (!config) loadBillingMeta();
   };
+
+  const openSeatsModal = () => {
+    setCheckout(null);
+    setCheckoutDone(false);
+    setModalMode("seats");
+    setSeatsCount(1);
+    setSeatQuote(null);
+    setUpgradeModalOpen(true);
+    if (!config) loadBillingMeta();
+  };
+
+  // Live prorated quote whenever the seat count changes in the modal
+  useEffect(() => {
+    if (!upgradeModalOpen || modalMode !== "seats") return;
+    let cancelled = false;
+    setIsLoadingSeatQuote(true);
+    organizationApi
+      .getSeatQuote(seatsCount)
+      .then((q) => {
+        if (!cancelled) setSeatQuote(q);
+      })
+      .catch(() => {
+        if (!cancelled) setSeatQuote(null);
+      })
+      .finally(() => {
+        if (!cancelled) setIsLoadingSeatQuote(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [upgradeModalOpen, modalMode, seatsCount]);
 
   const loadRazorpayScript = (): Promise<boolean> =>
     new Promise((resolve) => {
@@ -230,64 +292,85 @@ export default function WorkspaceBillingPage() {
       document.body.appendChild(script);
     });
 
+  const runGatewayFlow = async (res: CheckoutResponse) => {
+    setCheckout(res);
+
+    if (res.gateway.mode === "RAZORPAY" && res.gateway.orderId) {
+      const loaded = await loadRazorpayScript();
+      if (!loaded || !window.Razorpay || !res.gateway.keyId) {
+        toast(
+          "Could not load Razorpay Checkout. Please retry or contact billing support.",
+          "error"
+        );
+        return;
+      }
+      const rzp = new window.Razorpay({
+        key: res.gateway.keyId,
+        amount: Math.round(res.invoice.amountDue * 100),
+        currency: res.invoice.currency,
+        name: "GlobizHR",
+        description: `HR subscription - ${res.invoice.invoiceNumber}`,
+        order_id: res.gateway.orderId,
+        prefill: {},
+        theme: { color: "#10b981" },
+        handler: async (response: {
+          razorpay_order_id: string;
+          razorpay_payment_id: string;
+          razorpay_signature: string;
+        }) => {
+          try {
+            await organizationApi.verifyCheckout({
+              invoiceId: res.invoice.id,
+              razorpayOrderId: response.razorpay_order_id,
+              razorpayPaymentId: response.razorpay_payment_id,
+              razorpaySignature: response.razorpay_signature,
+            });
+            setCheckoutDone(true);
+            fetchOverview();
+            toast(
+              `Invoice ${res.invoice.invoiceNumber} settled. Your subscription is active.`
+            );
+          } catch (err: any) {
+            toast(
+              err?.response?.data?.message ||
+                "The payment could not be verified. Contact support if money was deducted.",
+              "error"
+            );
+          }
+        },
+      });
+      rzp.open();
+    }
+    // SANDBOX / MANUAL modes render in-modal actions below
+  };
+
   const handleStartCheckout = async () => {
     setIsCheckingOut(true);
     try {
-      const res = await organizationApi.startCheckout(couponCode.trim() || undefined);
-      setCheckout(res);
-      setQuote((prev) => prev); // keep quote as-is
-
-      if (res.gateway.mode === "RAZORPAY" && res.gateway.orderId) {
-        const loaded = await loadRazorpayScript();
-        if (!loaded || !window.Razorpay || !res.gateway.keyId) {
-          toast(
-            "Could not load Razorpay Checkout. Please retry or contact billing support.",
-            "error"
-          );
-          return;
-        }
-        const rzp = new window.Razorpay({
-          key: res.gateway.keyId,
-          amount: Math.round(res.invoice.amountDue * 100),
-          currency: res.invoice.currency,
-          name: "GlobizHR",
-          description: `HR subscription - ${res.invoice.invoiceNumber}`,
-          order_id: res.gateway.orderId,
-          prefill: {},
-          theme: { color: "#10b981" },
-          handler: async (response: {
-            razorpay_order_id: string;
-            razorpay_payment_id: string;
-            razorpay_signature: string;
-          }) => {
-            try {
-              await organizationApi.verifyCheckout({
-                invoiceId: res.invoice.id,
-                razorpayOrderId: response.razorpay_order_id,
-                razorpayPaymentId: response.razorpay_payment_id,
-                razorpaySignature: response.razorpay_signature,
-              });
-              setCheckoutDone(true);
-              fetchOverview();
-              toast(
-                `Invoice ${res.invoice.invoiceNumber} settled. Your subscription is active.`
-              );
-            } catch (err: any) {
-              toast(
-                err?.response?.data?.message ||
-                  "The payment could not be verified. Contact support if money was deducted.",
-                "error"
-              );
-            }
-          },
-        });
-        rzp.open();
-      }
-      // SANDBOX / MANUAL modes render in-modal actions below
+      const res = await organizationApi.startCheckout(
+        couponCode.trim() || undefined
+      );
+      await runGatewayFlow(res);
     } catch (err: any) {
       toast(
         err?.response?.data?.message ||
           "Could not start the checkout. Please try again.",
+        "error"
+      );
+    } finally {
+      setIsCheckingOut(false);
+    }
+  };
+
+  const handleSeatCheckout = async () => {
+    setIsCheckingOut(true);
+    try {
+      const res = await organizationApi.startSeatCheckout(seatsCount);
+      await runGatewayFlow(res);
+    } catch (err: any) {
+      toast(
+        err?.response?.data?.message ||
+          "Could not start the seat purchase. Please try again.",
         "error"
       );
     } finally {
@@ -394,7 +477,11 @@ export default function WorkspaceBillingPage() {
             className="flex items-center gap-2 px-5 py-2.5 text-xs font-semibold bg-primary hover:bg-primary/90 text-primary-foreground rounded-xl transition-all shadow-xs"
           >
             <Sparkles className="h-4 w-4" />
-            {isPaid ? "Renew / Pay Invoice" : "Upgrade to Paid Plan"}
+            {isPaid
+              ? unpaidInvoices.length > 0
+                ? "Pay Invoice"
+                : "Renew / Upgrade"
+              : "Upgrade to Paid Plan"}
           </button>
         )}
       </div>
@@ -530,6 +617,16 @@ export default function WorkspaceBillingPage() {
                 emails. Upgrade for unlimited seats at ₹
                 {config?.pricePerUserPerMonth ?? 49}/user/month.
               </p>
+            )}
+            {/* v3.9: buy additional seats without waiting for renewal */}
+            {isPaid && (
+              <button
+                onClick={openSeatsModal}
+                className="mt-3 w-full flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-primary/10 text-primary text-xs font-semibold border border-primary/25 hover:bg-primary/15 transition-colors"
+              >
+                <ShoppingCart className="h-3.5 w-3.5" />
+                Buy seats
+              </button>
             )}
           </div>
 
@@ -680,8 +777,9 @@ export default function WorkspaceBillingPage() {
                 </div>
                 <h3 className="text-xl font-bold text-foreground">Payment Verified</h3>
                 <p className="text-xs text-muted-foreground">
-                  Your subscription is active and all features are unlocked. The tax invoice is
-                  available in the ledger below.
+                  {modalMode === "seats"
+                    ? "Your new seats are available immediately — add team members up to your new seat total from the Employees page."
+                    : "Your subscription is active and all features are unlocked. The tax invoice is available in the ledger below."}
                 </p>
                 <button
                   onClick={() => {
@@ -696,6 +794,212 @@ export default function WorkspaceBillingPage() {
               </div>
             ) : !checkout ? (
               <>
+                {modalMode === "seats" ? (
+                  <>
+                    {/* v3.9: buy additional seats on the active contract */}
+                    <div className="text-center mb-6">
+                      <span className="text-[10px] font-bold uppercase tracking-widest text-primary font-mono">
+                        BUY SEATS
+                      </span>
+                      <h2 className="text-xl font-black text-foreground mt-1">
+                        Add seats to your contract
+                      </h2>
+                      <p className="text-xs text-muted-foreground mt-1">
+                        Each seat is billed annually from today, prorated to your contract end —
+                        add team members up to your new seat total right after payment.
+                      </p>
+                    </div>
+
+                    <div className="rounded-xl border border-border bg-muted/30 p-4 mb-4">
+                      <div className="flex items-center justify-between mb-3">
+                        <span className="text-xs text-muted-foreground font-medium">
+                          Additional seats
+                        </span>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setSeatsCount((n) => Math.max(1, n - 1))}
+                            className="p-1.5 rounded-lg border border-border hover:bg-background"
+                            aria-label="Remove one seat"
+                          >
+                            <Minus className="h-3.5 w-3.5" />
+                          </button>
+                          <input
+                            type="number"
+                            min={1}
+                            max={1000}
+                            value={seatsCount}
+                            onChange={(e) =>
+                              setSeatsCount(
+                                Math.max(1, Math.min(1000, Number(e.target.value) || 1))
+                              )
+                            }
+                            className="w-16 text-center py-1.5 rounded-lg bg-card border border-border text-sm font-bold text-foreground focus:outline-none focus:ring-1 focus:ring-primary"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setSeatsCount((n) => Math.min(1000, n + 1))}
+                            className="p-1.5 rounded-lg border border-border hover:bg-background"
+                            aria-label="Add one seat"
+                          >
+                            <Plus className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        {[1, 2, 5, 10].map((n) => (
+                          <button
+                            key={n}
+                            type="button"
+                            onClick={() => setSeatsCount(n)}
+                            className={
+                              "px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors " +
+                              (seatsCount === n
+                                ? "bg-primary text-primary-foreground border-primary"
+                                : "border-border text-muted-foreground hover:text-foreground")
+                            }
+                          >
+                            +{n}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="rounded-xl border border-border bg-muted/30 p-4 space-y-2.5 text-xs mb-4">
+                      {isLoadingSeatQuote || !seatQuote ? (
+                        <div className="flex items-center justify-center py-3 text-muted-foreground">
+                          <Loader2 className="w-4 h-4 animate-spin mr-2" /> Calculating prorated seat
+                          price…
+                        </div>
+                      ) : (
+                        <>
+                          <div className="flex justify-between items-center">
+                            <span className="text-muted-foreground">Additional seats</span>
+                            <strong className="text-foreground font-mono">{seatQuote.seats}</strong>
+                          </div>
+                          <div className="flex justify-between items-center">
+                            <span className="text-muted-foreground">
+                              Per seat (prorated {seatQuote.prorationDays} day(s) to contract end)
+                            </span>
+                            <strong className="text-foreground font-mono">
+                              ₹{seatQuote.perSeatAmount.toLocaleString()}
+                            </strong>
+                          </div>
+                          <div className="flex justify-between items-center">
+                            <span className="text-muted-foreground">Taxable value</span>
+                            <strong className="text-foreground font-mono">
+                              ₹{seatQuote.baseAmount.toLocaleString()}
+                            </strong>
+                          </div>
+                          {seatQuote.tax?.label ? (
+                            <div className="flex justify-between items-center">
+                              <span className="text-muted-foreground">
+                                {seatQuote.tax.label} ({seatQuote.gstPercent}%)
+                              </span>
+                              <strong className="text-foreground font-mono">
+                                ₹{Number(seatQuote.tax.amount).toLocaleString()}
+                              </strong>
+                            </div>
+                          ) : null}
+                          <div className="flex justify-between items-center border-t border-border pt-2.5">
+                            <span className="text-muted-foreground font-semibold">Total due now</span>
+                            <strong className="text-primary font-mono text-base">
+                              ₹{seatQuote.amount.toLocaleString()}
+                            </strong>
+                          </div>
+                          <p className="text-[10px] text-muted-foreground">
+                            Covers {seatQuote.seats} seat(s) until{" "}
+                            {new Date(seatQuote.contractEndsAt).toLocaleDateString()}. Computed on
+                            the server — the browser never sets prices.
+                          </p>
+                        </>
+                      )}
+                    </div>
+
+                    <button
+                      onClick={handleSeatCheckout}
+                      disabled={isCheckingOut || isLoadingSeatQuote || !seatQuote}
+                      className="w-full py-3 rounded-xl bg-primary text-primary-foreground font-semibold hover:bg-primary/90 flex items-center justify-center gap-2 shadow-xs transition-colors disabled:opacity-60"
+                    >
+                      {isCheckingOut ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <ShoppingCart className="w-4 h-4" />
+                      )}
+                      {isCheckingOut
+                        ? "Preparing secure checkout…"
+                        : seatQuote
+                        ? `Buy ${seatsCount} seat${seatsCount > 1 ? "s" : ""} — ₹${seatQuote.amount.toLocaleString()}`
+                        : "Buy seats"}
+                    </button>
+                  </>
+                ) : modalMode === "invoice" && unpaidInvoices[0] ? (
+                  <>
+                    {/* v3.9: pay ONLY the pending invoice — never the total
+                        contract quote for amounts already settled */}
+                    <div className="text-center mb-6">
+                      <span className="text-[10px] font-bold uppercase tracking-widest text-primary font-mono">
+                        PENDING INVOICE
+                      </span>
+                      <h2 className="text-xl font-black text-foreground mt-1">
+                        {unpaidInvoices[0].invoiceNumber}
+                      </h2>
+                      <p className="text-xs text-muted-foreground mt-1">
+                        Only this unpaid invoice is collected — amounts you already paid are not
+                        charged again.
+                      </p>
+                    </div>
+
+                    <div className="rounded-xl border border-border bg-muted/30 p-4 space-y-2.5 text-xs mb-4">
+                      <div className="flex justify-between items-center">
+                        <span className="text-muted-foreground">Amount due</span>
+                        <strong className="text-primary font-mono text-base">
+                          ₹{unpaidInvoices[0].amountDue.toLocaleString()}
+                        </strong>
+                      </div>
+                      <div className="flex justify-between items-center">
+                        <span className="text-muted-foreground">Seats / users on this invoice</span>
+                        <strong className="text-foreground font-mono">
+                          {(unpaidInvoices[0] as any).userCount ?? "—"}
+                        </strong>
+                      </div>
+                      <div className="flex justify-between items-center">
+                        <span className="text-muted-foreground">Issued</span>
+                        <strong className="text-foreground font-mono">
+                          {new Date(unpaidInvoices[0].createdAt).toLocaleDateString()}
+                        </strong>
+                      </div>
+                      <div className="flex justify-between items-center">
+                        <span className="text-muted-foreground">Due date</span>
+                        <strong className="text-foreground font-mono">
+                          {new Date(unpaidInvoices[0].dueDate).toLocaleDateString()}
+                        </strong>
+                      </div>
+                      {unpaidInvoices.length > 1 && (
+                        <p className="text-[10px] text-muted-foreground">
+                          {unpaidInvoices.length - 1} more unpaid invoice(s) — the newest is
+                          collected first.
+                        </p>
+                      )}
+                    </div>
+
+                    <button
+                      onClick={handleStartCheckout}
+                      disabled={isCheckingOut}
+                      className="w-full py-3 rounded-xl bg-primary text-primary-foreground font-semibold hover:bg-primary/90 flex items-center justify-center gap-2 shadow-xs transition-colors disabled:opacity-60"
+                    >
+                      {isCheckingOut ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <CreditCard className="w-4 h-4" />
+                      )}
+                      {isCheckingOut
+                        ? "Preparing secure checkout…"
+                        : `Pay ₹${unpaidInvoices[0].amountDue.toLocaleString()} securely`}
+                    </button>
+                  </>
+                ) : (
+                  <>
                 <div className="text-center mb-6">
                   <span className="text-[10px] font-bold uppercase tracking-widest text-primary font-mono">
                     PAY AS YOU GROW
@@ -774,6 +1078,8 @@ export default function WorkspaceBillingPage() {
                   )}
                   {isCheckingOut ? "Preparing secure checkout…" : `Pay ₹${quote?.amount ?? ""} securely`}
                 </button>
+                  </>
+                )}
                 <p className="text-[10px] text-muted-foreground text-center mt-3 flex items-center justify-center gap-1">
                   <ShieldCheck className="h-3 w-3" />
                   Payments verified with HMAC signatures — no client-side bypass possible.

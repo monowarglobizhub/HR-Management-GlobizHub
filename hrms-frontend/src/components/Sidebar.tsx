@@ -1,5 +1,7 @@
 "use client";
 
+import { useEffect, useState } from "react";
+import Image from "next/image";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
@@ -31,6 +33,8 @@ import {
   MessageSquare,
   Boxes,
   Target,
+  PanelLeftClose,
+  PanelLeftOpen,
   type LucideIcon,
 } from "lucide-react";
 import { useViewMode } from "@/context/ViewModeContext";
@@ -38,6 +42,7 @@ import { usePermissions } from "@/context/PermissionContext";
 import { usePlanModules } from "@/context/PlanModulesContext";
 import { cn } from "@/lib/utils";
 import Logo from "@/components/brand/Logo";
+import { useBranding } from "@/lib/use-branding";
 
 interface NavItem {
   key: string;
@@ -73,6 +78,31 @@ export default function Sidebar({
     user?.role === "SUPER_ADMIN" ||
     user?.role === "OWNER" ||
     user?.role === "HR_HEAD";
+
+  // v3.8: collapsible sidebar (icons-only rail). The choice persists per
+  // browser in localStorage so the workspace opens the way the user left it.
+  const { sidebarLogoUrl } = useBranding();
+  const [collapsed, setCollapsed] = useState(false);
+  useEffect(() => {
+    try {
+      if (localStorage.getItem("globizhr_sidebar_collapsed") === "1") {
+        setCollapsed(true);
+      }
+    } catch {
+      /* private mode — ignore */
+    }
+  }, []);
+  const toggleCollapse = () => {
+    setCollapsed((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem("globizhr_sidebar_collapsed", next ? "1" : "0");
+      } catch {
+        /* ignore */
+      }
+      return next;
+    });
+  };
 
   // Navigation structure based on requested layout
   const sections: NavSection[] = [
@@ -404,42 +434,95 @@ export default function Sidebar({
   return (
     <aside
       className={cn(
-        "w-[264px] shrink-0 flex flex-col justify-between border-r border-hairline border-separator material-translucent select-none bg-sidebar/80 backdrop-blur-xl",
+        "shrink-0 flex flex-col justify-between border-r border-hairline border-separator material-translucent select-none bg-sidebar/80 backdrop-blur-xl transition-[width] duration-200 ease-out",
+        collapsed ? "w-[76px]" : "w-[264px]",
         className
       )}
     >
       <div className="flex flex-col flex-1 min-h-0">
         {/* Brand Header */}
-        <div className="h-16 flex flex-col justify-center px-4 border-b border-hairline border-separator shrink-0">
-          <div className="flex items-center justify-between">
-            <Link href="/workspace/dashboard" className="flex items-center gap-2.5">
-              <Logo variant="text-lockup" size="sm" />
-            </Link>
+        <div
+          className={cn(
+            "h-16 flex border-b border-hairline border-separator shrink-0",
+            collapsed ? "flex-col items-center justify-center gap-1 px-1.5" : "flex-col justify-center px-4"
+          )}
+        >
+          <div className="flex items-center justify-between gap-1 w-full">
+            {collapsed ? (
+              <Link
+                href="/workspace/dashboard"
+                className="flex items-center justify-center w-full"
+                title="GlobizHR"
+              >
+                {sidebarLogoUrl ? (
+                  <Image
+                    src={sidebarLogoUrl}
+                    alt="GlobizHR"
+                    width={64}
+                    height={28}
+                    className="h-7 w-auto max-w-[60px] object-contain"
+                  />
+                ) : (
+                  <Logo variant="emblem" size="sm" />
+                )}
+              </Link>
+            ) : (
+              <Link href="/workspace/dashboard" className="flex items-center gap-2.5">
+                <Logo variant="text-lockup" size="sm" />
+              </Link>
+            )}
 
-            {/* Role Badge */}
-            {isManagerMode && (
-              <span className="text-[10px] font-semibold bg-primary/15 text-primary px-2 py-0.5 rounded-full border border-primary/20">
-                Manager
-              </span>
-            )}
-            {isSimulatedUser && (
-              <span className="text-[10px] font-semibold bg-muted text-muted-foreground px-2 py-0.5 rounded-full border border-border">
-                User
-              </span>
-            )}
-            {isAdminOrHR && !isManagerMode && !isSimulatedUser && (
-              <span className="text-[10px] font-semibold bg-primary/15 text-primary px-2 py-0.5 rounded-full border border-primary/20">
-                Admin
-              </span>
-            )}
-            {!isAdminOrHR && !isManagerMode && !isSimulatedUser && (
-              <span className="text-[10px] font-semibold bg-muted text-muted-foreground px-2 py-0.5 rounded-full border border-border">
-                Employee
-              </span>
+            {!collapsed && (
+              <div className="flex items-center gap-1.5">
+                {/* Role Badge */}
+                {isManagerMode && (
+                  <span className="text-[10px] font-semibold bg-primary/15 text-primary px-2 py-0.5 rounded-full border border-primary/20">
+                    Manager
+                  </span>
+                )}
+                {isSimulatedUser && (
+                  <span className="text-[10px] font-semibold bg-muted text-muted-foreground px-2 py-0.5 rounded-full border border-border">
+                    User
+                  </span>
+                )}
+                {isAdminOrHR && !isManagerMode && !isSimulatedUser && (
+                  <span className="text-[10px] font-semibold bg-primary/15 text-primary px-2 py-0.5 rounded-full border border-primary/20">
+                    Admin
+                  </span>
+                )}
+                {!isAdminOrHR && !isManagerMode && !isSimulatedUser && (
+                  <span className="text-[10px] font-semibold bg-muted text-muted-foreground px-2 py-0.5 rounded-full border border-border">
+                    Employee
+                  </span>
+                )}
+
+                {/* Collapse toggle */}
+                <button
+                  type="button"
+                  onClick={toggleCollapse}
+                  title="Collapse sidebar"
+                  aria-label="Collapse sidebar"
+                  className="p-1.5 rounded-lg text-muted-foreground hover:text-foreground hover:bg-muted/60 transition-colors outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                >
+                  <PanelLeftClose className="size-4" />
+                </button>
+              </div>
             )}
           </div>
 
-          {designation && !isSimulatedUser && (
+          {collapsed && (
+            <button
+              type="button"
+              onClick={toggleCollapse}
+              title="Expand sidebar"
+              aria-label="Expand sidebar"
+              className="p-1.5 rounded-lg text-muted-foreground hover:text-foreground hover:bg-muted/60 transition-colors outline-none focus-visible:ring-2 focus-visible:ring-primary"
+            >
+              <PanelLeftOpen className="size-4" />
+            </button>
+          )}
+
+          {!collapsed && designation && !isSimulatedUser && (
             <span
               className="mt-1 self-start text-[10px] font-medium px-2 py-0.5 rounded-full border border-hairline"
               style={{
@@ -454,13 +537,20 @@ export default function Sidebar({
         </div>
 
         {/* Grouped Navigation Links */}
-        <nav className="flex-1 px-3 py-3 space-y-4 overflow-y-auto [&::-webkit-scrollbar]:hidden [-ms-overflow-style:'none'] [scrollbar-width:'none']">
+        <nav
+          className={cn(
+            "flex-1 py-3 space-y-4 overflow-y-auto [&::-webkit-scrollbar]:hidden [-ms-overflow-style:'none'] [scrollbar-width:'none']",
+            collapsed ? "px-2" : "px-3"
+          )}
+        >
           {filteredSections.map((section) => (
             <div key={section.title} className="space-y-1">
-              {/* Section Header */}
-              <div className="px-2.5 pb-1 pt-1 text-[11px] font-bold text-muted-foreground/70 uppercase tracking-[0.06em]">
-                {section.title}
-              </div>
+              {/* Section Header (hidden in the icons-only rail) */}
+              {!collapsed && (
+                <div className="px-2.5 pb-1 pt-1 text-[11px] font-bold text-muted-foreground/70 uppercase tracking-[0.06em]">
+                  {section.title}
+                </div>
+              )}
 
               {/* Section Links */}
               <div className="space-y-0.5">
@@ -472,8 +562,10 @@ export default function Sidebar({
                     <Link
                       key={item.href}
                       href={item.href}
+                      title={collapsed ? item.name : undefined}
                       className={cn(
                         "group relative flex items-center min-h-[36px] px-2.5 py-1.5 rounded-[10px] text-[13.5px] tracking-tight transition-all duration-150 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.98]",
+                        collapsed && "justify-center px-0 min-h-[38px]",
                         isActive
                           ? "bg-primary/12 text-primary font-semibold shadow-xs dark:bg-primary/20"
                           : "text-muted-foreground hover:bg-muted/60 hover:text-foreground font-medium"
@@ -486,16 +578,17 @@ export default function Sidebar({
 
                       <Icon
                         className={cn(
-                          "size-[18px] mr-2.5 shrink-0 transition-colors",
+                          "size-[18px] shrink-0 transition-colors",
+                          !collapsed && "mr-2.5",
                           isActive
                             ? "text-primary stroke-[2.2]"
                             : "text-muted-foreground group-hover:text-foreground stroke-[1.6]"
                         )}
                       />
 
-                      <span className="truncate">{item.name}</span>
+                      {!collapsed && <span className="truncate">{item.name}</span>}
 
-                      {item.badge && (
+                      {!collapsed && item.badge && (
                         <span className="ml-auto text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-primary/20 text-primary">
                           {item.badge}
                         </span>
@@ -510,13 +603,22 @@ export default function Sidebar({
       </div>
 
       {/* Footer / Support Link */}
-      <div className="p-3 border-t border-hairline border-separator shrink-0 material-translucent">
+      <div
+        className={cn(
+          "p-3 border-t border-hairline border-separator shrink-0 material-translucent",
+          collapsed && "px-2"
+        )}
+      >
         <Link
           href="/workspace/support"
-          className="flex items-center w-full min-h-[36px] px-2.5 py-1.5 text-[13.5px] font-medium text-muted-foreground hover:bg-muted/60 hover:text-foreground rounded-[10px] transition-all duration-150 active:scale-[0.98] outline-none focus-visible:ring-2 focus-visible:ring-primary"
+          title={collapsed ? "Help & Support" : undefined}
+          className={cn(
+            "flex items-center w-full min-h-[36px] px-2.5 py-1.5 text-[13.5px] font-medium text-muted-foreground hover:bg-muted/60 hover:text-foreground rounded-[10px] transition-all duration-150 active:scale-[0.98] outline-none focus-visible:ring-2 focus-visible:ring-primary",
+            collapsed && "justify-center px-0"
+          )}
         >
-          <HelpCircle className="size-[18px] mr-2.5 text-muted-foreground stroke-[1.6]" />
-          <span>Help & Support</span>
+          <HelpCircle className="size-[18px] shrink-0 text-muted-foreground stroke-[1.6]" />
+          {!collapsed && <span className="ml-2.5">Help & Support</span>}
         </Link>
       </div>
     </aside>

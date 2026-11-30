@@ -2,6 +2,7 @@
 
 import Image from "next/image";
 import { cn } from "@/lib/utils";
+import { useBranding } from "@/lib/use-branding";
 
 interface LogoProps {
   variant?: "emblem" | "full" | "horizontal" | "text-lockup";
@@ -67,19 +68,23 @@ export default function Logo({
   priority = false,
 }: LogoProps) {
   const cfg = sizeConfig[size];
+  // v3.8: super-admin branding assets override the built-in art when set.
+  const { loginLogoUrl, sidebarLogoUrl } = useBranding();
 
   if (variant === "emblem") {
+    const src = loginLogoUrl || "/logo-emblem.png";
     return (
       <div
         className={cn("relative inline-flex items-center justify-center shrink-0", className)}
         style={{ width: cfg.emblem, height: cfg.emblem }}
       >
         <Image
-          src="/logo-emblem.png"
+          src={src}
           alt="GlobizHR Logo"
-          fill
+          width={cfg.emblem * 2}
+          height={cfg.emblem * 2}
           priority={priority}
-          className="object-contain"
+          className="h-full w-full object-contain"
         />
       </div>
     );
@@ -119,7 +124,26 @@ export default function Logo({
     );
   }
 
-  // "text-lockup": Emblem + Crisp Typography (with optional tagline)
+  // "text-lockup": Emblem + Crisp Typography (with optional tagline).
+  // v3.8: a super-admin sidebar logo replaces the whole lockup image.
+  if (sidebarLogoUrl) {
+    return (
+      <div
+        className={cn("relative inline-flex items-center justify-center shrink-0", className)}
+        style={{ height: cfg.emblem }}
+      >
+        <Image
+          src={sidebarLogoUrl}
+          alt="GlobizHR"
+          width={cfg.emblem * 4}
+          height={cfg.emblem * 2}
+          priority={priority}
+          className="h-full w-auto object-contain"
+        />
+      </div>
+    );
+  }
+
   return (
     <div className={cn("inline-flex items-center gap-2.5 shrink-0 select-none", className)}>
       <div className="relative shrink-0 flex items-center justify-center" style={{ width: cfg.emblem, height: cfg.emblem }}>

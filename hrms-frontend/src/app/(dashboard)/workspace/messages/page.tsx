@@ -59,7 +59,7 @@ import {
 } from "@/lib/api/messaging";
 
 const initials = (name: string) =>
-  name
+  (name || "")
     .split(" ")
     .filter(Boolean)
     .slice(0, 2)
@@ -555,7 +555,7 @@ function MessagesPageInner() {
                             </div>
                             <p className="truncate text-xs text-muted-foreground">
                               {c.lastMessage
-                                ? `${c.lastMessage.mine ? "You: " : c.type === "GROUP" ? c.lastMessage.senderName.split(" ")[0] + ": " : ""}${
+                                ? `${c.lastMessage.mine ? "You: " : c.type === "GROUP" ? (c.lastMessage.senderName || "").split(" ")[0] + ": " : ""}${
                                     c.lastMessage.body ||
                                     (c.lastMessage.hasAttachment ? "[attachment]" : "")
                                   }`

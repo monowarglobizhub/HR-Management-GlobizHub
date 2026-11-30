@@ -132,7 +132,9 @@ export async function renderTaxInvoicePdf(
   const seats = invoice.userCount ?? null;
   const description =
     seats && perUser
-      ? `GlobizHR HRMS subscription — ${seats} user(s) × ${fmtMoney(perUser, currency)}/month (annual contract)`
+      ? (invoice as any).kind === 'SEATS'
+        ? `GlobizHR HRMS subscription — ${seats} additional seat(s) at ${fmtMoney(perUser, currency)}/user/month, prorated to ${fmtDate(invoice.periodEnd)} (contract end)`
+        : `GlobizHR HRMS subscription — ${seats} user(s) × ${fmtMoney(perUser, currency)}/month (annual contract)`
       : 'GlobizHR HRMS subscription';
 
   pdf.table(

@@ -1,11 +1,32 @@
 "use client";
 
 import Link from "next/link";
+import Image from "next/image";
 import { ArrowRight, CheckCircle2, Smartphone, Calendar, FileText } from "lucide-react";
 import ScrollReveal from "./ScrollReveal";
+import StoreBadges from "@/components/brand/StoreBadges";
 
-export default function LandingMobileApp({ data }: { data?: Record<string, any> }) {
+export default function LandingMobileApp({
+  data,
+  app,
+}: {
+  data?: Record<string, any>;
+  /** v3.8: super-admin mobile app config (CMS `config.app`). */
+  app?: {
+    playStoreUrl?: string;
+    appStoreUrl?: string;
+    appBannerUrl?: string;
+    eyebrow?: string;
+    heading?: string;
+    downloadCtaText?: string;
+    downloadNote?: string;
+  };
+}) {
   const d = data || {};
+  const a = app || {};
+  const playUrl = a.playStoreUrl || "";
+  const appStoreUrl = a.appStoreUrl || "";
+  const bannerUrl = a.appBannerUrl || d.bannerUrl || "";
   return (
     <div>
       {/* Top Part: Mobile Self-Service Showcase (From Copy Document) */}
@@ -21,14 +42,14 @@ export default function LandingMobileApp({ data }: { data?: Record<string, any> 
               <ScrollReveal delay={0}>
                 <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full text-xs font-bold bg-amber-50 text-amber-900 border border-amber-200">
                   <Smartphone className="w-3.5 h-3.5 text-amber-600" />
-                  <span>{d.eyebrow ?? "MOBILE SELF-SERVICE"}</span>
+                  <span>{d.eyebrow ?? a.eyebrow ?? "MOBILE SELF-SERVICE"}</span>
                 </div>
               </ScrollReveal>
 
               {/* Heading */}
               <ScrollReveal delay={100}>
                 <h2 className="text-2xl sm:text-3xl md:text-4xl font-black text-slate-900 tracking-tight leading-tight">
-                  {d.heading ?? "HR in every employee\u2019s pocket"}
+                  {d.heading ?? a.heading ?? "HR in every employee\u2019s pocket"}
                 </h2>
               </ScrollReveal>
 
@@ -57,22 +78,42 @@ export default function LandingMobileApp({ data }: { data?: Record<string, any> 
                 </div>
               </ScrollReveal>
 
-              {/* Action Button */}
+              {/* v3.8: super-admin-managed app download CTA text + store badges */}
               <ScrollReveal delay={250}>
-                <div className="pt-2">
-                  <Link href="/login">
-                    <button className="px-6 py-3 bg-[#F97316] hover:bg-[#EA580C] text-white rounded-lg text-sm font-bold shadow-sm hover:shadow-md transition-all cursor-pointer inline-flex items-center gap-2">
-                      <span>Open Employee Portal</span>
-                      <ArrowRight className="w-4 h-4" />
-                    </button>
-                  </Link>
+                <div className="pt-2 space-y-3">
+                  <p className="text-sm text-slate-600 leading-relaxed font-normal">
+                    {d.ctaText ?? a.downloadCtaText ?? ""}
+                  </p>
+                  <StoreBadges playUrl={playUrl} appStoreUrl={appStoreUrl} height={44} />
+                  {(playUrl || appStoreUrl) && a.downloadNote ? (
+                    <p className="text-xs text-slate-500">{a.downloadNote}</p>
+                  ) : null}
+                  <div>
+                    <Link href="/login">
+                      <button className="px-6 py-3 bg-[#F97316] hover:bg-[#EA580C] text-white rounded-lg text-sm font-bold shadow-sm hover:shadow-md transition-all cursor-pointer inline-flex items-center gap-2">
+                        <span>Open Employee Portal</span>
+                        <ArrowRight className="w-4 h-4" />
+                      </button>
+                    </Link>
+                  </div>
                 </div>
               </ScrollReveal>
 
             </div>
 
-            {/* Right Column: Mobile Phone Mockup */}
+            {/* Right Column: App banner image (CMS) or live phone mockup */}
             <div className="lg:col-span-6 flex justify-center">
+              {bannerUrl ? (
+                <ScrollReveal delay={200} direction="left">
+                  <Image
+                    src={bannerUrl}
+                    alt="GlobizHR mobile app"
+                    width={520}
+                    height={640}
+                    className="w-[300px] sm:w-[380px] h-auto rounded-[28px] shadow-2xl object-cover"
+                  />
+                </ScrollReveal>
+              ) : (
               <ScrollReveal delay={200} direction="left">
                 <div className="w-[300px] sm:w-[320px] rounded-[36px] bg-[#0E131F] border-[7px] border-slate-800 shadow-2xl p-5 text-white text-left relative overflow-hidden">
                   
@@ -127,6 +168,7 @@ export default function LandingMobileApp({ data }: { data?: Record<string, any> 
 
                 </div>
               </ScrollReveal>
+              )}
             </div>
 
           </div>

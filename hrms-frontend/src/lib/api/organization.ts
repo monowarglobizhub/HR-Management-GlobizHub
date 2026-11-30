@@ -116,5 +116,18 @@ export const organizationApi = {
     });
     return res.data;
   },
+  // v3.9: buy additional seats on the active annual contract
+  getSeatQuote: async (seats: number): Promise<any> => {
+    const res = await api.get("/organization/billing/seats/quote", {
+      params: { seats },
+    });
+    return res.data;
+  },
+  startSeatCheckout: async (seats: number): Promise<any> => {
+    const res = await api.post("/organization/billing/seats/checkout", {
+      seats,
+    });
+    return res.data;
+  },
 };
 

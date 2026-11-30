@@ -1,5 +1,6 @@
 import {
   Controller,
+  Delete,
   Get,
   Post,
   Put,
@@ -83,6 +84,23 @@ export class PlatformSubscriptionController {
     return this.subscriptionService.updateEntitlements(
       planId,
       dto,
+      currentUser.id,
+      currentUser.email,
+    );
+  }
+
+  /**
+   * v3.9: delete a plan (structural freemium/trial plans and plans with
+   * attached subscriptions are refused with 409).
+   */
+  @Delete('plans/:id')
+  @PlatformRoles('SUPER_ADMIN', 'BILLING_ADMIN')
+  async deletePlan(
+    @Param('id') id: string,
+    @CurrentPlatformUser() currentUser: any,
+  ) {
+    return this.subscriptionService.deletePlan(
+      id,
       currentUser.id,
       currentUser.email,
     );

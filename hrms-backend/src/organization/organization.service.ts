@@ -421,7 +421,11 @@ export class OrganizationService {
       }),
     ]);
 
-    const maxEmployees = subscription?.plan?.maxEmployees ?? 25;
+    // v3.9: seats PRE-PAID by the org (buy-seats flow) are the effective cap;
+    // legacy orgs keep the plan-wide maxEmployees.
+    const seatsPaid = (subscription as any)?.seatsPaid ?? null;
+    const maxEmployees =
+      seatsPaid ?? subscription?.plan?.maxEmployees ?? 25;
     const maxStorageGb = subscription?.plan?.maxStorageGb ?? 5;
     const estimatedStorageGb = Number(
       (totalDocumentsCount * 0.005 + 0.1).toFixed(2),
@@ -472,6 +476,7 @@ export class OrganizationService {
       usage: {
         activeEmployees: activeEmployeesCount,
         maxEmployees,
+        seatsPaid,
         employeeUsagePct: Math.min(
           100,
           Math.round((activeEmployeesCount / maxEmployees) * 100),

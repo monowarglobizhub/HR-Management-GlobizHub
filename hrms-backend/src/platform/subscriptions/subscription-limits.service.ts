@@ -8,6 +8,7 @@ import {
 import { PrismaService } from '../../prisma/prisma.service';
 import { PlatformSettingsService } from '../settings/platform-settings.service';
 import { addMonths, remainingFraction } from '../../common/time';
+import { computeGst } from '../../common/gst';
 
 export interface SubscriptionUsageInfo {
   status: string;
@@ -15,6 +16,8 @@ export interface SubscriptionUsageInfo {
   planName: string | null;
   maxUsers: number;
   activeUsers: number;
+  /** v3.9: seats pre-paid by this org (null = legacy orgs, cap from plan). */
+  seatsPaid: number | null;
   isFreemium: boolean;
   freemiumEndsAt: Date | null;
   contractEndsAt: Date | null;
@@ -64,7 +67,9 @@ export class SubscriptionLimitsService {
     const [subscription, activeUsers] = await Promise.all([
       this.prisma.subscription.findUnique({
         where: { companyId },
-        include: { plan: { select: { code: true, name: true, maxEmployees: true } } },
+        include: {
+          plan: { select: { code: true, name: true, maxEmployees: true } },
+        },
       }),
       this.prisma.employee.count({
         where: { companyId, exitRecord: null },
@@ -74,10 +79,14 @@ export class SubscriptionLimitsService {
     const config = await this.settings.getConfig();
     const now = new Date();
 
-    let status = subscription?.status || 'ACTIVE';
-    let planCode = subscription?.plan?.code || null;
+    const status = subscription?.status || 'ACTIVE';
+    const planCode = subscription?.plan?.code || null;
     const planName = subscription?.plan?.name || null;
-    let maxUsers = subscription?.plan?.maxEmployees ?? config.maxUsersHardCap;
+    const seatsPaid = (subscription as any)?.seatsPaid ?? null;
+    // v3.9: seats PRE-PAID by the org win over the plan-wide default cap.
+    // Legacy orgs (seatsPaid never set) keep the plan.maxEmployees cap.
+    let maxUsers =
+      seatsPaid ?? subscription?.plan?.maxEmployees ?? config.maxUsersHardCap;
 
     const isFreemium =
       planCode === 'PLAN_FREE' ||
@@ -91,6 +100,7 @@ export class SubscriptionLimitsService {
       planName,
       maxUsers,
       activeUsers,
+      seatsPaid,
       isFreemium,
       freemiumEndsAt: (subscription as any)?.freemiumEndsAt || null,
       contractEndsAt: subscription?.contractEndsAt || null,
@@ -126,10 +136,11 @@ export class SubscriptionLimitsService {
       return info;
     }
 
-    // Paid plan: plan.maxEmployees (set by super admin in Plans console)
+    // Paid plan: pre-paid seats (v3.9) or plan.maxEmployees (legacy).
     if (info.activeUsers + count > info.maxUsers) {
+      const needed = info.activeUsers + count - info.maxUsers;
       throw new HttpException(
-        `Your "${info.planName}" plan includes ${info.maxUsers} seats and you currently have ${info.activeUsers} active users. Upgrade your seat capacity in Billing to continue.`,
+        `Your "${info.planName}" plan covers ${info.maxUsers} seat(s) and you currently use ${info.activeUsers}. Buy ${needed} more seat(s) from Settings → Subscription & Billing → “Buy seats”, then add your team members.`,
         HttpStatus.PAYMENT_REQUIRED,
       );
     }
@@ -137,10 +148,10 @@ export class SubscriptionLimitsService {
   }
 
   /**
-   * Bill new seats immediately on an ANNUAL basis from the day they are
-   * added: a prorated invoice covers each new seat until the current annual
-   * contract ends. Freemium/expired orgs are never charged here (their seat
-   * cap is enforced by assertCanAddUsers).
+   * Legacy seat billing: charges employees added while the org still runs on
+   * the plan-wide cap (subscription.seatsPaid == null). v3.9 orgs that bought
+   * their seats up-front (seatsPaid set) are pre-paid — adding employees
+   * within their seats must NOT raise another invoice, so this returns early.
    *
    * Fire-and-forget safe: callers invoke after the user row is created and
    * MUST NOT block or fail the user flow if billing fails (logged, notified).
@@ -152,6 +163,10 @@ export class SubscriptionLimitsService {
       const config = await this.settings.getConfig();
       const now = new Date();
 
+      // v3.9: orgs on the buy-seats model pre-paid their seats — adding an
+      // employee within seatsPaid is already covered by their invoices.
+      if (info.seatsPaid != null) return;
+
       // Only paid, active annual contracts get seat charges
       const isPaidContract =
         !info.isFreemium &&
@@ -161,10 +176,16 @@ export class SubscriptionLimitsService {
         info.contractEndsAt > now;
       if (!isPaidContract) return;
 
-      const sub = await this.prisma.subscription.findUnique({
-        where: { companyId },
-        select: { id: true, contractStartsAt: true, contractEndsAt: true },
-      });
+      const [sub, company] = await Promise.all([
+        this.prisma.subscription.findUnique({
+          where: { companyId },
+          select: { id: true, contractStartsAt: true, contractEndsAt: true },
+        }),
+        this.prisma.company.findUnique({
+          where: { id: companyId },
+          select: { state: true, gstin: true },
+        }),
+      ]);
       if (!sub?.contractEndsAt || !sub.contractStartsAt) return;
 
       const termDays = Math.max(
@@ -177,14 +198,36 @@ export class SubscriptionLimitsService {
       const frac = remainingFraction(now, sub.contractEndsAt, termDays);
       const annualPerSeat = config.pricePerUserPerMonth * config.contractMonths;
       const perSeat = Math.round(annualPerSeat * frac * 100) / 100;
-      const amount = Math.round(perSeat * count * 100) / 100;
-      if (amount <= 0) return;
+      const taxable = Math.round(perSeat * count * 100) / 100;
+      if (taxable <= 0) return;
 
+      // v3.9: seat invoices now carry the full GST + seller snapshot so the
+      // customer tax invoice renders exactly like a contract invoice.
+      const gst = computeGst(
+        taxable,
+        config.gstPercent,
+        company?.state,
+        config.sellerState,
+        config.gstEnabled,
+      );
+      const amount = Math.round((taxable + gst.taxAmount) * 100) / 100;
+
+      // Collision-safe numbering (MAX existing sequence + 1) — the old
+      // count()-based scheme produced duplicate invoice numbers once any
+      // invoice was voided/deleted, silently killing the seat charge.
+      const padded = (n: number) => String(n).padStart(5, '0');
       const year = now.getFullYear();
-      const base = await this.prisma.invoice.count();
+      const last = await this.prisma.invoice.findFirst({
+        where: { invoiceNumber: { startsWith: `${config.invoicePrefix}-${year}-` } },
+        orderBy: { invoiceNumber: 'desc' },
+        select: { invoiceNumber: true },
+      });
+      const lastSeq = last
+        ? parseInt(last.invoiceNumber.split('-').pop() ?? '0', 10)
+        : 0;
       const invoice = await this.prisma.invoice.create({
         data: {
-          invoiceNumber: `${config.invoicePrefix}-${year}-${String(base + 1).padStart(5, '0')}`,
+          invoiceNumber: `${config.invoicePrefix}-${year}-${padded(lastSeq + 1)}`,
           companyId,
           subscriptionId: sub.id,
           amountDue: amount,
@@ -195,6 +238,21 @@ export class SubscriptionLimitsService {
           periodEnd: sub.contractEndsAt,
           perUserPrice: config.pricePerUserPerMonth,
           userCount: count,
+          kind: 'SEATS',
+          taxableAmount: gst.taxableAmount,
+          taxLabel: gst.taxLabel,
+          taxRate: gst.taxRate,
+          taxAmount: gst.taxAmount,
+          cgstAmount: gst.cgstAmount,
+          sgstAmount: gst.sgstAmount,
+          igstAmount: gst.igstAmount,
+          placeOfSupply: gst.placeOfSupply,
+          sellerName: config.sellerLegalName,
+          sellerAddress: config.sellerAddress,
+          sellerGstin: config.sellerGstin ?? null,
+          buyerGstin: company?.gstin ?? null,
+          sacCode: config.invoiceSacCode,
+          notes: config.invoiceNotes ?? null,
         },
       });
 

@@ -61,7 +61,7 @@ export default function LandingPricing({
                 <div className="flex items-center justify-between">
                   <h3 className="text-2xl font-black text-slate-900">Free Plan</h3>
                   <span className="px-2.5 py-1 bg-slate-100 text-slate-700 text-xs font-bold rounded-md uppercase tracking-wider">
-                    FREE FOREVER
+                    {`Free for ${FREE_MONTHS} month${FREE_MONTHS === 1 ? "" : "s"}`}
                   </span>
                 </div>
 
@@ -117,9 +117,10 @@ export default function LandingPricing({
           <ScrollReveal delay={250}>
             <div className="h-full p-8 bg-white rounded-3xl border-2 border-[#F97316] shadow-xl shadow-orange-500/10 flex flex-col justify-between relative hover:shadow-2xl transition-all">
               
-              {/* Recommended Top Badge */}
+              {/* v3.8: annual-billing badge — the word "Recommended" was removed
+                  at customer request; this plan is billed annually only. */}
               <div className="absolute -top-3.5 left-1/2 -translate-x-1/2 px-4 py-1 bg-[#F97316] text-white rounded-full text-[11px] font-extrabold uppercase tracking-wider shadow-sm">
-                RECOMMENDED / ANNUAL CONTRACT
+                {d.annualBadge ?? "BILLED ANNUALLY"}
               </div>
 
               <div>
@@ -131,6 +132,9 @@ export default function LandingPricing({
                   <span className="text-4xl sm:text-5xl font-black text-[#F97316]">₹{PRICE}</span>
                   <span className="text-sm font-semibold text-slate-600">/ user / month</span>
                   <span className="text-xs font-bold text-slate-400 ml-1">+ {GST}% GST</span>
+                </div>
+                <div className="mt-1 text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                  {`₹${Math.round(PRICE * 12).toLocaleString("en-IN")} per user / year — billed annually`}
                 </div>
 
                 <p className="text-xs text-slate-600 mt-2 leading-relaxed">

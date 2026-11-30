@@ -21,6 +21,8 @@ import {
 import { Input } from "@/components/ui/input";
 import { Loader2, Building2 } from "lucide-react";
 import Logo from "@/components/brand/Logo";
+import StoreBadges from "@/components/brand/StoreBadges";
+import { useBranding } from "@/lib/use-branding";
 
 const loginSchema = z.object({
   email: z.string().email("Please enter a valid email address"),
@@ -31,6 +33,10 @@ export default function LoginPage() {
   const router = useRouter();
   const [isLoading, setIsLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
+  // v3.8: mobile-app download badges — links & visibility from the super-admin CMS
+  const { app } = useBranding();
+  const showAppBadges =
+    app?.showOnLogin !== false && Boolean(app?.playStoreUrl || app?.appStoreUrl);
 
   const form = useForm<z.infer<typeof loginSchema>>({
     resolver: zodResolver(loginSchema),
@@ -169,6 +175,21 @@ export default function LoginPage() {
             </button>
           </p>
         </div>
+
+        {/* v3.8: mobile app download badges (links managed from Super Admin → CMS → Mobile App) */}
+        {showAppBadges && (
+          <div className="mt-6 pt-5 border-t border-border/60">
+            <p className="type-footnote text-label-secondary text-center mb-3">
+              {app?.downloadNote || "Get the GlobizHR mobile app"}
+            </p>
+            <StoreBadges
+              playUrl={app?.playStoreUrl}
+              appStoreUrl={app?.appStoreUrl}
+              height={38}
+              className="justify-center"
+            />
+          </div>
+        )}
       </div>
     </div>
   );

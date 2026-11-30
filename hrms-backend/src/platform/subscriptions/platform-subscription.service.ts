@@ -539,6 +539,63 @@ export class PlatformSubscriptionService implements OnModuleInit {
   }
 
   /**
+   * v3.9: delete a subscription plan (super-admin console "Delete" action).
+   *
+   * Guards:
+   *  - PLAN_FREE / PLAN_TRIAL are structural and can never be deleted
+   *    (the freemium pipeline and new-tenant bootstrapping depend on them);
+   *  - plans still referenced by any subscription are refused (409) —
+   *    deactivate the plan instead so history stays intact;
+   *  - otherwise the plan and its entitlement matrix are removed together.
+   */
+  async deletePlan(planId: string, actorId?: string, actorEmail?: string) {
+    const plan = await this.prisma.platformPlan.findUnique({
+      where: { id: planId },
+      include: { _count: { select: { subscriptions: true } } },
+    });
+    if (!plan) throw new NotFoundException('Subscription plan not found');
+
+    if (plan.code === 'PLAN_FREE' || plan.code === 'PLAN_TRIAL') {
+      throw new ConflictException(
+        `The "${plan.name}" plan is a structural plan (freemium/trial pipeline) and cannot be deleted. Deactivate it instead.`,
+      );
+    }
+
+    const subscriberCount = plan._count?.subscriptions ?? 0;
+    if (subscriberCount > 0) {
+      throw new ConflictException(
+        `"${plan.name}" still has ${subscriberCount} subscription(s) attached and cannot be deleted. Deactivate the plan or move those organizations first.`,
+      );
+    }
+
+    await this.prisma.$transaction([
+      this.prisma.planEntitlement.deleteMany({ where: { planId } }),
+      this.prisma.platformPlan.delete({ where: { id: planId } }),
+    ]);
+
+    if (actorId && actorEmail) {
+      this.prisma.platformAuditLog
+        .create({
+          data: {
+            actorId,
+            actorEmail,
+            actorRole: 'SUPER_ADMIN',
+            action: 'PLAN_DELETED',
+            targetEntity: 'PlatformPlan',
+            targetId: planId,
+            reason: `Plan ${plan.code} (${plan.name}) deleted`,
+            afterState: { code: plan.code, name: plan.name } as any,
+          },
+        })
+        .catch((err) =>
+          this.logger.error('Failed to log plan deletion audit', err),
+        );
+    }
+
+    return { deleted: true, deletedPlanId: planId, code: plan.code };
+  }
+
+  /**
    * List all tenant subscriptions
    */
   async getAllSubscriptions(query: {

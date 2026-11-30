@@ -64,6 +64,26 @@ export interface SiteConfig {
     companyLegalName: string;
     companyUrl: string;
     complianceNote: string;
+    /** v3.8: super-admin branding assets — empty string = use built-in asset. */
+    loginLogoUrl: string;
+    sidebarLogoUrl: string;
+    faviconUrl: string;
+  };
+  /**
+   * v3.8: Mobile app download configuration. Shown in the landing "mobile"
+   * section (badges + banner + CTA copy) and on the login page
+   * (showOnLogin). Store URLs are maintained by the super admin — when a
+   * URL is empty the corresponding badge is hidden instead of dead-linking.
+   */
+  app: {
+    playStoreUrl: string;
+    appStoreUrl: string;
+    appBannerUrl: string;
+    eyebrow: string;
+    heading: string;
+    downloadCtaText: string;
+    downloadNote: string;
+    showOnLogin: boolean;
   };
   seo: {
     title: string;
@@ -128,6 +148,20 @@ export const DEFAULT_SITE_CONFIG: SiteConfig = {
     companyLegalName: 'GlobizHub India Pvt Ltd',
     companyUrl: 'https://globizhub.com/',
     complianceNote: '100% Indian Statutory Compliant • EPF, ESIC, PT, TDS',
+    loginLogoUrl: '',
+    sidebarLogoUrl: '',
+    faviconUrl: '',
+  },
+  app: {
+    playStoreUrl: '',
+    appStoreUrl: '',
+    appBannerUrl: '',
+    eyebrow: 'MOBILE APP',
+    heading: 'GlobizHR goes wherever your people go',
+    downloadCtaText:
+      'Download the GlobizHR mobile app to clock in, apply for leave, check shifts and download payslips from anywhere. Same account, same data — on iOS and Android.',
+    downloadNote: 'Free for every GlobizHR user — just sign in with your work account.',
+    showOnLogin: true,
   },
   seo: {
     title: 'GlobizHR – HRMS, Payroll & Attendance Software for India',

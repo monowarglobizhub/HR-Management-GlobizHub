@@ -6,6 +6,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useState } from "react";
 import { ThemeProvider } from "@/context/ThemeContext";
 import { ToastProvider } from "@/components/ToastProvider";
+import { BrandingFaviconBoot } from "@/lib/use-branding";
 
 export default function Providers({ children }: { children: React.ReactNode }) {
   // Configured with smart caching defaults to reduce redundant API calls across the entire app
@@ -26,7 +27,11 @@ export default function Providers({ children }: { children: React.ReactNode }) {
   return (
     <QueryClientProvider client={queryClient}>
       <ToastProvider>
-        <ThemeProvider>{children}</ThemeProvider>
+        <ThemeProvider>
+          {/* v3.8: applies the super-admin favicon once the CMS config loads */}
+          <BrandingFaviconBoot />
+          {children}
+        </ThemeProvider>
       </ToastProvider>
     </QueryClientProvider>
   );

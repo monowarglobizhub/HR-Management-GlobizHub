@@ -34,14 +34,17 @@ export const metadata: Metadata = {
     description: "Enterprise human resource management system.",
   },
   icons: {
+    // v3.8 fix: /icon.png and /apple-icon.png never existed in /public and
+    // produced 404 console errors on every page. Only reference files that
+    // actually ship; a super-admin custom favicon is applied client-side by
+    // BrandingFaviconBoot (see src/lib/use-branding.ts).
     icon: [
       { url: "/favicon.ico" },
-      { url: "/icon.png", type: "image/png", sizes: "256x256" },
       { url: "/favicon.png", type: "image/png" },
     ],
     shortcut: "/favicon.ico",
     apple: [
-      { url: "/apple-icon.png", sizes: "180x180", type: "image/png" },
+      { url: "/apple-touch-icon.png", sizes: "180x180", type: "image/png" },
     ],
   },
 };

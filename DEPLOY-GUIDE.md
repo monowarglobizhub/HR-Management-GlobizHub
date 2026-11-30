@@ -1,4 +1,4 @@
-# GlobizHR HRMS — Fresh Deployment Guide (v3.7)
+# GlobizHR HRMS — Fresh Deployment Guide (v3.9)
 
 This guide takes a **completely fresh machine** from zero to a running
 GlobizHR HRMS with all seed data in place. Follow the steps in order — every
@@ -223,6 +223,31 @@ Smoke checklist (each item maps to a shipped v3.6 fix):
 8. **Email** — Settings → Email: save tenant SMTP, send a test mail; approve a
    leave request and confirm a templated email is logged in
    Settings → Email → Delivery log.
+9. **Branding & mobile app (v3.8)** — as platform super admin open
+   **Platform Admin → CMS**:
+   - *Brand & Logos* tab → upload a login logo / sidebar logo / favicon →
+     Save; the login card, the workspace sidebar and the browser tab update
+     (favicon on next page load).
+   - *Mobile App* tab → paste your real Google Play and App Store URLs →
+     Save; the official badges appear on the landing mobile section and on
+     the login page (untick *Show download badges on the login page too* to
+     hide them there). A badge stays hidden while its URL is empty.
+   - *Pricing* — the Free card badge reads “Free for N months” from
+     SystemConfig (`freemiumMonths`); the ₹49 card is labelled
+     “Billed annually”.
+10. **Sidebar (v3.8)** — collapse the workspace sidebar with the panel
+    toggle; the icons-only rail persists across reloads.
+11. **Seats & invoices (v3.9)** — as tenant admin open Settings →
+    Subscription & Billing: the seats meter shows “in use / paid”. Click
+    **Buy seats**, pick 1/2/5/10 and settle (sandbox gateway in fresh
+    installs) — new seats are usable immediately and no invoice is raised
+    when employees are added inside the paid pool. **Pay Invoice** collects
+    only the outstanding invoice. Tax invoices (PDF and on-screen receipt)
+    show the super-admin seller details, GST breakup and the GlobizHR logo.
+12. **Plans (v3.9)** — Platform Admin → Subscription Plans: Delete is
+    refused for freemium/trial plans and plans still attached to tenants;
+    Entitlements → Select/Deselect all modules flips the whole restriction
+    matrix at once.
 
 Full credential list: `DEMO-CREDENTIALS.txt`.
 
@@ -290,6 +315,7 @@ npx jest          # 44 suites / 237 tests — all green at v3.7
 
 ---
 
-*GlobizHR v3.7 — UI polish, loans full admin CRUD and messaging quick actions,
-on top of the v3.6 report-engine, attendance and statutory-payroll assurance.
-For the full v1 → v3.7 history see `GlobizHR-Changelog-v1-to-v3.7.pdf`.*
+*GlobizHR v3.9 — buy-seats flow with pre-paid seat pools, pay-only-what-is-owed
+invoices, branded GST tax invoices (PDF + on-screen receipt), plan delete with
+guards, entitlement select/deselect-all and the checkout 503 root fix. For the
+full v1 → v3.9 history see `GlobizHR-Changelog-v1-to-v3.9.pdf`.*

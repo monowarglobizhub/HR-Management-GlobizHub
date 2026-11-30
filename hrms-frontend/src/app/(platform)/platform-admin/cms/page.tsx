@@ -20,6 +20,8 @@ import {
   ChevronDown,
   CheckCircle2,
   AlertTriangle,
+  Smartphone,
+  Upload,
 } from "lucide-react";
 import { platformApi } from "@/lib/platform-api";
 import { SiteConfig, SiteSection } from "@/lib/cms-types";
@@ -31,13 +33,14 @@ import { SiteConfig, SiteSection } from "@/lib/cms-types";
  * visibility and copy, footer columns/socials/contact, and page SEO.
  */
 
-type TabKey = "brand" | "header" | "hero" | "sections" | "footer" | "seo";
+type TabKey = "brand" | "header" | "hero" | "sections" | "app" | "footer" | "seo";
 
 const TABS: { key: TabKey; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
-  { key: "brand", label: "Brand", icon: Globe },
+  { key: "brand", label: "Brand & Logos", icon: Globe },
   { key: "header", label: "Header Menu", icon: PanelTop },
   { key: "hero", label: "Hero", icon: PanelTop },
   { key: "sections", label: "Sections", icon: LayoutTemplate },
+  { key: "app", label: "Mobile App", icon: Smartphone },
   { key: "footer", label: "Footer & Contact", icon: Columns3 },
   { key: "seo", label: "SEO", icon: SearchCheck },
 ];
@@ -100,6 +103,66 @@ function Area({
         value={value ?? ""}
         onChange={(e) => onChange(e.target.value)}
       />
+    </div>
+  );
+}
+
+/**
+ * v3.8: one branding-asset row (preview + URL field + upload + reset).
+ * Defined at module scope so the URL input keeps focus while typing.
+ */
+function BrandingAssetRow({
+  label,
+  hint,
+  value,
+  inputId,
+  onChange,
+  onUpload,
+}: {
+  label: string;
+  hint: string;
+  value: string;
+  inputId: string;
+  onChange: (v: string) => void;
+  onUpload: (inputId: string, apply: (url: string) => void) => Promise<void>;
+}) {
+  return (
+    <div className="rounded-xl border border-border p-4 space-y-3">
+      <div className="flex items-center gap-4">
+        <div className="w-14 h-14 rounded-lg bg-muted/60 border border-border flex items-center justify-center overflow-hidden shrink-0">
+          {value ? (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img src={value} alt={label} className="max-w-full max-h-full object-contain" />
+          ) : (
+            <span className="text-[10px] text-muted-foreground">empty</span>
+          )}
+        </div>
+        <div className="flex-1">
+          <Field label={label} value={value} onChange={onChange} placeholder="/uploads/branding/… or https://…" />
+          <p className="text-[11px] text-muted-foreground mt-1">{hint}</p>
+        </div>
+      </div>
+      <div className="flex items-center gap-2">
+        <input
+          type="file"
+          id={inputId}
+          accept="image/png,image/jpeg,image/webp,image/svg+xml,image/x-icon,image/gif"
+          className="hidden"
+          onChange={() => onUpload(inputId, onChange)}
+        />
+        <button
+          type="button"
+          className={btnGhost}
+          onClick={() => document.getElementById(inputId)?.click()}
+        >
+          <Upload className="w-3.5 h-3.5" /> Upload image
+        </button>
+        {value ? (
+          <button type="button" className={btnGhost + " text-red-400 hover:text-red-300"} onClick={() => onChange("")}>
+            <Trash2 className="w-3.5 h-3.5" /> Use default
+          </button>
+        ) : null}
+      </div>
     </div>
   );
 }
@@ -223,6 +286,30 @@ export default function LandingContentEditorPage() {
     }
   };
 
+  // v3.8: upload a branding asset (login logo / sidebar logo / favicon / app
+  // banner) to the backend; the returned /uploads/branding URL is written
+  // into the config field via the `apply` callback.
+  const uploadBranding = async (inputId: string, apply: (url: string) => void) => {
+    const input = document.getElementById(inputId) as HTMLInputElement | null;
+    const file = input?.files?.[0];
+    if (!file) return;
+    const fd = new FormData();
+    fd.append("file", file);
+    try {
+      const res = await platformApi.post("/platform/cms/branding/upload", fd, {
+        headers: { "Content-Type": "multipart/form-data" },
+      });
+      apply(res.data.url);
+      setSaveMsg({ ok: true, text: `Image uploaded (${res.data.url}) — remember to Save.` });
+      if (input) input.value = "";
+    } catch (err: any) {
+      setSaveMsg({
+        ok: false,
+        text: err?.response?.data?.message || "Upload failed — allowed: png, jpg, webp, svg, ico (max 5 MB).",
+      });
+    }
+  };
+
   const footer = config?.footer;
   const contact = footer?.contact;
 
@@ -249,45 +336,80 @@ export default function LandingContentEditorPage() {
     switch (tab) {
       case "brand":
         return (
-          <div className={cardCls}>
-            <h3 className="font-bold text-foreground">Brand Identity</h3>
-            <div className="grid md:grid-cols-2 gap-4">
-              <Field
-                label="Brand name (light part)"
-                value={config.brand.nameLight}
-                onChange={(v) => patch((d) => ((d.brand.nameLight = v), d))}
+          <div className="space-y-5">
+            <div className={cardCls}>
+              <h3 className="font-bold text-foreground">Brand Identity</h3>
+              <div className="grid md:grid-cols-2 gap-4">
+                <Field
+                  label="Brand name (light part)"
+                  value={config.brand.nameLight}
+                  onChange={(v) => patch((d) => ((d.brand.nameLight = v), d))}
+                />
+                <Field
+                  label="Brand name (accent part)"
+                  value={config.brand.nameAccent}
+                  onChange={(v) => patch((d) => ((d.brand.nameAccent = v), d))}
+                />
+                <Field
+                  label="Tagline"
+                  value={config.brand.tagline}
+                  onChange={(v) => patch((d) => ((d.brand.tagline = v), d))}
+                />
+                <Field
+                  label="Company legal name"
+                  value={config.brand.companyLegalName}
+                  onChange={(v) => patch((d) => ((d.brand.companyLegalName = v), d))}
+                />
+              </div>
+              <Area
+                label="About text (footer / meta)"
+                value={config.brand.aboutText}
+                onChange={(v) => patch((d) => ((d.brand.aboutText = v), d))}
               />
               <Field
-                label="Brand name (accent part)"
-                value={config.brand.nameAccent}
-                onChange={(v) => patch((d) => ((d.brand.nameAccent = v), d))}
+                label="Company website URL"
+                value={config.brand.companyUrl}
+                onChange={(v) => patch((d) => ((d.brand.companyUrl = v), d))}
               />
               <Field
-                label="Tagline"
-                value={config.brand.tagline}
-                onChange={(v) => patch((d) => ((d.brand.tagline = v), d))}
-              />
-              <Field
-                label="Company legal name"
-                value={config.brand.companyLegalName}
-                onChange={(v) => patch((d) => ((d.brand.companyLegalName = v), d))}
+                label="Compliance note"
+                value={config.brand.complianceNote}
+                onChange={(v) => patch((d) => ((d.brand.complianceNote = v), d))}
               />
             </div>
-            <Area
-              label="About text (footer / meta)"
-              value={config.brand.aboutText}
-              onChange={(v) => patch((d) => ((d.brand.aboutText = v), d))}
-            />
-            <Field
-              label="Company website URL"
-              value={config.brand.companyUrl}
-              onChange={(v) => patch((d) => ((d.brand.companyUrl = v), d))}
-            />
-            <Field
-              label="Compliance note"
-              value={config.brand.complianceNote}
-              onChange={(v) => patch((d) => ((d.brand.complianceNote = v), d))}
-            />
+
+            {/* v3.8: branding assets — applied across the product */}
+            <div className={cardCls}>
+              <h3 className="font-bold text-foreground">Logos & Favicon</h3>
+              <p className="text-xs text-muted-foreground -mt-2">
+                Upload once, applied everywhere: the login screen, the workspace sidebar, and the
+                browser tab icon. Leave empty to use the built-in GlobizHR art.
+              </p>
+              <BrandingAssetRow
+                label="Login page logo"
+                hint="Shown in the card on the sign-in screen. Square-ish art works best."
+                value={config.brand.loginLogoUrl ?? ""}
+                inputId="branding-login-logo"
+                onChange={(v) => patch((d) => ((d.brand.loginLogoUrl = v), d))}
+                onUpload={uploadBranding}
+              />
+              <BrandingAssetRow
+                label="Sidebar logo"
+                hint="Shown at the top of the workspace sidebar (expanded and collapsed)."
+                value={config.brand.sidebarLogoUrl ?? ""}
+                inputId="branding-sidebar-logo"
+                onChange={(v) => patch((d) => ((d.brand.sidebarLogoUrl = v), d))}
+                onUpload={uploadBranding}
+              />
+              <BrandingAssetRow
+                label="Favicon"
+                hint="Browser tab icon — applied on the next page load after saving."
+                value={config.brand.faviconUrl ?? ""}
+                inputId="branding-favicon"
+                onChange={(v) => patch((d) => ((d.brand.faviconUrl = v), d))}
+                onUpload={uploadBranding}
+              />
+            </div>
           </div>
         );
 
@@ -667,6 +789,94 @@ export default function LandingContentEditorPage() {
                 </div>
               );
             })}
+          </div>
+        );
+      }
+
+      case "app": {
+        // v3.8: mobile app download configuration. The store badges appear on
+        // the landing "mobile" section and (optionally) on the login page as
+        // soon as a URL is filled in — empty URLs simply hide the badge.
+        const appCfg = config.app ?? {
+          playStoreUrl: "",
+          appStoreUrl: "",
+          appBannerUrl: "",
+          eyebrow: "",
+          heading: "",
+          downloadCtaText: "",
+          downloadNote: "",
+          showOnLogin: true,
+        };
+        return (
+          <div className="space-y-5">
+            <div className={cardCls}>
+              <h3 className="font-bold text-foreground">App Store Links</h3>
+              <p className="text-xs text-muted-foreground -mt-2">
+                Official Google Play / App Store badge links. Shown on the landing page mobile
+                section and (optionally) the login page — a badge hides itself while its URL is
+                empty.
+              </p>
+              <Field
+                label="Google Play URL"
+                value={appCfg.playStoreUrl ?? ""}
+                onChange={(v) => patch((d) => ((d.app.playStoreUrl = v), d))}
+                placeholder="https://play.google.com/store/apps/details?id=…"
+              />
+              <Field
+                label="App Store URL"
+                value={appCfg.appStoreUrl ?? ""}
+                onChange={(v) => patch((d) => ((d.app.appStoreUrl = v), d))}
+                placeholder="https://apps.apple.com/app/…"
+              />
+              <label className="flex items-center gap-2 text-sm text-muted-foreground">
+                <input
+                  type="checkbox"
+                  checked={appCfg.showOnLogin !== false}
+                  onChange={(e) =>
+                    patch((d) => {
+                      d.app.showOnLogin = e.target.checked;
+                      return d;
+                    })
+                  }
+                />
+                Show download badges on the login page too
+              </label>
+            </div>
+
+            <div className={cardCls}>
+              <h3 className="font-bold text-foreground">App Banner &amp; Download CTA</h3>
+              <BrandingAssetRow
+                label="App banner image"
+                hint="Shown in the landing mobile section next to the download CTA (replaces the phone mockup when set)."
+                value={appCfg.appBannerUrl ?? ""}
+                inputId="branding-app-banner"
+                onChange={(v) => patch((d) => ((d.app.appBannerUrl = v), d))}
+                onUpload={uploadBranding}
+              />
+              <Field
+                label="Section eyebrow"
+                value={appCfg.eyebrow ?? ""}
+                onChange={(v) => patch((d) => ((d.app.eyebrow = v), d))}
+                placeholder="MOBILE APP"
+              />
+              <Field
+                label="Section heading"
+                value={appCfg.heading ?? ""}
+                onChange={(v) => patch((d) => ((d.app.heading = v), d))}
+                placeholder="GlobizHR goes wherever your people go"
+              />
+              <Area
+                label="Download CTA text"
+                rows={3}
+                value={appCfg.downloadCtaText ?? ""}
+                onChange={(v) => patch((d) => ((d.app.downloadCtaText = v), d))}
+              />
+              <Field
+                label="Download note (under the badges)"
+                value={appCfg.downloadNote ?? ""}
+                onChange={(v) => patch((d) => ((d.app.downloadNote = v), d))}
+              />
+            </div>
           </div>
         );
       }

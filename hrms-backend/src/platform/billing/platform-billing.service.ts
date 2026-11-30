@@ -13,7 +13,7 @@ import { RecordPaymentDto } from './dto/record-payment.dto';
 import { SubscriptionGuard } from '../subscriptions/guards/subscription.guard';
 import { PlatformSettingsService } from '../settings/platform-settings.service';
 import { renderTaxInvoicePdf } from '../../common/pdf/tax-invoice-pdf';
-import { loadLogoBuffer } from '../../common/pdf/pdf.util';
+import { loadLogoBuffer, loadGlobizhrLogo } from '../../common/pdf/pdf.util';
 import { InvoiceStatus, PaymentStatus } from '../../../generated/prisma/enums';
 
 export interface PlatformCoupon {
@@ -73,7 +73,10 @@ export class PlatformBillingService implements OnModuleInit {
       sacCode: invoice.sacCode ?? config.invoiceSacCode,
       notes: invoice.notes ?? config.invoiceNotes ?? null,
     };
-    const logo = await loadLogoBuffer(invoice.company?.settings?.companyLogo ?? null);
+    // v3.9: GlobizHR brand-logo fallback (same as tenant invoice PDFs)
+    const logo =
+      (await loadLogoBuffer(invoice.company?.settings?.companyLogo ?? null)) ??
+      loadGlobizhrLogo();
     return renderTaxInvoicePdf(enriched as any, invoice.company, logo);
   }
 

@@ -16,8 +16,8 @@ import { SubscriptionGuard } from '../platform/subscriptions/guards/subscription
 import { FREEMIUM_CORE_MODULES } from '../platform/subscriptions/module-registry';
 import { computeGst } from '../common/gst';
 import { renderTaxInvoicePdf } from '../common/pdf/tax-invoice-pdf';
-import { loadLogoBuffer } from '../common/pdf/pdf.util';
-import { addMonths } from '../common/time';
+import { loadLogoBuffer, loadGlobizhrLogo } from '../common/pdf/pdf.util';
+import { addMonths, remainingFraction } from '../common/time';
 
 /**
  * Tenant self-service billing: real per-user metered checkout with Razorpay.
@@ -360,7 +360,8 @@ export class TenantBillingService {
       });
     }
 
-    // Activate the paid plan for the annual contract
+    // Activate the paid plan for the annual contract. v3.9: the billed seats
+    // become this org's pre-paid seat pool (buy-seats model).
     const paidPlanRow = await this.prisma.platformPlan.findFirst({
       where: { code: 'PLAN_STARTER', isActive: true },
     });
@@ -375,6 +376,7 @@ export class TenantBillingService {
           contractEndsAt,
           currentPeriodEnd: contractEndsAt,
           freemiumEndsAt: null,
+          seatsPaid: quote.billableUsers,
         },
       });
     }
@@ -441,13 +443,27 @@ export class TenantBillingService {
 
     let orderId: string | null = null;
     if (useRazorpay) {
-      const created = await this.razorpay.createOrder({
-        amountPaise: Math.round(Number(invoice.amountDue) * 100),
-        currency: invoice.currency,
-        receipt: invoice.invoiceNumber,
-        notes: { invoiceId: invoice.id },
-      });
-      orderId = created.id;
+      try {
+        const created = await this.razorpay.createOrder({
+          amountPaise: Math.round(Number(invoice.amountDue) * 100),
+          currency: invoice.currency,
+          receipt: invoice.invoiceNumber,
+          notes: { invoiceId: invoice.id },
+        });
+        orderId = created.id;
+      } catch (err: any) {
+        // v3.9 fix: a rejected/unreachable gateway used to bubble up as a raw
+        // 503. In sandbox mode fall back to the simulator order; otherwise
+        // re-raise with an actionable message.
+        if (sandbox) {
+          this.logger.warn(
+            `Razorpay order failed (${err?.message}) — falling back to sandbox order for ${invoice.invoiceNumber}`,
+          );
+          orderId = `order_sbx_${crypto.randomBytes(10).toString('hex')}`;
+        } else {
+          throw err;
+        }
+      }
     } else if (sandbox) {
       orderId = `order_sbx_${crypto.randomBytes(10).toString('hex')}`;
     }
@@ -506,6 +522,161 @@ export class TenantBillingService {
   }
 
   /**
+   * v3.9: quote for buying `seats` additional seats on top of the current
+   * contract. Active annual contract → each seat is billed prorated from
+   * today until the contract ends; GST applies exactly as on contract
+   * invoices. Orgs without an active contract must use the normal checkout
+   * (the contract invoice already includes their seats).
+   */
+  async seatQuote(companyId: string, seats: number) {
+    const n = Math.floor(Number(seats) || 0);
+    if (n < 1) throw new BadRequestException('Seat count must be at least 1');
+    if (n > 1000) throw new BadRequestException('Seat count too large (max 1000 per purchase)');
+
+    const config = await this.settings.getConfig();
+    const [subscription, company] = await Promise.all([
+      this.prisma.subscription.findUnique({ where: { companyId } }),
+      this.prisma.company.findUnique({
+        where: { id: companyId },
+        select: { state: true, gstin: true },
+      }),
+    ]);
+    const now = new Date();
+    const activeContract =
+      subscription?.status === 'ACTIVE' &&
+      subscription.contractStartsAt &&
+      subscription.contractEndsAt &&
+      new Date(subscription.contractEndsAt) > now;
+    if (!activeContract) {
+      throw new ConflictException(
+        'Buy seats is available once your annual contract is active — use Upgrade to start or renew your contract first.',
+      );
+    }
+
+    const start = new Date(subscription.contractStartsAt!);
+    const end = new Date(subscription.contractEndsAt!);
+    const termDays = Math.max(
+      1,
+      Math.round((end.getTime() - start.getTime()) / 86400000),
+    );
+    const frac = remainingFraction(now, end, termDays);
+    const annualPerSeat = config.pricePerUserPerMonth * config.contractMonths;
+    const perSeat = Math.round(annualPerSeat * frac * 100) / 100;
+    const baseAmount = Math.round(perSeat * n * 100) / 100;
+    const gst = computeGst(
+      baseAmount,
+      config.gstPercent,
+      company?.state,
+      config.sellerState,
+      config.gstEnabled,
+    );
+    const amount = Math.round((baseAmount + gst.taxAmount) * 100) / 100;
+
+    return {
+      seats: n,
+      perSeatAmount: perSeat,
+      baseAmount,
+      prorationDays: Math.round(frac * termDays),
+      contractEndsAt: end,
+      tax: {
+        label: gst.taxLabel,
+        rate: gst.taxRate,
+        amount: gst.taxAmount,
+        cgst: gst.cgstAmount,
+        sgst: gst.sgstAmount,
+        igst: gst.igstAmount,
+        placeOfSupply: gst.placeOfSupply,
+      },
+      amount,
+      currency: config.currency,
+      gstPercent: config.gstPercent,
+    };
+  }
+
+  /**
+   * v3.9: create the payable invoice + gateway order for `seats` additional
+   * seats. The invoice is kind=SEATS and settles seatsPaid += seats on
+   * verification (the org can then add employees up to the new seat count).
+   */
+  async seatCheckout(
+    companyId: string,
+    seats: number,
+    actor: { id: string; email: string },
+  ) {
+    const n = Math.floor(Number(seats) || 0);
+    if (n < 1) throw new BadRequestException('Seat count must be at least 1');
+
+    const quote = await this.seatQuote(companyId, n);
+    const config = await this.settings.getConfig();
+    const company = await this.prisma.company.findUnique({
+      where: { id: companyId },
+    });
+    if (!company) throw new BadRequestException('Company not found');
+    const subscription = await this.prisma.subscription.findUnique({
+      where: { companyId },
+    });
+    if (!subscription) throw new BadRequestException('Subscription not found');
+
+    const now = new Date();
+    const contractEndsAt = new Date(quote.contractEndsAt);
+    const invoiceNumber = await this.nextInvoiceNumber(
+      config.invoicePrefix,
+      now.getFullYear(),
+    );
+    const invoice = await this.prisma.invoice.create({
+      data: {
+        invoiceNumber,
+        companyId,
+        subscriptionId: subscription.id,
+        amountDue: quote.amount,
+        currency: config.currency,
+        status: 'ISSUED',
+        dueDate: new Date(now.getTime() + config.invoiceDueDays * 86400000),
+        periodStart: now,
+        periodEnd: contractEndsAt,
+        perUserPrice: config.pricePerUserPerMonth,
+        userCount: n,
+        kind: 'SEATS',
+        taxableAmount: quote.tax.label ? quote.baseAmount : quote.amount,
+        taxLabel: quote.tax.label,
+        taxRate: quote.tax.rate,
+        taxAmount: quote.tax.amount,
+        cgstAmount: quote.tax.cgst,
+        sgstAmount: quote.tax.sgst,
+        igstAmount: quote.tax.igst,
+        placeOfSupply: quote.tax.placeOfSupply,
+        sellerName: config.sellerLegalName,
+        sellerAddress: config.sellerAddress,
+        sellerGstin: config.sellerGstin ?? null,
+        buyerGstin: company.gstin ?? null,
+        sacCode: config.invoiceSacCode,
+        notes: config.invoiceNotes ?? null,
+      },
+    });
+
+    await this.prisma.platformAuditLog
+      .create({
+        data: {
+          actorEmail: actor.email,
+          actorRole: 'SUPER_ADMIN',
+          action: 'SEAT_PURCHASE_STARTED',
+          targetEntity: 'Invoice',
+          targetId: invoice.id,
+          companyId,
+          afterState: {
+            invoiceNumber,
+            seats: n,
+            amount: quote.amount,
+            prorationDays: quote.prorationDays,
+          } as any,
+        },
+      })
+      .catch(() => {});
+
+    return this.buildCheckoutResponse(invoice, null);
+  }
+
+  /**
    * Render the GST tax invoice PDF (letterhead + tax breakup) for a tenant
    * invoice. Ownership is enforced: the invoice must belong to the company.
    */
@@ -532,7 +703,11 @@ export class TenantBillingService {
       this.settings.getConfig(),
     ]);
 
-    const logo = await loadLogoBuffer(company?.settings?.companyLogo ?? null);
+    // v3.9: fall back to the bundled GlobizHR brand logo so every customer
+    // tax invoice carries our identity even before the tenant uploads one.
+    const logo =
+      (await loadLogoBuffer(company?.settings?.companyLogo ?? null)) ??
+      loadGlobizhrLogo();
     const buffer = await renderTaxInvoicePdf(
       invoice as any,
       company ?? { name: 'Customer' },
@@ -650,30 +825,53 @@ export class TenantBillingService {
     });
 
     // Restore/activate subscription + extend contract on RENEWAL payments
-    // (a renewal invoice's period covers the NEXT contract term)
+    // (a renewal invoice's period covers the NEXT contract term).
+    // v3.9: SEATS invoices instead grow this org's pre-paid seat pool
+    // (seatsPaid += userCount) and never touch the contract dates.
     const sub = await this.prisma.subscription.findUnique({
       where: { companyId },
     });
     if (sub) {
-      const periodEnd = invoice.periodEnd ? new Date(invoice.periodEnd) : null;
-      const isRenewal =
-        periodEnd &&
-        (!sub.contractEndsAt || periodEnd > new Date(sub.contractEndsAt));
-      await this.prisma.subscription.update({
-        where: { id: sub.id },
-        data: {
-          status: 'ACTIVE',
-          ...(isRenewal
-            ? {
-                contractStartsAt: invoice.periodStart
-                  ? new Date(invoice.periodStart)
-                  : new Date(),
-                contractEndsAt: periodEnd,
-                currentPeriodEnd: periodEnd,
-              }
-            : {}),
-        },
-      });
+      if ((invoice as any).kind === 'SEATS') {
+        await this.prisma.subscription.update({
+          where: { id: sub.id },
+          data: {
+            status: 'ACTIVE',
+            seatsPaid: (sub.seatsPaid ?? 0) + (invoice.userCount ?? 0),
+          },
+        });
+        this.logger.log(
+          `Seat purchase settled: +${invoice.userCount} seat(s) for company ${companyId} (now ${(sub.seatsPaid ?? 0) + (invoice.userCount ?? 0)})`,
+        );
+      } else {
+        const periodEnd = invoice.periodEnd ? new Date(invoice.periodEnd) : null;
+        const isRenewal =
+          periodEnd &&
+          (!sub.contractEndsAt || periodEnd > new Date(sub.contractEndsAt));
+        await this.prisma.subscription.update({
+          where: { id: sub.id },
+          data: {
+            status: 'ACTIVE',
+            // v3.9: the invoice defines the pre-paid seat pool for its term.
+            // A RENEWAL re-bills current users, so it sets the new pool;
+            // a mid-term (re)payment never shrinks seats already bought.
+            seatsPaid: isRenewal
+              ? invoice.userCount ?? sub.seatsPaid ?? undefined
+              : invoice.userCount != null
+                ? Math.max(sub.seatsPaid ?? 0, invoice.userCount)
+                : undefined,
+            ...(isRenewal
+              ? {
+                  contractStartsAt: invoice.periodStart
+                    ? new Date(invoice.periodStart)
+                    : new Date(),
+                  contractEndsAt: periodEnd,
+                  currentPeriodEnd: periodEnd,
+                }
+              : {}),
+          },
+        });
+      }
     }
 
     // Consume coupon exactly once

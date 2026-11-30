@@ -25,6 +25,27 @@ export interface InvoiceDetail {
   dueDate: string;
   paidAt?: string;
   createdAt: string;
+  /** v3.9: seller + tax snapshot (SystemConfig at issue time) */
+  sellerName?: string | null;
+  sellerAddress?: string | null;
+  sellerGstin?: string | null;
+  buyerGstin?: string | null;
+  sacCode?: string | null;
+  notes?: string | null;
+  taxableAmount?: number | string | null;
+  taxLabel?: string | null;
+  taxRate?: number | string | null;
+  taxAmount?: number | string | null;
+  cgstAmount?: number | string | null;
+  sgstAmount?: number | string | null;
+  igstAmount?: number | string | null;
+  placeOfSupply?: string | null;
+  perUserPrice?: number | string | null;
+  userCount?: number | null;
+  kind?: string | null;
+  periodStart?: string | null;
+  periodEnd?: string | null;
+  couponCode?: string | null;
   company: {
     id: string;
     name: string;
@@ -75,8 +96,40 @@ export default function InvoiceReceiptModal({ invoice, isOpen, onClose }: Props)
 
   const isPaid = invoice.status === "PAID";
   const isIssued = invoice.status === "ISSUED";
-  const subtotal = invoice.amountDue / 1.18;
-  const taxGst = invoice.amountDue - subtotal;
+
+  // v3.9: everything comes from the invoice's SystemConfig snapshot taken at
+  // issue time — the seller identity, GST registration and breakup are no
+  // longer hard-coded. Numbers fall back to the 18% estimate only when an
+  // old invoice predates the tax snapshot columns.
+  const sellerName = invoice.sellerName || "GlobizHR";
+  const sellerAddressLines = (invoice.sellerAddress || "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const hasTaxSnapshot =
+    invoice.taxLabel != null && invoice.taxAmount != null;
+  const taxable = hasTaxSnapshot
+    ? Number(invoice.taxableAmount ?? invoice.amountDue ?? 0)
+    : invoice.amountDue / 1.18;
+  const taxAmount = hasTaxSnapshot
+    ? Number(invoice.taxAmount ?? 0)
+    : invoice.amountDue - taxable;
+  const taxRate = hasTaxSnapshot
+    ? Number(invoice.taxRate ?? 0)
+    : 18;
+  const cgst = Number(invoice.cgstAmount ?? 0);
+  const sgst = Number(invoice.sgstAmount ?? 0);
+  const igst = Number(invoice.igstAmount ?? 0);
+  const perUser = invoice.perUserPrice ? Number(invoice.perUserPrice) : null;
+  const seats = invoice.userCount ?? null;
+  const isSeatInvoice = invoice.kind === "SEATS";
+  const periodText =
+    invoice.periodStart && invoice.periodEnd
+      ? `${new Date(invoice.periodStart).toLocaleDateString()} — ${new Date(invoice.periodEnd).toLocaleDateString()}`
+      : null;
+  const itemDescription = isSeatInvoice
+    ? `GlobizHR HRMS subscription — ${seats ?? 1} additional seat(s)${perUser ? ` at ₹${perUser}/user/month` : ""}, prorated${periodText ? ` to ${new Date(invoice.periodEnd!).toLocaleDateString()} (contract end)` : ""}`
+    : `${invoice.subscription?.plan?.name || "Cloud HRMS"} subscription${seats && perUser ? ` — ${seats} user(s) × ₹${perUser}/month` : ""}`;
 
   return (
     <div className="fixed inset-0 z-50 bg-background/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
@@ -123,20 +176,29 @@ export default function InvoiceReceiptModal({ invoice, isOpen, onClose }: Props)
           <div className="flex flex-col sm:flex-row justify-between items-start gap-6 border-b border-border pb-8">
             <div>
               <div className="flex items-center gap-2.5">
-                <div className="h-9 w-9 rounded-xl bg-primary text-primary-foreground flex items-center justify-center font-bold text-lg shadow-md">
-                  A
-                </div>
+                {/* v3.9: the GlobizHR brand logo — the seller letterhead */}
+                <img
+                  src="/globizhr-logo.png"
+                  alt={sellerName}
+                  className="h-10 w-auto object-contain"
+                />
                 <div>
-                  <h1 className="text-lg font-bold tracking-tight text-foreground leading-tight">Antigravity Technologies Inc.</h1>
-                  <p className="text-xs text-muted-foreground">SaaS Enterprise Platform Cloud</p>
+                  <h1 className="text-lg font-bold tracking-tight text-foreground leading-tight">{sellerName}</h1>
+                  <p className="text-xs text-muted-foreground">HRMS SaaS Platform</p>
                 </div>
               </div>
-              <div className="mt-3 text-xs text-muted-foreground space-y-0.5">
-                <p>Cyber City, DLF Phase II, Sector 24</p>
-                <p>Gurugram, Haryana 122002, India</p>
-                <p>GSTIN: 06AAACA9876Q1Z9 | PAN: AAACA9876Q</p>
-                <p>support@antigravity.saas | +91 800-HRMS-CLOUD</p>
-              </div>
+              {sellerAddressLines.length > 0 && (
+                <div className="mt-3 text-xs text-muted-foreground space-y-0.5">
+                  {sellerAddressLines.map((line, i) => (
+                    <p key={i}>{line}</p>
+                  ))}
+                  <p>
+                    {invoice.sellerGstin ? `GSTIN: ${invoice.sellerGstin}` : ""}
+                    {invoice.sellerGstin && invoice.sacCode ? " | " : ""}
+                    {invoice.sacCode ? `SAC: ${invoice.sacCode}` : ""}
+                  </p>
+                </div>
+              )}
             </div>
 
             <div className="text-left sm:text-right">
@@ -184,13 +246,13 @@ export default function InvoiceReceiptModal({ invoice, isOpen, onClose }: Props)
                 TAX & REGISTRATION
               </span>
               <p className="text-muted-foreground">
-                GSTIN: <span className="font-mono font-semibold text-foreground">{invoice.company?.gstin || "N/A (Unregistered)"}</span>
+                GSTIN: <span className="font-mono font-semibold text-foreground">{invoice.buyerGstin || invoice.company?.gstin || "N/A (Unregistered)"}</span>
               </p>
               <p className="text-muted-foreground">
                 PAN: <span className="font-mono font-semibold text-foreground">{invoice.company?.pan || "N/A"}</span>
               </p>
               <p className="text-muted-foreground">
-                Place of Supply: <span className="text-foreground">{invoice.company?.state || "Haryana (06)"}</span>
+                Place of Supply: <span className="text-foreground">{invoice.placeOfSupply || invoice.company?.state || "—"}</span>
               </p>
             </div>
           </div>
@@ -200,10 +262,10 @@ export default function InvoiceReceiptModal({ invoice, isOpen, onClose }: Props)
             <table className="w-full text-xs text-left">
               <thead className="bg-muted/50 border-b border-border text-muted-foreground font-semibold">
                 <tr>
-                  <th className="py-2.5 px-4">Item & Description</th>
-                  <th className="py-2.5 px-4 text-center">Cycle</th>
+                  <th className="py-2.5 px-4">Item &amp; Description</th>
+                  <th className="py-2.5 px-4 text-center">Period</th>
                   <th className="py-2.5 px-4 text-right">Taxable Amt</th>
-                  <th className="py-2.5 px-4 text-right">GST (18%)</th>
+                  <th className="py-2.5 px-4 text-right">GST ({taxRate}%)</th>
                   <th className="py-2.5 px-4 text-right">Total ({invoice.currency})</th>
                 </tr>
               </thead>
@@ -211,20 +273,20 @@ export default function InvoiceReceiptModal({ invoice, isOpen, onClose }: Props)
                 <tr>
                   <td className="py-3.5 px-4">
                     <p className="font-semibold text-foreground">
-                      {invoice.subscription?.plan?.name || "Cloud HRMS"} Subscription
+                      {isSeatInvoice ? "Additional Seats" : `${invoice.subscription?.plan?.name || "Cloud HRMS"} Subscription`}
                     </p>
                     <p className="text-[11px] text-muted-foreground mt-0.5">
-                      Full SaaS workspace access including attendance, biometric sync, payroll, and statutory reporting.
+                      {itemDescription}
                     </p>
                   </td>
                   <td className="py-3.5 px-4 text-center font-mono">
-                    {invoice.subscription?.billingCycle || "MONTHLY"}
+                    {periodText || invoice.subscription?.billingCycle || "—"}
                   </td>
                   <td className="py-3.5 px-4 text-right font-mono">
-                    ₹{subtotal.toFixed(2)}
+                    ₹{taxable.toFixed(2)}
                   </td>
                   <td className="py-3.5 px-4 text-right font-mono">
-                    ₹{taxGst.toFixed(2)}
+                    ₹{taxAmount.toFixed(2)}
                   </td>
                   <td className="py-3.5 px-4 text-right font-mono font-bold">
                     ₹{invoice.amountDue.toFixed(2)}
@@ -237,19 +299,38 @@ export default function InvoiceReceiptModal({ invoice, isOpen, onClose }: Props)
           {/* Total Summary */}
           <div className="flex flex-col sm:flex-row justify-between items-start gap-4">
             <div className="text-xs text-muted-foreground max-w-xs space-y-1">
-              <p className="font-semibold text-foreground">Payment Terms & Notes:</p>
-              <p>Payment is due within 15 days of invoice issue date. Electronic bank transfers and card gateway transactions are reconciled in real time.</p>
+              <p className="font-semibold text-foreground">Payment Terms &amp; Notes:</p>
+              <p>
+                {invoice.notes ||
+                  "Payment is due by the due date shown above. Electronic bank transfers and card gateway transactions are reconciled in real time."}
+              </p>
+              {invoice.couponCode ? (
+                <p>Discount code applied: {invoice.couponCode}.</p>
+              ) : null}
             </div>
 
             <div className="w-full sm:w-64 space-y-2 text-xs">
               <div className="flex justify-between text-muted-foreground">
                 <span>Subtotal:</span>
-                <span className="font-mono text-foreground">₹{subtotal.toFixed(2)}</span>
+                <span className="font-mono text-foreground">₹{taxable.toFixed(2)}</span>
               </div>
-              <div className="flex justify-between text-muted-foreground">
-                <span>Integrated GST (18%):</span>
-                <span className="font-mono text-foreground">₹{taxGst.toFixed(2)}</span>
-              </div>
+              {invoice.taxLabel === "CGST+SGST" ? (
+                <>
+                  <div className="flex justify-between text-muted-foreground">
+                    <span>CGST ({taxRate / 2}%):</span>
+                    <span className="font-mono text-foreground">₹{cgst.toFixed(2)}</span>
+                  </div>
+                  <div className="flex justify-between text-muted-foreground">
+                    <span>SGST ({taxRate / 2}%):</span>
+                    <span className="font-mono text-foreground">₹{sgst.toFixed(2)}</span>
+                  </div>
+                </>
+              ) : (
+                <div className="flex justify-between text-muted-foreground">
+                  <span>Integrated GST ({taxRate}%):</span>
+                  <span className="font-mono text-foreground">₹{igst || taxAmount.toFixed(2)}</span>
+                </div>
+              )}
               <div className="pt-2 border-t border-border flex justify-between font-bold text-sm text-foreground">
                 <span>Total Amount Due:</span>
                 <span className="font-mono text-primary">₹{invoice.amountDue.toFixed(2)}</span>
@@ -300,7 +381,7 @@ export default function InvoiceReceiptModal({ invoice, isOpen, onClose }: Props)
 
           {/* Footer */}
           <div className="mt-10 pt-6 border-t border-border text-center text-[10px] text-muted-foreground">
-            <p>This is a computer-generated tax invoice generated by Antigravity Cloud Platform. No physical signature is required.</p>
+            <p>This is a computer-generated tax invoice issued by {sellerName}. No physical signature is required.</p>
           </div>
         </div>
       </div>

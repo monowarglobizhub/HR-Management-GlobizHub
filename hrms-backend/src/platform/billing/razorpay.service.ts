@@ -26,10 +26,36 @@ export interface RazorpayOrder {
 export class RazorpayService {
   private readonly logger = new Logger(RazorpayService.name);
 
-  isConfigured(): boolean {
-    return Boolean(
-      process.env.RAZORPAY_KEY_ID && process.env.RAZORPAY_KEY_SECRET,
+  /**
+   * v3.9 fix: obviously-placeholder keys ("your_...", "xxxx", template
+   * leftovers) previously passed the presence check and then blew up as a
+   * raw 503 when the gateway rejected the order. Treat them as not
+   * configured so checkout falls back to SANDBOX/MANUAL mode instead.
+   */
+  private isPlaceholder(value: string | undefined): boolean {
+    if (!value) return true;
+    const v = value.trim().toLowerCase();
+    if (v.length < 8) return true;
+    return (
+      v.includes('your_') ||
+      v.includes('your-') ||
+      v.includes('xxxx') ||
+      v.startsWith('changeme') ||
+      v.startsWith('placeholder') ||
+      v.startsWith('test_key') ||
+      v === 'rzp_test_xxx' ||
+      v === 'razorpay_key_id' ||
+      v === 'razorpay_key_secret'
     );
+  }
+
+  isConfigured(): boolean {
+    const keyId = process.env.RAZORPAY_KEY_ID?.trim();
+    const keySecret = process.env.RAZORPAY_KEY_SECRET?.trim();
+    if (!keyId || !keySecret) return false;
+    if (this.isPlaceholder(keyId) || this.isPlaceholder(keySecret)) return false;
+    // Real Razorpay key ids look like rzp_test_*/rzp_live_*
+    return keyId.startsWith('rzp_');
   }
 
   getKeyId(): string | null {

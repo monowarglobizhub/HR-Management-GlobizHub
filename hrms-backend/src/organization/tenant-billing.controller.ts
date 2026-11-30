@@ -1,5 +1,5 @@
-import { Body, Controller, ForbiddenException, Get, Param, Post, Request, Res, UseGuards } from '@nestjs/common';
-import { IsOptional, IsString } from 'class-validator';
+import { Body, Controller, ForbiddenException, Get, Param, Post, Query, Request, Res, UseGuards } from '@nestjs/common';
+import { IsInt, Min, IsOptional, IsString } from 'class-validator';
 import { TenantBillingService } from './tenant-billing.service';
 import { PlatformSettingsService } from '../platform/settings/platform-settings.service';
 import { AuthGuard } from '../auth/auth.guard';
@@ -15,6 +15,12 @@ export class VerifyCheckoutDto {
   @IsString() razorpayOrderId: string;
   @IsString() razorpayPaymentId: string;
   @IsString() razorpaySignature: string;
+}
+
+export class SeatCheckoutDto {
+  @IsInt()
+  @Min(1)
+  seats: number;
 }
 
 @Controller('organization')
@@ -63,6 +69,24 @@ export class TenantBillingController {
   @Get('billing/quote')
   async getBillingQuote(@Request() req) {
     return this.tenantBilling.quote(req.user.companyId);
+  }
+
+  /** v3.9: prorated quote for buying `seats` additional seats */
+  @Get('billing/seats/quote')
+  async getSeatQuote(@Request() req, @Query('seats') seats: string) {
+    return this.tenantBilling.seatQuote(req.user.companyId, Number(seats));
+  }
+
+  /**
+   * v3.9: buy additional seats on the active contract — creates the SEATS
+   * invoice + gateway order; verify settles seatsPaid += seats.
+   */
+  @Post('billing/seats/checkout')
+  async seatCheckout(@Request() req, @Body() dto: SeatCheckoutDto) {
+    return this.tenantBilling.seatCheckout(req.user.companyId, Number(dto.seats), {
+      id: req.user.sub,
+      email: req.user.email,
+    });
   }
 
   /** Create the payable invoice + Razorpay order (amount computed server-side) */

@@ -67,7 +67,7 @@ export async function generateMetadata(): Promise<Metadata> {
   };
 }
 
-function renderSection(section: SiteSection, key: string, pricing: any) {
+function renderSection(section: SiteSection, key: string, pricing: any, app: any) {
   const data = section.data || {};
   switch (section.type) {
     case "steps":
@@ -83,7 +83,7 @@ function renderSection(section: SiteSection, key: string, pricing: any) {
     case "operations":
       return <LandingOperations key={key} data={data} />;
     case "mobile":
-      return <LandingMobileApp key={key} data={data} />;
+      return <LandingMobileApp key={key} data={data} app={app} />;
     case "stats":
       return <StatsSection key={key} data={data} />;
     case "security":
@@ -148,7 +148,7 @@ export default async function LandingPage() {
 
       {/* Ordered, editable sections (exact v1 order in the seeded default) */}
       {sections.map((s: SiteSection, idx: number) =>
-        renderSection(s, `${s.id}-${idx}`, pricing),
+        renderSection(s, `${s.id}-${idx}`, pricing, cfg.app),
       )}
 
       {/* 14. Official GlobizHR Footer by GlobizHub India Pvt Ltd */}
