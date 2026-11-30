@@ -13,9 +13,18 @@ import {
   CheckCircle2,
   FileCheck2,
 } from "lucide-react";
+import { SectionData } from "@/lib/cms-types";
 
-export default function OperationsSection() {
+const DEFAULTS = {
+  badge: "Operations & Workplace Hub",
+  title: "Manage shifts, tasks, and onboarding in one place",
+  subtitle:
+    "Keep your team synchronized with flexible shift rosters, peer shift-swaps, company-wide announcements, and document management.",
+};
+
+export default function OperationsSection({ data = {} }: { data?: SectionData }) {
   const [moduleTab, setModuleTab] = useState<"shifts" | "tasks" | "onboarding" | "documents">("shifts");
+  const c = { ...DEFAULTS, ...data };
 
   return (
     <section id="operations" className="py-24 bg-background border-b border-border/60">
@@ -24,13 +33,13 @@ export default function OperationsSection() {
 
           <div className="text-center max-w-3xl mx-auto mb-12 reveal-on-scroll">
             <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-bold bg-primary/20 text-slate-900 dark:text-primary border border-primary/30 mb-4">
-              <Layers className="w-3.5 h-3.5" /> Operations &amp; Workplace Hub
+              <Layers className="w-3.5 h-3.5" /> {c.badge}
             </div>
             <h2 className="text-3xl md:text-5xl font-extrabold tracking-tight text-foreground">
-              Manage shifts, tasks, and onboarding in one place
+              {c.title}
             </h2>
             <p className="mt-4 text-base md:text-lg text-muted-foreground">
-              Keep your team synchronized with flexible shift rosters, peer shift-swaps, company-wide announcements, and document management.
+              {c.subtitle}
             </p>
           </div>
 

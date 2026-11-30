@@ -487,3 +487,146 @@
 .dark .bg-slate-50\/50 {
   background-color: var(--background) !important;
 }
+
+/* ==========================================================================
+   UI Polish Layer (v3.2) — interaction & readability refinements
+   ========================================================================== */
+
+/* Money, dates and counters align perfectly in tables and stat cards */
+table,
+[role="table"],
+.tabular {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum";
+}
+
+/* Softer, consistent focus for form controls (ring instead of harsh outline) */
+input:focus-visible,
+textarea:focus-visible,
+select:focus-visible {
+  outline: none;
+  border-color: var(--ring);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ring) 18%, transparent);
+}
+
+/* Buttons: uniform weight + subtle press feedback */
+button {
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  transition: transform 0.12s cubic-bezier(0.32, 0.72, 0, 1),
+    box-shadow 0.15s ease, background-color 0.15s ease, color 0.15s ease,
+    border-color 0.15s ease, opacity 0.15s ease;
+}
+button:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+/* Card hover harmony for clickable rows/cards */
+.card-hover {
+  transition: transform 0.18s cubic-bezier(0.32, 0.72, 0, 1),
+    box-shadow 0.18s ease, border-color 0.18s ease;
+}
+.card-hover:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.08);
+  border-color: var(--ring);
+}
+.dark .card-hover:hover {
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+}
+
+/* Brand selection color */
+::selection {
+  background: color-mix(in srgb, var(--primary) 22%, transparent);
+}
+
+/* Respect reduced-motion users */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* Mobile: keep control text >= 16px so iOS never auto-zooms on focus */
+@media (max-width: 767px) {
+  input,
+  select,
+  textarea {
+    font-size: max(16px, 1em) !important;
+  }
+}
+
+/* Dark mode: keep links readable on tinted surfaces */
+.dark a {
+  text-decoration-color: color-mix(in srgb, var(--primary) 35%, transparent);
+}
+
+/* ==========================================================================
+   UI Polish Layer (v3.2.1) — typography & data-density refinements
+   ========================================================================== */
+
+/* Page titles scale down gracefully on small screens instead of wrapping hard */
+.type-large-title {
+  font-size: clamp(26px, 5.5vw, 34px);
+  line-height: 1.18;
+  text-wrap: balance;
+}
+
+.type-title-1 {
+  text-wrap: balance;
+}
+
+/* Balanced, tighter section headings everywhere else */
+h1, h2, h3 {
+  text-wrap: balance;
+  scroll-margin-top: 24px;
+}
+
+/* Data tables: comfortable row rhythm + instant row identification */
+table tbody tr,
+[role="table"] [role="row"]:not(:first-child) {
+  transition: background-color 0.12s ease;
+}
+table tbody tr:hover {
+  background-color: color-mix(in srgb, var(--muted) 45%, transparent);
+}
+
+/* Table headers: small-caps style legibility without changing markup */
+table thead th {
+  font-size: 11px;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--label-secondary);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+/* Keep long emails/names from stretching cards */
+.break-emails {
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+
+/* Empty-state icon container consistency */
+.empty-state-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 52px;
+  height: 52px;
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--primary) 10%, transparent);
+  color: var(--primary);
+}
+
+/* Slightly stronger page-level spacing rhythm on large screens */
+@media (min-width: 1024px) {
+  .page-shell {
+    padding: 28px 32px;
+  }
+}
+

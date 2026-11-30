@@ -4,8 +4,25 @@ import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import ScrollReveal from "@/components/ui/ScrollReveal";
 import { Smartphone, Check, ArrowRight, Calendar, Banknote } from "lucide-react";
+import { SectionData } from "@/lib/cms-types";
 
-export default function MobileSection() {
+const DEFAULTS = {
+  badge: "Mobile Self-Service",
+  title: "Empower your employees on web & mobile",
+  subtitle:
+    "Employees can manage their daily work life on the go. Clock in, apply for leaves, view company announcements, check upcoming shifts, and download payslips directly from their mobile device.",
+  bullets: [
+    "Mobile attendance clock-in with daily work timer",
+    "1-tap leave applications & shift swap submissions",
+    "Instant access to monthly payslip history",
+  ],
+  ctaLabel: "Open Employee Portal",
+  ctaHref: "/login",
+};
+
+export default function MobileSection({ data = {} }: { data?: SectionData }) {
+  const c = { ...DEFAULTS, ...data };
+  const bullets = data.bullets && data.bullets.length > 0 ? data.bullets : DEFAULTS.bullets;
   return (
     <section className="py-24 bg-card/60 border-b border-border/60 overflow-hidden">
       <div className="max-w-7xl mx-auto px-6">
@@ -14,31 +31,27 @@ export default function MobileSection() {
 
             <div className="lg:col-span-6 space-y-6 text-left reveal-on-scroll">
               <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-bold bg-primary/20 text-slate-900 dark:text-primary border border-primary/30">
-                <Smartphone className="w-3.5 h-3.5" /> Mobile Self-Service
+                <Smartphone className="w-3.5 h-3.5" /> {c.badge}
               </div>
               <h2 className="text-3xl md:text-5xl font-extrabold tracking-tight text-foreground leading-tight">
-                Empower your employees on web &amp; mobile
+                {c.title}
               </h2>
               <p className="text-muted-foreground text-base md:text-lg leading-relaxed">
-                Employees can manage their daily work life on the go. Clock in, apply for leaves, view company announcements, check upcoming shifts, and download payslips directly from their mobile device.
+                {c.subtitle}
               </p>
 
               <div className="space-y-3 pt-2">
-                <div className="flex items-center gap-3 text-sm text-foreground font-medium">
-                  <Check className="w-4 h-4 text-primary font-bold" /> Mobile attendance clock-in with daily work timer
-                </div>
-                <div className="flex items-center gap-3 text-sm text-foreground font-medium">
-                  <Check className="w-4 h-4 text-primary font-bold" /> 1-tap leave applications &amp; shift swap submissions
-                </div>
-                <div className="flex items-center gap-3 text-sm text-foreground font-medium">
-                  <Check className="w-4 h-4 text-primary font-bold" /> Instant access to monthly payslip history
-                </div>
+                {bullets.map((b: string, i: number) => (
+                  <div key={i} className="flex items-center gap-3 text-sm text-foreground font-medium">
+                    <Check className="w-4 h-4 text-primary font-bold" /> {b}
+                  </div>
+                ))}
               </div>
 
               <div className="pt-4">
-                <Link href="/login">
+                <Link href={c.ctaHref}>
                   <Button className="bg-primary hover:bg-primary/90 text-slate-900 font-bold px-6 rounded-xl cursor-pointer">
-                    Open Employee Portal <ArrowRight className="w-4 h-4 ml-1.5" />
+                    {c.ctaLabel} <ArrowRight className="w-4 h-4 ml-1.5" />
                   </Button>
                 </Link>
               </div>

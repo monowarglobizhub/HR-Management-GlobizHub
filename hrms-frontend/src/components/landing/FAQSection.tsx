@@ -4,8 +4,9 @@ import { useState } from "react";
 import Link from "next/link";
 import ScrollReveal from "@/components/ui/ScrollReveal";
 import { MessageSquare, ChevronDown } from "lucide-react";
+import { SectionData } from "@/lib/cms-types";
 
-const faqs = [
+const DEFAULT_FAQS = [
   {
     q: "What core features are included in GlobizHR?",
     a: "GlobizHR unifies your complete workforce operations: Employee Directory with Role-Based Access Control, Attendance & Overtime tracking, Leave approvals with holiday calendars, Shift scheduling & peer shift swaps, 1-click Payroll with downloadable payslips, Employee Onboarding with document verification, Task management, and Company announcements.",
@@ -32,8 +33,18 @@ const faqs = [
   },
 ];
 
-export default function FAQSection() {
+export default function FAQSection({ data = {} }: { data?: SectionData }) {
   const [openFaqIndex, setOpenFaqIndex] = useState<number | null>(0);
+
+  const badge = data.badge ?? "Frequently Asked Questions";
+  const title = data.title ?? "Everything you need to know";
+  const subtitle =
+    data.subtitle ??
+    "Clear answers about employee setup, payroll formulas, shift swaps, and security.";
+  const faqs = (data.faqs as { q: string; a: string }[]) ?? DEFAULT_FAQS;
+  const helpText = data.helpText ?? "Need assistance setting up your organization?";
+  const helpLinkLabel = data.helpLinkLabel ?? "Get started with our 10-step wizard →";
+  const helpLinkHref = data.helpLinkHref ?? "/register/wizard";
 
   return (
     <section id="faq" className="py-24 bg-background border-b border-border/60">
@@ -42,13 +53,13 @@ export default function FAQSection() {
 
           <div className="text-center mb-16 reveal-on-scroll">
             <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-bold bg-primary/20 text-slate-900 dark:text-primary border border-primary/30 mb-4">
-              <MessageSquare className="w-3.5 h-3.5" /> Frequently Asked Questions
+              <MessageSquare className="w-3.5 h-3.5" /> {badge}
             </div>
             <h2 className="text-3xl md:text-5xl font-extrabold tracking-tight text-foreground">
-              Everything you need to know
+              {title}
             </h2>
             <p className="mt-4 text-base md:text-lg text-muted-foreground">
-              Clear answers about employee setup, payroll formulas, shift swaps, and security.
+              {subtitle}
             </p>
           </div>
 
@@ -80,9 +91,9 @@ export default function FAQSection() {
           </div>
 
           <div className="mt-12 text-center text-sm text-muted-foreground">
-            Need assistance setting up your organization?{" "}
-            <Link href="/register" className="text-primary font-bold hover:underline">
-              Get started with our 10-step wizard →
+            {helpText}{" "}
+            <Link href={helpLinkHref} className="text-primary font-bold hover:underline">
+              {helpLinkLabel}
             </Link>
           </div>
 

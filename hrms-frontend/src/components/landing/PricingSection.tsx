@@ -4,35 +4,61 @@ import Link from "next/link";
 import { Check, Sparkles, Users } from "lucide-react";
 import ScrollReveal from "@/components/ui/ScrollReveal";
 import { usePublicConfig } from "@/hooks/usePublicConfig";
+import { FALLBACK_PRICING, PublicPricing, SectionData } from "@/lib/cms-types";
 
 /**
  * Public pricing section. Every number comes from the platform SystemConfig
- * (GET /platform/public/config via usePublicConfig) — when the super admin
- * changes the price, the freemium cap or the free-period length, this page
- * reflects it. No hardcoded amounts.
+ * (super-admin controlled): SSR pricing prop when available, client
+ * GET /platform/public/config as fallback — when the super admin changes the
+ * price, the freemium cap or the free-period length, this page reflects it.
+ * Feature lists & copy are editable via CMS section data.
  */
-export default function PricingSection() {
-  const cfg = usePublicConfig();
+interface PricingSectionProps {
+  pricing?: PublicPricing;
+  data?: SectionData;
+}
+
+export default function PricingSection({ pricing, data = {} }: PricingSectionProps) {
+  const liveCfg = usePublicConfig();
+  const cfg: PublicPricing = pricing ?? liveCfg ?? FALLBACK_PRICING;
 
   const fmt = (n: number) =>
     `${cfg.currency === "INR" ? "₹" : cfg.currency + " "}${
       Number.isInteger(n) ? n : n.toFixed(2)
     }`;
 
-  const freemiumFeatures = [
-    `Up to ${cfg.freemiumMaxUsers} users with verified business emails`,
-    `Free for ${cfg.freemiumMonths} months — no credit card required`,
-    "Employee directory, attendance, leave & shifts",
-    "Document vault, tasks & announcements",
-    "Keep everything when you upgrade",
-  ];
-  const paidFeatures = [
-    `Unlimited seats — ${fmt(cfg.pricePerUserPerMonth)}/user/month, billed annually (${fmt(cfg.annualPerUser)}/user/year)`,
-    "Seats added mid-term invoiced prorated to your contract end",
-    "Automated payroll with statutory compliance (EPF/ESI/PT/TDS)",
-    "Recruitment ATS, training & competency modules",
-    "Priority support & Razorpay invoicing",
-  ];
+  const badge = data.badge ?? "Simple Pricing";
+  const title =
+    data.title ??
+    `${fmt(cfg.pricePerUserPerMonth)} per user / month, billed annually`;
+  const subtitle =
+    data.subtitle ??
+    `${fmt(cfg.annualPerUser)} per user per year (${cfg.contractMonths}-month contract). Start on the free plan — ${cfg.freemiumMonths} months, ${cfg.freemiumMaxUsers} users, upgrade when you're ready.`;
+
+  const freemiumFeatures: string[] =
+    data.freeFeatures ??
+    [
+      `Up to ${cfg.freemiumMaxUsers} users with verified business emails`,
+      `Free for ${cfg.freemiumMonths} months — no credit card required`,
+      "Employee directory, attendance, leave & shifts",
+      "Document vault, tasks & announcements",
+      "Keep everything when you upgrade",
+    ];
+  const paidFeatures: string[] =
+    data.paidFeatures ??
+    [
+      `Unlimited seats — ${fmt(cfg.pricePerUserPerMonth)}/user/month, billed annually (${fmt(cfg.annualPerUser)}/user/year)`,
+      "Seats added mid-term invoiced prorated to your contract end",
+      "Automated payroll with statutory compliance (EPF/ESI/PT/TDS)",
+      "Recruitment ATS, training & competency modules",
+      "Priority support & Razorpay invoicing",
+    ];
+  const freeCtaLabel = data.freeCtaLabel ?? `Start Free — ${cfg.freemiumMaxUsers} Users`;
+  const paidCtaLabel =
+    data.paidCtaLabel ?? `Upgrade to Annual — ${fmt(cfg.annualPerUser)}/user/yr`;
+  const footnote =
+    data.footnote ??
+    `Every limit, price and policy is controlled by the platform administrators — custom enterprise pricing available on request. Prices exclude GST (${cfg.gstPercent}%).`;
 
   return (
     <section id="pricing" className="relative py-16 sm:py-24 bg-background overflow-hidden">
@@ -42,15 +68,13 @@ export default function PricingSection() {
           <div className="text-center max-w-2xl mx-auto mb-10 sm:mb-14">
             <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-widest text-primary font-mono px-3 py-1 rounded-full border border-primary/25 bg-primary/5">
               <Sparkles className="h-3 w-3" />
-              Simple Pricing
+              {badge}
             </span>
             <h2 className="text-2xl sm:text-4xl font-black tracking-tight text-foreground mt-4">
-              {fmt(cfg.pricePerUserPerMonth)} per user / month, billed annually
+              {title}
             </h2>
             <p className="text-sm sm:text-base text-muted-foreground mt-3 leading-relaxed">
-              {fmt(cfg.annualPerUser)} per user per year ({cfg.contractMonths}-month contract). Start on
-              the free plan — {cfg.freemiumMonths} months, {cfg.freemiumMaxUsers} users, upgrade when
-              you&apos;re ready.
+              {subtitle}
             </p>
           </div>
         </ScrollReveal>
@@ -86,7 +110,7 @@ export default function PricingSection() {
                 className="mt-6 inline-flex justify-center px-5 py-2.5 rounded-xl text-xs font-semibold border border-border bg-card text-foreground hover:border-primary hover:text-primary transition-colors"
               >
                 <Users className="h-4 w-4 mr-2" />
-                Start Free — {cfg.freemiumMaxUsers} Users
+                {freeCtaLabel}
               </Link>
             </div>
           </ScrollReveal>
@@ -125,15 +149,14 @@ export default function PricingSection() {
                 href="/register/wizard"
                 className="mt-6 inline-flex justify-center px-5 py-2.5 rounded-xl text-xs font-semibold bg-primary text-primary-foreground hover:bg-primary/90 transition-colors shadow-md"
               >
-                Upgrade to Annual — {fmt(cfg.annualPerUser)}/user/yr
+                {paidCtaLabel}
               </Link>
             </div>
           </ScrollReveal>
         </div>
 
         <p className="text-center text-[11px] text-muted-foreground mt-6">
-          Every limit, price and policy is controlled by the platform administrators — custom enterprise
-          pricing available on request. Prices exclude GST ({cfg.gstPercent}%).
+          {footnote}
         </p>
       </div>
     </section>

@@ -70,12 +70,14 @@ export default function Logo({
 
   if (variant === "emblem") {
     return (
-      <div className={cn("relative inline-flex items-center justify-center shrink-0", className)}>
+      <div
+        className={cn("relative inline-flex items-center justify-center shrink-0", className)}
+        style={{ width: cfg.emblem, height: cfg.emblem }}
+      >
         <Image
           src="/logo-emblem.png"
           alt="GlobizHR Logo"
-          width={cfg.emblem}
-          height={cfg.emblem}
+          fill
           priority={priority}
           className="object-contain"
         />
@@ -85,14 +87,16 @@ export default function Logo({
 
   if (variant === "full") {
     return (
-      <div className={cn("relative inline-flex flex-col items-center justify-center shrink-0", className)}>
+      <div
+        className={cn("relative inline-flex flex-col items-center justify-center shrink-0", className)}
+        style={{ width: cfg.fullW * 2, height: cfg.fullH * 2 }}
+      >
         <Image
           src="/logo.png"
           alt="GlobizHR Logo"
-          width={cfg.fullW * 2}
-          height={cfg.fullH * 2}
+          fill
           priority={priority}
-          className="object-contain max-h-full w-auto"
+          className="object-contain"
         />
       </div>
     );
@@ -100,14 +104,16 @@ export default function Logo({
 
   if (variant === "horizontal") {
     return (
-      <div className={cn("relative inline-flex items-center shrink-0", className)}>
+      <div
+        className={cn("relative inline-flex items-center shrink-0", className)}
+        style={{ width: cfg.horizontalW, height: cfg.horizontalH }}
+      >
         <Image
           src="/logo-horizontal.png"
           alt="GlobizHR"
-          width={cfg.horizontalW}
-          height={cfg.horizontalH}
+          fill
           priority={priority}
-          className="object-contain max-h-full w-auto"
+          className="object-contain"
         />
       </div>
     );
@@ -116,14 +122,14 @@ export default function Logo({
   // "text-lockup": Emblem + Crisp Typography (with optional tagline)
   return (
     <div className={cn("inline-flex items-center gap-2.5 shrink-0 select-none", className)}>
-      <div className="relative shrink-0 flex items-center justify-center">
+      <div className="relative shrink-0 flex items-center justify-center" style={{ width: cfg.emblem, height: cfg.emblem }}>
         <Image
           src="/logo-emblem.png"
           alt="GlobizHR Logo"
-          width={cfg.emblem}
-          height={cfg.emblem}
+          width={400}
+          height={298}
           priority={priority}
-          className="object-contain"
+          className="h-full w-full object-contain"
         />
       </div>
       <div className="flex flex-col leading-none">

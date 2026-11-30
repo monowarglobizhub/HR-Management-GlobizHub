@@ -5,7 +5,25 @@ import { Button } from "@/components/ui/button";
 import ScrollReveal from "@/components/ui/ScrollReveal";
 import { Banknote, Check, ChevronRight, Download } from "lucide-react";
 
-export default function PayrollSection() {
+import { SectionData } from "@/lib/cms-types";
+
+const DEFAULTS = {
+  badge: "Payroll & Salary Engine",
+  title: "Accurate, 1-click payroll processing and instant payslips",
+  subtitle:
+    "Configure customizable salary structures with Basic Pay, HRA, Medical & Travel Allowances, and Provident Fund deductions. Automatically deduct Loss of Pay (LOP) for unapproved leaves and generate printable employee payslips instantly.",
+  bullets: [
+    "Customizable earnings and deduction salary components",
+    "Automatic Loss-of-Pay (LOP) leave calculations",
+    "Employee self-service payslip history and PDF downloads",
+  ],
+  ctaLabel: "See Payroll Features in Action",
+  ctaHref: "/register",
+};
+
+export default function PayrollSection({ data = {} }: { data?: SectionData }) {
+  const c = { ...DEFAULTS, ...data };
+  const bullets = data.bullets && data.bullets.length > 0 ? data.bullets : DEFAULTS.bullets;
   return (
     <section id="payroll" className="py-24 bg-card/40 border-b border-border/60">
       <div className="max-w-7xl mx-auto px-6">
@@ -73,30 +91,26 @@ export default function PayrollSection() {
             {/* Right Text Content */}
             <div className="lg:col-span-5 order-1 lg:order-2 space-y-6 text-left reveal-on-scroll delay-100">
               <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-bold bg-primary/20 text-slate-900 dark:text-primary border border-primary/30">
-                <Banknote className="w-3.5 h-3.5" /> Payroll &amp; Salary Engine
+                <Banknote className="w-3.5 h-3.5" /> {c.badge}
               </div>
               <h2 className="text-3xl md:text-4xl font-extrabold tracking-tight text-foreground leading-tight">
-                Accurate, 1-click payroll processing and instant payslips
+                {c.title}
               </h2>
               <p className="text-muted-foreground text-base leading-relaxed">
-                Configure customizable salary structures with Basic Pay, HRA, Medical &amp; Travel Allowances, and Provident Fund deductions. Automatically deduct Loss of Pay (LOP) for unapproved leaves and generate printable employee payslips instantly.
+                {c.subtitle}
               </p>
 
               <div className="space-y-3 pt-2">
-                <div className="flex items-center gap-3 text-sm text-foreground font-medium">
-                  <Check className="w-4 h-4 text-primary font-bold" /> Customizable earnings and deduction salary components
-                </div>
-                <div className="flex items-center gap-3 text-sm text-foreground font-medium">
-                  <Check className="w-4 h-4 text-primary font-bold" /> Automatic Loss-of-Pay (LOP) leave calculations
-                </div>
-                <div className="flex items-center gap-3 text-sm text-foreground font-medium">
-                  <Check className="w-4 h-4 text-primary font-bold" /> Employee self-service payslip history and PDF downloads
-                </div>
+                {bullets.map((b: string, i: number) => (
+                  <div key={i} className="flex items-center gap-3 text-sm text-foreground font-medium">
+                    <Check className="w-4 h-4 text-primary font-bold" /> {b}
+                  </div>
+                ))}
               </div>
 
               <div className="pt-4">
-                <Link href="/register" className="inline-flex items-center font-bold text-primary hover:underline text-sm gap-1 cursor-pointer">
-                  See Payroll Features in Action <ChevronRight className="w-4 h-4" />
+                <Link href={c.ctaHref} className="inline-flex items-center font-bold text-primary hover:underline text-sm gap-1 cursor-pointer">
+                  {c.ctaLabel} <ChevronRight className="w-4 h-4" />
                 </Link>
               </div>
             </div>

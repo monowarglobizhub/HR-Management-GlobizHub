@@ -1,11 +1,35 @@
 "use client";
 
-import { CheckCircle2, AlertCircle, X } from "lucide-react";
-import { createContext, useCallback, useContext, useEffect, useState } from "react";
+import { CheckCircle2, AlertCircle, Info, X } from "lucide-react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 
-type ToastKind = "success" | "error";
-type Toast = { id: number; message: string; kind: ToastKind };
-type ToastContextValue = { toast: (message: string, kind?: ToastKind) => void };
+type ToastKind = "success" | "error" | "info";
+type Toast = { id: number; title: string; description?: string; kind: ToastKind };
+
+/**
+ * Accepts BOTH call styles so no call site can ever crash the tree:
+ *  1. toast("Saved") / toast("Failed", "error")           — legacy string API
+ *  2. toast({ title, description?, variant? })             — sonner/shadcn style
+ *     variant: "destructive" | "error" | "warning" → red, "info" → blue, else green
+ */
+type ToastInput =
+  | string
+  | {
+      title?: string;
+      description?: string;
+      message?: string;
+      variant?: string;
+      kind?: ToastKind;
+    };
+
+type ToastContextValue = { toast: (input: ToastInput, kind?: ToastKind) => void };
 const ToastContext = createContext<ToastContextValue | null>(null);
 
 export function useToast() {
@@ -14,18 +38,45 @@ export function useToast() {
   return context;
 }
 
+function normalize(input: ToastInput, fallback: ToastKind): Toast | null {
+  const idSource = typeof input === "string" ? input : input.title ?? input.message ?? input.description;
+  if (idSource === undefined || idSource === null) return null;
+  const title = String(idSource);
+
+  let kind: ToastKind = fallback;
+  let description: string | undefined;
+
+  if (typeof input !== "string") {
+    const variant = String(input.variant ?? "").toLowerCase();
+    if (["error", "destructive", "warning", "warn"].includes(variant)) kind = "error";
+    else if (variant === "info") kind = "info";
+    else if (input.kind) kind = input.kind;
+    const descSource = input.description ?? input.message;
+    if (descSource !== undefined && descSource !== null && String(descSource) !== title) {
+      description = String(descSource);
+    }
+  }
+  return { id: 0, title, description, kind };
+}
+
 export function ToastProvider({ children }: { children: React.ReactNode }) {
   const [toasts, setToasts] = useState<Toast[]>([]);
+  const idRef = useRef(0);
 
   const dismiss = useCallback((id: number) => {
     setToasts((current) => current.filter((item) => item.id !== id));
   }, []);
 
-  const toast = useCallback((message: string, kind: ToastKind = "success") => {
-    const id = Date.now();
-    setToasts((current) => [...current, { id, message, kind }]);
-    window.setTimeout(() => dismiss(id), 6000);
-  }, [dismiss]);
+  const toast = useCallback(
+    (input: ToastInput, kind: ToastKind = "success") => {
+      const normalized = normalize(input, kind);
+      if (!normalized) return;
+      const id = ++idRef.current;
+      setToasts((current) => [...current.slice(-4), { ...normalized, id }]);
+      window.setTimeout(() => dismiss(id), 6000);
+    },
+    [dismiss],
+  );
 
   // Keeps existing feedback useful while screens progressively migrate from alert()
   useEffect(() => {
@@ -54,12 +105,21 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
           >
             {item.kind === "error" ? (
               <AlertCircle className="size-5 shrink-0 text-rose-500 mt-0.5" />
+            ) : item.kind === "info" ? (
+              <Info className="size-5 shrink-0 text-sky-500 mt-0.5" />
             ) : (
               <CheckCircle2 className="size-5 shrink-0 text-emerald-500 mt-0.5" />
             )}
-            <p className="text-[13px] font-medium tracking-tight whitespace-normal break-words text-left leading-snug flex-1">
-              {item.message}
-            </p>
+            <div className="text-left leading-snug flex-1 min-w-0">
+              <p className="text-[13px] font-semibold tracking-tight whitespace-normal break-words">
+                {item.title}
+              </p>
+              {item.description && (
+                <p className="text-[12px] font-medium text-muted-foreground mt-0.5 whitespace-normal break-words">
+                  {item.description}
+                </p>
+              )}
+            </div>
             <button
               type="button"
               onClick={() => dismiss(item.id)}

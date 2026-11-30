@@ -15,6 +15,9 @@ const MODULE_LABELS: Record<string, string> = {
   employees: "Employee directory",
   attendance: "Attendance",
   leave: "Leave management",
+  messaging: "Staff messaging & file sharing",
+  assets: "Asset management",
+  appraisal: "Performance & appraisal",
 };
 
 /**

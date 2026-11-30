@@ -6,21 +6,39 @@ import { Button } from "@/components/ui/button";
 import Logo from "@/components/brand/Logo";
 import { cn } from "@/lib/utils";
 import { Menu, X, ArrowRight } from "lucide-react";
+import { MenuItem } from "@/lib/cms-types";
 
-const NAV_LINKS = [
-  { href: "#core-hr", label: "Core HR" },
-  { href: "#attendance", label: "Attendance & Leave" },
-  { href: "#payroll", label: "Payroll & Payslips" },
-  { href: "#operations", label: "Shifts & Tasks" },
-  { href: "#onboarding", label: "Onboarding" },
-  { href: "#pricing", label: "Pricing" },
-  { href: "#faq", label: "FAQ" },
-  { href: "/careers", label: "Careers" },
+const DEFAULT_MENU: MenuItem[] = [
+  { id: "d1", label: "Core HR", href: "#core-hr" },
+  { id: "d2", label: "Attendance & Leave", href: "#attendance" },
+  { id: "d3", label: "Payroll & Payslips", href: "#payroll" },
+  { id: "d4", label: "Shifts & Tasks", href: "#operations" },
+  { id: "d5", label: "Pricing", href: "#pricing" },
+  { id: "d6", label: "FAQ", href: "#faq" },
 ];
 
-export default function LandingNavbar() {
+interface LandingNavbarProps {
+  header?: {
+    menuItems?: MenuItem[];
+    signInLabel?: string;
+    signInHref?: string;
+    ctaLabel?: string;
+    ctaHref?: string;
+  };
+}
+
+export default function LandingNavbar({ header }: LandingNavbarProps) {
   const [scrolled, setScrolled] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  const NAV_LINKS =
+    header?.menuItems && header.menuItems.length > 0
+      ? header.menuItems
+      : DEFAULT_MENU;
+  const signInLabel = header?.signInLabel ?? "Sign In";
+  const signInHref = header?.signInHref ?? "/login";
+  const ctaLabel = header?.ctaLabel ?? "Get Started";
+  const ctaHref = header?.ctaHref ?? "/register/wizard";
 
   useEffect(() => {
     const handleScroll = () => setScrolled(window.scrollY > 24);
@@ -74,14 +92,14 @@ export default function LandingNavbar() {
 
         {/* Desktop Action Buttons */}
         <div className="hidden md:flex items-center space-x-3">
-          <Link href="/login">
+          <Link href={signInHref}>
             <Button variant="ghost" className="text-muted-foreground hover:text-foreground hover:bg-muted/70 font-semibold text-sm rounded-xl px-4 h-10 transition-all">
-              Sign In
+              {signInLabel}
             </Button>
           </Link>
-          <Link href="/register">
+          <Link href={ctaHref}>
             <Button className="bg-primary hover:bg-primary/90 text-slate-900 font-bold px-5 h-10 rounded-xl shadow-md shadow-primary/20 hover:shadow-lg hover:shadow-primary/30 transition-all transform hover:-translate-y-0.5 active:scale-95 cursor-pointer inline-flex items-center gap-1.5">
-              Get Started
+              {ctaLabel}
               <ArrowRight className="w-4 h-4 ml-0.5" />
             </Button>
           </Link>
@@ -105,15 +123,7 @@ export default function LandingNavbar() {
       {mobileMenuOpen && (
         <div className="lg:hidden bg-card/95 backdrop-blur-2xl border-b border-border shadow-2xl px-6 py-6 space-y-4 max-h-[calc(100vh-72px)] overflow-y-auto animate-in slide-in-from-top-2 duration-200">
           <div className="flex flex-col space-y-1 font-medium text-sm">
-            {[
-              { href: "#core-hr", label: "Core HR & Directory" },
-              { href: "#attendance", label: "Attendance & Leaves" },
-              { href: "#payroll", label: "Payroll & Payslips" },
-              { href: "#operations", label: "Shifts & Tasks" },
-              { href: "#onboarding", label: "Onboarding & Documents" },
-              { href: "#pricing", label: "Pricing" },
-              { href: "#faq", label: "FAQ & Help" },
-            ].map((l) => (
+            {NAV_LINKS.map((l) => (
               <Link
                 key={l.href}
                 href={l.href}
@@ -125,12 +135,12 @@ export default function LandingNavbar() {
             ))}
           </div>
           <div className="pt-4 border-t border-border flex flex-col gap-2.5">
-            <Link href="/login" onClick={() => setMobileMenuOpen(false)}>
-              <Button variant="outline" className="w-full justify-center h-11 rounded-xl">Sign In</Button>
+            <Link href={signInHref} onClick={() => setMobileMenuOpen(false)}>
+              <Button variant="outline" className="w-full justify-center h-11 rounded-xl">{signInLabel}</Button>
             </Link>
-            <Link href="/register" onClick={() => setMobileMenuOpen(false)}>
+            <Link href={ctaHref} onClick={() => setMobileMenuOpen(false)}>
               <Button className="w-full justify-center h-11 rounded-xl bg-primary hover:bg-primary/90 text-slate-900 font-bold shadow-md shadow-primary/20">
-                Get Started Free
+                {ctaLabel}
               </Button>
             </Link>
           </div>

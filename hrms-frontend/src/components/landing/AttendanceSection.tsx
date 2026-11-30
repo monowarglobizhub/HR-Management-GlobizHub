@@ -5,7 +5,26 @@ import { Button } from "@/components/ui/button";
 import ScrollReveal from "@/components/ui/ScrollReveal";
 import { Clock, CheckCircle2, ChevronRight } from "lucide-react";
 
-export default function AttendanceSection() {
+import { SectionData } from "@/lib/cms-types";
+
+const DEFAULTS = {
+  badge: "Attendance & Leave System",
+  title: "Accurate time tracking, overtime & seamless leave approvals",
+  subtitle:
+    "Automate attendance tracking with clock-in/out timestamps, break logs, and overtime hours. Manage custom leave balances (Paid, Casual, Sick) and sync company holiday calendars effortlessly.",
+  bullets: [
+    "Daily Clock In / Out",
+    "Overtime Calculations",
+    "Multi-Type Leave Policies",
+    "Holiday Calendar Sync",
+  ],
+  ctaLabel: "Learn about Attendance & Leaves",
+  ctaHref: "/register",
+};
+
+export default function AttendanceSection({ data = {} }: { data?: SectionData }) {
+  const c = { ...DEFAULTS, ...data };
+  const bullets = data.bullets && data.bullets.length > 0 ? data.bullets : DEFAULTS.bullets;
   return (
     <section id="attendance" className="py-24 bg-background border-b border-border/60">
       <div className="max-w-7xl mx-auto px-6">
@@ -15,33 +34,26 @@ export default function AttendanceSection() {
             {/* Left Text Content */}
             <div className="lg:col-span-5 space-y-6 text-left reveal-on-scroll">
               <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-bold bg-primary/20 text-slate-900 dark:text-primary border border-primary/30">
-                <Clock className="w-3.5 h-3.5" /> Attendance &amp; Leave System
+                <Clock className="w-3.5 h-3.5" /> {c.badge}
               </div>
               <h2 className="text-3xl md:text-4xl font-extrabold tracking-tight text-foreground leading-tight">
-                Accurate time tracking, overtime &amp; seamless leave approvals
+                {c.title}
               </h2>
               <p className="text-muted-foreground text-base leading-relaxed">
-                Automate attendance tracking with clock-in/out timestamps, break logs, and overtime hours. Manage custom leave balances (Paid, Casual, Sick) and sync company holiday calendars effortlessly.
+                {c.subtitle}
               </p>
 
               <div className="grid grid-cols-2 gap-3 pt-2 text-sm">
-                <div className="flex items-center gap-2 font-medium text-foreground">
-                  <CheckCircle2 className="w-4 h-4 text-primary" /> Daily Clock In / Out
-                </div>
-                <div className="flex items-center gap-2 font-medium text-foreground">
-                  <CheckCircle2 className="w-4 h-4 text-primary" /> Overtime Calculations
-                </div>
-                <div className="flex items-center gap-2 font-medium text-foreground">
-                  <CheckCircle2 className="w-4 h-4 text-primary" /> Multi-Type Leave Policies
-                </div>
-                <div className="flex items-center gap-2 font-medium text-foreground">
-                  <CheckCircle2 className="w-4 h-4 text-primary" /> Holiday Calendar Sync
-                </div>
+                {bullets.map((b: string, i: number) => (
+                  <div key={i} className="flex items-center gap-2 font-medium text-foreground">
+                    <CheckCircle2 className="w-4 h-4 text-primary" /> {b}
+                  </div>
+                ))}
               </div>
 
               <div className="pt-4">
-                <Link href="/register" className="inline-flex items-center font-bold text-primary hover:underline text-sm gap-1 cursor-pointer">
-                  Learn about Attendance &amp; Leaves <ChevronRight className="w-4 h-4" />
+                <Link href={c.ctaHref} className="inline-flex items-center font-bold text-primary hover:underline text-sm gap-1 cursor-pointer">
+                  {c.ctaLabel} <ChevronRight className="w-4 h-4" />
                 </Link>
               </div>
             </div>

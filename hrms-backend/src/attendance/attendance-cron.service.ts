@@ -172,10 +172,13 @@ export class AttendanceCronService {
       ];
       const todayDayName = dayNames[today.getDay()];
       const workingDays = employee.company.settings?.workingDays;
+      // Case-insensitive: legacy settings rows may store Title-case day names
+      const normalizedWorkingDays = Array.isArray(workingDays)
+        ? workingDays.map((d) => String(d).toUpperCase())
+        : [];
       if (
-        Array.isArray(workingDays) &&
-        workingDays.length > 0 &&
-        !workingDays.includes(todayDayName)
+        normalizedWorkingDays.length > 0 &&
+        !normalizedWorkingDays.includes(todayDayName)
       ) {
         this.logger.log(
           `Skipping absent marking for employee ${employee.id}: Non-working day (${todayDayName}).`,

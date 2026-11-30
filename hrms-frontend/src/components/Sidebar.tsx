@@ -27,6 +27,10 @@ import {
   Wallet,
   FileBarChart2,
   PiggyBank,
+  ArrowLeftRight,
+  MessageSquare,
+  Boxes,
+  Target,
   type LucideIcon,
 } from "lucide-react";
 import { useViewMode } from "@/context/ViewModeContext";
@@ -176,6 +180,20 @@ export default function Sidebar({
           icon: CalendarClock,
           adminOnly: true,
         },
+        {
+          key: "shift_swaps",
+          name: "My Shifts",
+          href: "/workspace/shifts",
+          icon: ArrowLeftRight,
+          planModuleKey: "shift-swaps",
+        },
+        {
+          key: "shift_swaps_request",
+          name: "Shift Swaps",
+          href: "/workspace/schedules/shift-swaps",
+          icon: CalendarCheck,
+          planModuleKey: "shift-swaps",
+        },
         // For Admin: Manage Schedules; For Employee: Schedules / Shifts
         isAdminOrHR || isManagerMode
           ? {
@@ -223,13 +241,35 @@ export default function Sidebar({
               },
             ]
           : []),
-        // Loans & salary advances (admin console / employee self-service)
+        // Loans & salary advances (admin console / employee self-service) —
+        // the page renders the right experience per role; plan-gated only
         {
           key: "loans",
           name: "Loans & Advances",
           href: "/workspace/loans",
           icon: PiggyBank,
           planModuleKey: "loans",
+        },
+        {
+          key: "messages",
+          name: "Messages",
+          href: "/workspace/messages",
+          icon: MessageSquare,
+          planModuleKey: "messaging",
+        },
+        {
+          key: "assets",
+          name: "Assets",
+          href: "/workspace/assets",
+          icon: Boxes,
+          planModuleKey: "assets",
+        },
+        {
+          key: "appraisal",
+          name: "Performance",
+          href: "/workspace/appraisal",
+          icon: Target,
+          planModuleKey: "appraisal",
         },
         // For Admin: Documents (Admin); For Employee: Documents
         isAdminOrHR
@@ -282,6 +322,28 @@ export default function Sidebar({
       return isAdminOrHR || sidebarModuleKeys.includes("designations");
     }
 
+    // Org Chart rides on the Employees module (it was previously unreachable)
+    if (item.key === "org_chart") {
+      return isAdminOrHR || sidebarModuleKeys.includes("employees");
+    }
+
+    // Loans self-service is available to everyone (plan gate still applies);
+    // the page itself switches between admin console and self-service view
+    if (item.key === "loans") {
+      return true;
+    }
+
+    // Messaging, assets and performance pages follow the loans pattern:
+    // everyone gets an entry, the page switches console vs self-service
+    if (["messages", "assets", "appraisal"].includes(item.key)) {
+      return true;
+    }
+
+    // Reports is an admin/HR console (or explicit designation grant)
+    if (item.key === "reports") {
+      return isAdminOrHR || sidebarModuleKeys.includes("reports");
+    }
+
     // Direct access check via permissions
     if (item.key === "billing") {
       return isAdminOrHR;
@@ -292,18 +354,23 @@ export default function Sidebar({
     if (isAdminOrHR) {
       const adminKeys = [
         "dashboard",
+        "reports",
         "onboarding",
         "recruitment",
         "training",
         "employees",
+        "org_chart",
         "designations",
         "resignation",
         "attendance",
         "leave_approvals",
         "leave_policies",
+        "shift_swaps",
+        "shift_swaps_request",
         "manage_schedules",
         "payroll",
         "payroll_console",
+        "loans",
         "documents_admin",
         "tasks",
         "settings",

@@ -15,6 +15,8 @@ const BACKEND_PREFIXES = [
   "attendance",
   "leaves",
   "leave",
+  "loans",
+  "reports",
   "payroll",
   "recruitment",
   "documents",
@@ -34,6 +36,10 @@ const BACKEND_PREFIXES = [
   "uploads",
   "support",
   "india",
+  "cms",
+  "messaging",
+  "assets",
+  "appraisal",
 ];
 
 const nextConfig: NextConfig = {

@@ -3,8 +3,26 @@
 import Link from "next/link";
 import ScrollReveal from "@/components/ui/ScrollReveal";
 import { Users, Check, ChevronRight } from "lucide-react";
+import { SectionData } from "@/lib/cms-types";
 
-export default function CoreHRSection() {
+const DEFAULTS = {
+  badge: "Centralized Employee Directory",
+  title: "Complete employee records and role permissions",
+  subtitle:
+    "Maintain single-pane visibility over every team member. Store job details, emergency contacts, bank information for payroll, and department structures while enforcing fine-grained Role-Based Access Control (RBAC).",
+  bullets: [
+    "Comprehensive employee profiles & bank account details",
+    "Custom department & designation hierarchy structures",
+    "Granular Admin, HR Manager, and Employee permission guards",
+  ],
+  ctaLabel: "Explore Employee Directory",
+  ctaHref: "/register",
+};
+
+export default function CoreHRSection({ data = {} }: { data?: SectionData }) {
+  const c = { ...DEFAULTS, ...data };
+  const bullets = data.bullets && data.bullets.length > 0 ? data.bullets : DEFAULTS.bullets;
+
   return (
     <section id="core-hr" className="py-24 bg-card/30 border-b border-border/60">
       <div className="max-w-7xl mx-auto px-6">
@@ -81,30 +99,26 @@ export default function CoreHRSection() {
             {/* Right Text Content */}
             <div className="lg:col-span-5 order-1 lg:order-2 space-y-6 text-left reveal-on-scroll delay-100">
               <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-bold bg-primary/20 text-slate-900 dark:text-primary border border-primary/30">
-                <Users className="w-3.5 h-3.5" /> Centralized Employee Directory
+                <Users className="w-3.5 h-3.5" /> {c.badge}
               </div>
               <h2 className="text-3xl md:text-4xl font-extrabold tracking-tight text-foreground leading-tight">
-                Complete employee records and role permissions
+                {c.title}
               </h2>
               <p className="text-muted-foreground text-base leading-relaxed">
-                Maintain single-pane visibility over every team member. Store job details, emergency contacts, bank information for payroll, and department structures while enforcing fine-grained Role-Based Access Control (RBAC).
+                {c.subtitle}
               </p>
 
               <div className="space-y-3 pt-2">
-                <div className="flex items-center gap-3 text-sm text-foreground font-medium">
-                  <Check className="w-4 h-4 text-primary font-bold" /> Comprehensive employee profiles &amp; bank account details
-                </div>
-                <div className="flex items-center gap-3 text-sm text-foreground font-medium">
-                  <Check className="w-4 h-4 text-primary font-bold" /> Custom department &amp; designation hierarchy structures
-                </div>
-                <div className="flex items-center gap-3 text-sm text-foreground font-medium">
-                  <Check className="w-4 h-4 text-primary font-bold" /> Granular Admin, HR Manager, and Employee permission guards
-                </div>
+                {bullets.map((b: string, i: number) => (
+                  <div key={i} className="flex items-center gap-3 text-sm text-foreground font-medium">
+                    <Check className="w-4 h-4 text-primary font-bold" /> {b}
+                  </div>
+                ))}
               </div>
 
               <div className="pt-4">
-                <Link href="/register" className="inline-flex items-center font-bold text-primary hover:underline text-sm gap-1 cursor-pointer">
-                  Explore Employee Directory <ChevronRight className="w-4 h-4" />
+                <Link href={c.ctaHref} className="inline-flex items-center font-bold text-primary hover:underline text-sm gap-1 cursor-pointer">
+                  {c.ctaLabel} <ChevronRight className="w-4 h-4" />
                 </Link>
               </div>
             </div>

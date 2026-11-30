@@ -5,9 +5,13 @@
 set -e
 cd "$(dirname "$0")"
 
-echo "[be] waiting for postgres on 127.0.0.1:5432..."
+echo "[be] waiting for postgres on 127.0.0.1:5432 (SQL-ready, not just TCP)..."
 for i in $(seq 1 120); do
-  if node -e "const n=require('net');const s=n.createConnection({port:5432,host:'127.0.0.1'});s.on('connect',()=>{s.destroy();process.exit(0)});s.on('error',()=>process.exit(1));setTimeout(()=>process.exit(1),800)" 2>/dev/null; then
+  if node -e "
+const {Client}=require('pg');
+const c=new Client({connectionString:process.env.PG_WAIT_URL||'postgresql://hrms@127.0.0.1:5432/hrms',connectionTimeoutMillis:1500});
+c.connect().then(async()=>{await c.query('select 1');await c.end();process.exit(0)}).catch(()=>process.exit(1));
+" 2>/dev/null; then
     echo "[be] postgres is up"; break
   fi
   sleep 1

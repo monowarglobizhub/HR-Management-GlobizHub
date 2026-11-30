@@ -105,6 +105,15 @@ model Company {
   documents        Document[]
   announcements Announcement[]
   tasks         Task[]
+  conversations Conversation[]
+  assetCategories AssetCategory[]
+  assets Asset[]
+  assetAssignments AssetAssignment[]
+  appraisalCycles AppraisalCycle[]
+  appraisalGoals AppraisalGoal[]
+  appraisalReviews AppraisalReview[]
+  appraisalFeedbacks AppraisalFeedback[]
+  appraisalOutcomes AppraisalOutcome[]
   designations  Designation[]
   shiftSwapRequests ShiftSwapRequest[]
   shiftAssignmentOverrides ShiftAssignmentOverride[]
@@ -241,6 +250,19 @@ model Employee {
   leaveRequests     LeaveRequest[]
   leaveTransactions LeaveTransaction[]
   tasks Task[]
+
+  // Staff messaging
+  conversationMemberships ConversationParticipant[] @relation("ConversationParticipants")
+  sentMessages            Message[]                 @relation("SentMessages")
+  // Asset management
+  currentAssets           Asset[]                   @relation("CurrentAssetAssignee")
+  assetAssignments        AssetAssignment[]         @relation("AssetAssignments")
+  // Appraisal / performance
+  appraisalGoals          AppraisalGoal[]           @relation("AppraisalGoals")
+  appraisalReviews        AppraisalReview[]         @relation("AppraisalReviews")
+  managedAppraisalReviews AppraisalReview[]         @relation("AppraisalManagedReviews")
+  appraisalFeedbackAbout  AppraisalFeedback[]       @relation("AppraisalFeedbackAbout")
+  appraisalFeedbackGiven  AppraisalFeedback[]       @relation("AppraisalFeedbackFrom")
 
   approvedLeaves LeaveRequest[] @relation("ManagerApprovals")
   leaveBalance   LeaveBalance?
@@ -3321,4 +3343,359 @@ model PlatformAnnouncement {
   updatedAt DateTime @updatedAt
 
   @@index([isActive, createdAt])
+}
+
+// ============================================================
+// CMS — super-admin editable public site content & custom pages
+// ============================================================
+model CmsPage {
+  id             String   @id @default(uuid())
+  slug           String   @unique
+  title          String
+  content        String   @default("") // markdown body
+  status         String   @default("DRAFT") // DRAFT | PUBLISHED
+  showInFooter   Boolean  @default(false)
+  sortOrder      Int      @default(0)
+  seoTitle       String?
+  seoDescription String?
+  seoKeywords    String?
+  ogImage        String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+  updatedBy      String?
+
+  @@index([status, sortOrder])
+}
+
+model SiteContent {
+  id           String   @id @default(uuid())
+  singletonKey String   @unique @default("SITE")
+  data         Json // full site config: brand, seo, header, hero, sections, footer
+  updatedAt    DateTime @updatedAt
+  updatedBy    String?
+}
+
+// ============================================================
+// Staff Messaging (internal chat + file sharing)
+// ============================================================
+
+enum ConversationType {
+  DIRECT
+  GROUP
+}
+
+model Conversation {
+  id           String           @id @default(uuid())
+  companyId    String
+  company      Company          @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  type         ConversationType @default(DIRECT)
+  title        String? // group name (GROUP only)
+  createdBy    String
+  createdAt    DateTime         @default(now())
+  updatedAt    DateTime         @updatedAt // bumped on every new message
+  participants ConversationParticipant[]
+  messages     Message[]
+
+  @@index([companyId, updatedAt])
+}
+
+model ConversationParticipant {
+  id             String       @id @default(uuid())
+  conversationId String
+  conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  employeeId     String
+  employee       Employee     @relation("ConversationParticipants", fields: [employeeId], references: [id], onDelete: Cascade)
+  lastReadAt     DateTime?
+  isAdmin        Boolean      @default(false)
+  joinedAt       DateTime     @default(now())
+
+  @@unique([conversationId, employeeId])
+  @@index([employeeId])
+}
+
+model Message {
+  id             String       @id @default(uuid())
+  conversationId String
+  conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  senderId       String
+  sender         Employee     @relation("SentMessages", fields: [senderId], references: [id], onDelete: Cascade)
+  body           String       @db.Text
+  isDeleted      Boolean      @default(false)
+  createdAt      DateTime     @default(now())
+  attachments    MessageAttachment[]
+
+  @@index([conversationId, createdAt])
+}
+
+model MessageAttachment {
+  id        String  @id @default(uuid())
+  messageId String
+  message   Message @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  fileName  String
+  fileUrl   String // /uploads/messaging/<file>
+  mimeType  String?
+  sizeBytes Int?
+
+  @@index([messageId])
+}
+
+// ============================================================
+// Asset Management
+// ============================================================
+
+enum AssetStatus {
+  AVAILABLE
+  ASSIGNED
+  MAINTENANCE
+  RETIRED
+}
+
+enum AssetAssignmentStatus {
+  ASSIGNED
+  RETURNED
+  OVERDUE
+}
+
+enum AssetMaintenanceStatus {
+  SCHEDULED
+  IN_PROGRESS
+  COMPLETED
+  CANCELLED
+}
+
+model AssetCategory {
+  id          String  @id @default(uuid())
+  companyId   String
+  company     Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  name        String
+  description String?
+  assets      Asset[]
+  createdAt   DateTime @default(now())
+
+  @@unique([companyId, name])
+  @@index([companyId])
+}
+
+model Asset {
+  id                String          @id @default(uuid())
+  companyId         String
+  company           Company         @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  assetTag          String
+  name              String
+  categoryId        String?
+  category          AssetCategory?  @relation(fields: [categoryId], references: [id])
+  brand             String?
+  model             String?
+  serialNumber      String?
+  purchaseDate      DateTime?
+  purchaseCost      Float?
+  status            AssetStatus     @default(AVAILABLE)
+  condition         String? // NEW / GOOD / FAIR / DAMAGED
+  location          String?
+  notes             String?
+  currentAssigneeId String?
+  currentAssignee   Employee?       @relation("CurrentAssetAssignee", fields: [currentAssigneeId], references: [id])
+  assignments       AssetAssignment[]
+  maintenanceLogs   AssetMaintenanceLog[]
+  createdAt         DateTime        @default(now())
+  updatedAt         DateTime        @updatedAt
+
+  @@unique([companyId, assetTag])
+  @@index([companyId, status])
+}
+
+model AssetAssignment {
+  id              String                 @id @default(uuid())
+  companyId       String
+  company         Company                @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  assetId         String
+  asset           Asset                  @relation(fields: [assetId], references: [id], onDelete: Cascade)
+  employeeId      String
+  employee        Employee               @relation("AssetAssignments", fields: [employeeId], references: [id], onDelete: Cascade)
+  assignedById    String?
+  assignedAt      DateTime               @default(now())
+  dueReturnDate   DateTime?
+  returnedAt      DateTime?
+  returnCondition String?
+  status          AssetAssignmentStatus  @default(ASSIGNED)
+  notes           String?
+
+  @@index([assetId, status])
+  @@index([employeeId, status])
+}
+
+model AssetMaintenanceLog {
+  id            String                 @id @default(uuid())
+  assetId       String
+  asset         Asset                  @relation(fields: [assetId], references: [id], onDelete: Cascade)
+  type          String // REPAIR / SERVICE / INSPECTION / CALIBRATION
+  description   String?                @db.Text
+  vendor        String?
+  cost          Float?
+  scheduledDate DateTime?
+  completedDate DateTime?
+  status        AssetMaintenanceStatus @default(SCHEDULED)
+  createdAt     DateTime               @default(now())
+
+  @@index([assetId, status])
+}
+
+// ============================================================
+// Appraisal / Performance Management
+// ============================================================
+
+enum AppraisalCycleStatus {
+  DRAFT
+  ACTIVE
+  REVIEW
+  COMPLETED
+  CANCELLED
+}
+
+enum AppraisalGoalStatus {
+  DRAFT
+  ACTIVE
+  COMPLETED
+  DEFERRED
+}
+
+enum AppraisalReviewStatus {
+  PENDING
+  SELF_SUBMITTED
+  MANAGER_REVIEWED
+  ACKNOWLEDGED
+}
+
+enum AppraisalOutcomeType {
+  SALARY_REVISION
+  PROMOTION
+  TRAINING
+  BONUS
+  PIP
+}
+
+enum AppraisalOutcomeStatus {
+  PROPOSED
+  APPROVED
+  IMPLEMENTED
+  REJECTED
+}
+
+model AppraisalCycle {
+  id               String              @id @default(uuid())
+  companyId        String
+  company          Company             @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  name             String
+  description      String?             @db.Text
+  periodStart      DateTime
+  periodEnd        DateTime
+  status           AppraisalCycleStatus @default(DRAFT)
+  selfReviewDue    DateTime?
+  managerReviewDue DateTime?
+  createdBy        String?
+  reviews          AppraisalReview[]
+  goals            AppraisalGoal[]
+  feedbacks        AppraisalFeedback[]
+  createdAt        DateTime            @default(now())
+  updatedAt        DateTime            @updatedAt
+
+  @@unique([companyId, name])
+  @@index([companyId, status])
+}
+
+model AppraisalGoal {
+  id              String             @id @default(uuid())
+  cycleId         String
+  cycle           AppraisalCycle     @relation(fields: [cycleId], references: [id], onDelete: Cascade)
+  companyId       String
+  company         Company            @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  employeeId      String
+  employee        Employee           @relation("AppraisalGoals", fields: [employeeId], references: [id], onDelete: Cascade)
+  title           String
+  kra             String? // Key Result Area
+  description     String?            @db.Text
+  weight          Int                @default(20) // percentage weight 0-100
+  target          String?
+  achieved        String?
+  progress        Int                @default(0) // 0-100
+  status          AppraisalGoalStatus @default(DRAFT)
+  dueDate         DateTime?
+  managerComments String?            @db.Text
+  approvedAt      DateTime?
+  createdAt       DateTime           @default(now())
+  updatedAt       DateTime           @updatedAt
+
+  @@index([cycleId, employeeId])
+  @@index([companyId, status])
+}
+
+model AppraisalReview {
+  id                     String                @id @default(uuid())
+  cycleId                String
+  cycle                  AppraisalCycle        @relation(fields: [cycleId], references: [id], onDelete: Cascade)
+  companyId              String
+  company                Company               @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  employeeId             String
+  employee               Employee              @relation("AppraisalReviews", fields: [employeeId], references: [id], onDelete: Cascade)
+  managerId              String?
+  manager                Employee?             @relation("AppraisalManagedReviews", fields: [managerId], references: [id])
+  status                 AppraisalReviewStatus @default(PENDING)
+  selfRating             Float?
+  selfComments           String?               @db.Text
+  selfSubmittedAt        DateTime?
+  managerRating          Float?
+  managerComments        String?               @db.Text
+  managerReviewedAt      DateTime?
+  finalRating            Float?
+  finalComments          String?               @db.Text
+  acknowledgedAt         DateTime?
+  acknowledgementComment String?               @db.Text
+  outcomes               AppraisalOutcome[]
+  createdAt              DateTime              @default(now())
+  updatedAt              DateTime              @updatedAt
+
+  @@unique([cycleId, employeeId])
+  @@index([companyId, status])
+}
+
+model AppraisalFeedback {
+  id              String         @id @default(uuid())
+  cycleId         String
+  cycle           AppraisalCycle @relation(fields: [cycleId], references: [id], onDelete: Cascade)
+  companyId       String
+  company         Company        @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  aboutEmployeeId String
+  aboutEmployee   Employee       @relation("AppraisalFeedbackAbout", fields: [aboutEmployeeId], references: [id], onDelete: Cascade)
+  fromEmployeeId  String
+  fromEmployee    Employee       @relation("AppraisalFeedbackFrom", fields: [fromEmployeeId], references: [id], onDelete: Cascade)
+  rating          Float
+  strengths       String?        @db.Text
+  improvements    String?        @db.Text
+  comment         String?        @db.Text
+  anonymous       Boolean        @default(false)
+  createdAt       DateTime       @default(now())
+
+  @@unique([cycleId, aboutEmployeeId, fromEmployeeId])
+  @@index([cycleId, aboutEmployeeId])
+}
+
+model AppraisalOutcome {
+  id                String                @id @default(uuid())
+  reviewId          String
+  review            AppraisalReview       @relation(fields: [reviewId], references: [id], onDelete: Cascade)
+  companyId         String
+  company           Company               @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  type              AppraisalOutcomeType
+  status            AppraisalOutcomeStatus @default(PROPOSED)
+  description       String?               @db.Text
+  revisionPercent   Float? // salary revision %
+  newDesignation    String? // promotion target
+  effectiveDate     DateTime?
+  trainingProgramId String? // recommended training
+  bonusAmount       Float?
+  recordedBy        String?
+  createdAt         DateTime              @default(now())
+  updatedAt         DateTime              @updatedAt
+
+  @@index([reviewId])
 }

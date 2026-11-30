@@ -44,7 +44,7 @@ export const SIDEBAR_MODULES: SidebarModuleDefinition[] = [
     icon: LayoutDashboard,
     href: "/workspace/dashboard",
     description: "Main dashboard with widgets and overview",
-    defaultRoles: ["HR_HEAD", "SUPER_ADMIN", "OWNER"],
+    defaultRoles: ["EMPLOYEE", "MANAGER", "HR_HEAD", "SUPER_ADMIN", "OWNER"],
   },
   {
     key: "onboarding",

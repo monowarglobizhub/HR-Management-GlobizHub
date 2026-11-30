@@ -29,6 +29,9 @@ import { SupportModule } from './support/support.module';
 import { CredentialModule } from './credential/credential.module';
 import { LoanModule } from './loan/loan.module';
 import { ReportsModule } from './reports/reports.module';
+import { MessagingModule } from './messaging/messaging.module';
+import { AssetModule } from './asset/asset.module';
+import { AppraisalModule } from './appraisal/appraisal.module';
 
 import { APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
 import { ThrottlerModule, ThrottlerGuard } from '@nestjs/throttler';
@@ -114,6 +117,9 @@ import { UserModule } from './user/user.module';
     CredentialModule,
     LoanModule,
     ReportsModule,
+    MessagingModule,
+    AssetModule,
+    AppraisalModule,
   ],
   controllers: [AppController],
   providers: [

@@ -45,6 +45,21 @@ export const ALL_HRMS_MODULES = [
     description: 'Broadcast notices, bulletin boards & alerts',
   },
   {
+    key: 'messaging',
+    name: 'Staff Messaging & File Sharing',
+    description: 'Internal 1:1 & group chat with attachments',
+  },
+  {
+    key: 'assets',
+    name: 'Asset Management',
+    description: 'Company asset register, assignment & maintenance',
+  },
+  {
+    key: 'appraisal',
+    name: 'Performance & Appraisal',
+    description: 'Cycles, goals/KRAs, reviews, 360 feedback & outcomes',
+  },
+  {
     key: 'payroll',
     name: 'Payroll & Compensation',
     description: 'Salary structures, monthly pay runs, deductions & payslips',
@@ -78,6 +93,44 @@ export class PlatformSubscriptionService implements OnModuleInit {
   async onModuleInit() {
     await this.seedDefaultPlans();
     await this.backfillMissingSubscriptions();
+    await this.backfillPlanEntitlements();
+  }
+
+  /**
+   * Ensure EVERY plan has entitlement rows for all known module keys.
+   * Covers newly shipped modules (messaging/assets/appraisal) so existing
+   * tenants are never silently locked out after an upgrade — the new
+   * modules default to ENABLED on existing plans (super admin can turn
+   * any of them off from the plan matrix).
+   */
+  async backfillPlanEntitlements() {
+    try {
+      const plans = await this.prisma.platformPlan.findMany({ select: { id: true } });
+      let created = 0;
+      for (const plan of plans) {
+        const existing = await this.prisma.planEntitlement.findMany({
+          where: { planId: plan.id },
+          select: { moduleKey: true },
+        });
+        const have = new Set(existing.map((e) => e.moduleKey));
+        const missing = ALL_HRMS_MODULES.filter((m) => !have.has(m.key));
+        for (const mod of missing) {
+          await this.prisma.planEntitlement.create({
+            data: { planId: plan.id, moduleKey: mod.key, isEnabled: true },
+          });
+          created++;
+        }
+      }
+      if (created > 0) {
+        this.logger.log(
+          `Backfilled ${created} missing plan entitlement row(s) for new modules`,
+        );
+      }
+    } catch (err) {
+      this.logger.warn(
+        `Plan entitlement backfill skipped: ${(err as Error).message}`,
+      );
+    }
   }
 
   /**

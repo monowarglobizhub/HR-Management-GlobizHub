@@ -47,7 +47,7 @@ export class LeaveController {
     return this.leaveService.getMyLeaves(req.user.sub);
   }
 
-  // Manager & HR pending approvals desk
+  // Manager & HR pending approvals desk (employees get an empty list)
   @Get('approvals')
   async getApprovals(@Request() req) {
     return this.leaveService.getApprovals(req.user.companyId, req.user);
@@ -58,9 +58,11 @@ export class LeaveController {
     @Request() req,
     @Query('status') status?: LeaveStatus,
   ) {
-    return this.leaveService.getAllCompanyLeaves(req.user.companyId, {
-      status,
-    });
+    return this.leaveService.getAllCompanyLeaves(
+      req.user.companyId,
+      { status },
+      req.user,
+    );
   }
 
   // Alias for company leaves (compatible with /leaves/admin/company)
@@ -69,14 +71,19 @@ export class LeaveController {
     @Request() req,
     @Query('status') status?: LeaveStatus,
   ) {
-    return this.leaveService.getAllCompanyLeaves(req.user.companyId, {
-      status,
-    });
+    return this.leaveService.getAllCompanyLeaves(
+      req.user.companyId,
+      { status },
+      req.user,
+    );
   }
 
   @Get('company-balances')
   async getAllCompanyLeaveBalances(@Request() req) {
-    return this.leaveService.getAllCompanyLeaveBalances(req.user.companyId);
+    return this.leaveService.getAllCompanyLeaveBalances(
+      req.user.companyId,
+      req.user,
+    );
   }
 
   @Get('balance')

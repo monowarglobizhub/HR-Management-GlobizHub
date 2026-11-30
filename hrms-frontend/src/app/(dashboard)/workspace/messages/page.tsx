@@ -1,0 +1,752 @@
+"use client";
+
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  MessageSquare,
+  Plus,
+  Search,
+  Send,
+  Paperclip,
+  Users,
+  X,
+  Trash2,
+  Loader2,
+  Download,
+  FileText,
+  ArrowLeft,
+  UserPlus,
+  LogOut,
+} from "lucide-react";
+import { Card, CardContent } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Badge } from "@/components/ui/badge";
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import ModuleGate from "@/components/ModuleGate";
+import { useToast } from "@/components/ToastProvider";
+import {
+  messagingApi,
+  fileUrl,
+  ConversationSummary,
+  ChatMessage,
+  Contact,
+  ThreadPayload,
+} from "@/lib/api/messaging";
+
+const initials = (name: string) =>
+  name
+    .split(" ")
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((n) => n[0]?.toUpperCase())
+    .join("");
+
+const timeFmt = (d: string) =>
+  new Date(d).toLocaleString("en-IN", {
+    day: "2-digit",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+
+const fmtSize = (bytes: number | null | undefined) => {
+  if (!bytes) return "";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+};
+
+const AVATAR_COLORS = [
+  "bg-blue-500/20 text-blue-600",
+  "bg-emerald-500/20 text-emerald-600",
+  "bg-purple-500/20 text-purple-600",
+  "bg-amber-500/20 text-amber-600",
+  "bg-rose-500/20 text-rose-600",
+  "bg-cyan-500/20 text-cyan-600",
+];
+
+function colorFor(id: string) {
+  let h = 0;
+  for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) >>> 0;
+  return AVATAR_COLORS[h % AVATAR_COLORS.length];
+}
+
+function MessagesPageInner() {
+  const { toast } = useToast();
+
+  const [loading, setLoading] = useState(true);
+  const [conversations, setConversations] = useState<ConversationSummary[]>([]);
+  const [activeId, setActiveId] = useState<string | null>(null);
+  const [thread, setThread] = useState<ThreadPayload | null>(null);
+  const [threadLoading, setThreadLoading] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [draft, setDraft] = useState("");
+  const [files, setFiles] = useState<File[]>([]);
+  const [search, setSearch] = useState("");
+  const [mobileThreadOpen, setMobileThreadOpen] = useState(false);
+
+  // new chat / group dialogs
+  const [showNewChat, setShowNewChat] = useState(false);
+  const [showNewGroup, setShowNewGroup] = useState(false);
+  const [contacts, setContacts] = useState<Contact[]>([]);
+  const [contactSearch, setContactSearch] = useState("");
+  const [groupTitle, setGroupTitle] = useState("");
+  const [groupMembers, setGroupMembers] = useState<string[]>([]);
+
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const loadConversations = useCallback(async () => {
+    try {
+      const list = await messagingApi.listConversations();
+      setConversations(list);
+      return list;
+    } catch {
+      return null;
+    }
+  }, []);
+
+  const loadThread = useCallback(
+    async (id: string, quiet = false) => {
+      if (!quiet) setThreadLoading(true);
+      try {
+        const data = await messagingApi.getMessages(id);
+        setThread(data);
+        // mark read so unread badges clear
+        messagingApi.markRead(id).catch(() => {});
+      } catch {
+        if (!quiet) toast({ title: "Could not load conversation", variant: "destructive" });
+      } finally {
+        if (!quiet) setThreadLoading(false);
+      }
+    },
+    [toast],
+  );
+
+  useEffect(() => {
+    (async () => {
+      const list = await loadConversations();
+      setLoading(false);
+      if (list && list.length > 0) setActiveId(list[0].id);
+    })();
+  }, [loadConversations]);
+
+  // Load thread when active conversation changes
+  useEffect(() => {
+    if (activeId) loadThread(activeId);
+  }, [activeId, loadThread]);
+
+  // Polling: refresh thread + conversation list every 5s
+  useEffect(() => {
+    const t = setInterval(async () => {
+      if (!activeId) return;
+      await loadThread(activeId, true);
+      await loadConversations();
+    }, 5000);
+    return () => clearInterval(t);
+  }, [activeId, loadThread, loadConversations]);
+
+  // Auto-scroll to bottom on new messages
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [thread?.messages.length, activeId]);
+
+  const openConversation = (id: string) => {
+    setActiveId(id);
+    setMobileThreadOpen(true);
+  };
+
+  const startDirect = async (employeeId: string) => {
+    try {
+      const conv = (await messagingApi.createDirect(employeeId)) as { id: string };
+      await loadConversations();
+      setActiveId(conv.id);
+      setShowNewChat(false);
+      setContactSearch("");
+    } catch (e: any) {
+      toast({
+        title: "Could not start chat",
+        description: e?.response?.data?.message ?? e?.message,
+        variant: "destructive",
+      });
+    }
+  };
+
+  const createGroup = async () => {
+    if (!groupTitle.trim() || groupMembers.length === 0) {
+      toast({ title: "Pick a group name and at least one member", variant: "destructive" });
+      return;
+    }
+    try {
+      const conv = (await messagingApi.createGroup(groupTitle.trim(), groupMembers)) as {
+        id: string;
+      };
+      await loadConversations();
+      setActiveId(conv.id);
+      setShowNewGroup(false);
+      setGroupTitle("");
+      setGroupMembers([]);
+    } catch (e: any) {
+      toast({
+        title: "Could not create group",
+        description: e?.response?.data?.message ?? e?.message,
+        variant: "destructive",
+      });
+    }
+  };
+
+  const openNewChatDialog = async () => {
+    setShowNewChat(true);
+    try {
+      setContacts(await messagingApi.contacts());
+    } catch {
+      toast({ title: "Could not load colleagues", variant: "destructive" });
+    }
+  };
+
+  const send = async () => {
+    if (!activeId || sending) return;
+    if (!draft.trim() && files.length === 0) return;
+    setSending(true);
+    try {
+      await messagingApi.sendMessage(activeId, draft.trim(), files);
+      setDraft("");
+      setFiles([]);
+      if (fileInputRef.current) fileInputRef.current.value = "";
+      await loadThread(activeId, true);
+      await loadConversations();
+    } catch (e: any) {
+      toast({
+        title: "Message failed to send",
+        description: e?.response?.data?.message ?? e?.message,
+        variant: "destructive",
+      });
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const deleteMsg = async (id: string) => {
+    try {
+      await messagingApi.deleteMessage(id);
+      if (activeId) await loadThread(activeId, true);
+      await loadConversations();
+    } catch {
+      toast({ title: "Could not delete message", variant: "destructive" });
+    }
+  };
+
+  const filteredConversations = useMemo(() => {
+    const term = search.trim().toLowerCase();
+    if (!term) return conversations;
+    return conversations.filter(
+      (c) =>
+        c.title?.toLowerCase().includes(term) ||
+        c.participants.some((p) => p.name.toLowerCase().includes(term)),
+    );
+  }, [conversations, search]);
+
+  const filteredContacts = useMemo(() => {
+    const term = contactSearch.trim().toLowerCase();
+    if (!term) return contacts;
+    return contacts.filter(
+      (c) => c.name.toLowerCase().includes(term) || c.email.toLowerCase().includes(term),
+    );
+  }, [contacts, contactSearch]);
+
+  const activeConv = conversations.find((c) => c.id === activeId) || null;
+
+  return (
+    <ModuleGate moduleKey="messaging">
+      <div className="space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <div className="rounded-xl bg-primary/10 p-2.5">
+              <MessageSquare className="h-5 w-5 text-primary" />
+            </div>
+            <div>
+              <h1 className="text-xl font-semibold tracking-tight">Messages</h1>
+              <p className="text-sm text-muted-foreground">
+                Internal chat with colleagues — direct, groups and file sharing
+              </p>
+            </div>
+          </div>
+          <div className="flex gap-2">
+            <Button variant="outline" size="sm" onClick={openNewChatDialog}>
+              <Plus className="mr-1.5 h-4 w-4" /> New chat
+            </Button>
+            <Button size="sm" onClick={() => setShowNewGroup(true)}>
+              <Users className="mr-1.5 h-4 w-4" /> New group
+            </Button>
+          </div>
+        </div>
+
+        <Card className="overflow-hidden">
+          <CardContent className="p-0">
+            <div className="flex h-[calc(100vh-260px)] min-h-[480px]">
+              {/* Conversation list */}
+              <div
+                className={`w-full shrink-0 border-r md:w-80 lg:w-96 ${
+                  mobileThreadOpen ? "hidden md:block" : "block"
+                }`}
+              >
+                <div className="border-b p-3">
+                  <div className="relative">
+                    <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
+                    <Input
+                      placeholder="Search conversations"
+                      className="pl-8"
+                      value={search}
+                      onChange={(e) => setSearch(e.target.value)}
+                    />
+                  </div>
+                </div>
+                <div className="h-[calc(100%-57px)] overflow-y-auto">
+                  {loading ? (
+                    <div className="flex items-center justify-center py-16 text-muted-foreground">
+                      <Loader2 className="h-5 w-5 animate-spin" />
+                    </div>
+                  ) : filteredConversations.length === 0 ? (
+                    <div className="px-4 py-16 text-center text-sm text-muted-foreground">
+                      No conversations yet. Start one with &quot;New chat&quot;.
+                    </div>
+                  ) : (
+                    filteredConversations.map((c) => (
+                      <button
+                        key={c.id}
+                        onClick={() => openConversation(c.id)}
+                        className={`flex w-full items-center gap-3 border-b px-3 py-3 text-left transition hover:bg-muted/60 ${
+                          c.id === activeId ? "bg-muted" : ""
+                        }`}
+                      >
+                        <div
+                          className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-sm font-semibold ${colorFor(
+                            c.id,
+                          )}`}
+                        >
+                          {c.type === "GROUP" ? <Users className="h-4 w-4" /> : initials(c.title || "?")}
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="truncate font-medium">{c.title}</span>
+                            {c.unreadCount > 0 && (
+                              <Badge className="shrink-0 bg-primary px-1.5 text-[10px] text-primary-foreground">
+                                {c.unreadCount}
+                              </Badge>
+                            )}
+                          </div>
+                          <p className="truncate text-xs text-muted-foreground">
+                            {c.lastMessage
+                              ? `${c.lastMessage.mine ? "You: " : c.type === "GROUP" ? c.lastMessage.senderName.split(" ")[0] + ": " : ""}${
+                                  c.lastMessage.body ||
+                                  (c.lastMessage.hasAttachment ? "[attachment]" : "")
+                                }`
+                              : c.subtitle}
+                          </p>
+                        </div>
+                      </button>
+                    ))
+                  )}
+                </div>
+              </div>
+
+              {/* Thread */}
+              <div
+                className={`flex min-w-0 flex-1 flex-col ${
+                  mobileThreadOpen ? "flex" : "hidden md:flex"
+                }`}
+              >
+                {activeConv && thread ? (
+                  <>
+                    <div className="flex items-center gap-3 border-b px-4 py-3">
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        className="md:hidden"
+                        onClick={() => setMobileThreadOpen(false)}
+                      >
+                        <ArrowLeft className="h-4 w-4" />
+                      </Button>
+                      <div
+                        className={`flex h-9 w-9 items-center justify-center rounded-full text-xs font-semibold ${colorFor(
+                          thread.conversation.id,
+                        )}`}
+                      >
+                        {thread.conversation.type === "GROUP" ? (
+                          <Users className="h-4 w-4" />
+                        ) : (
+                          initials(thread.conversation.title || "?")
+                        )}
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate font-medium">{thread.conversation.title}</div>
+                        <div className="truncate text-xs text-muted-foreground">
+                          {thread.conversation.type === "GROUP"
+                            ? `${thread.conversation.participants.length} members`
+                            : thread.conversation.participants.find(
+                                (p) => p.id !== thread.messages[0]?.sender.id,
+                              )?.designation ||
+                              `${thread.conversation.participants.length} in this chat`}
+                        </div>
+                      </div>
+                      {thread.conversation.type === "GROUP" && (
+                        <GroupActions
+                          conversationId={thread.conversation.id}
+                          onChanged={async () => {
+                            await loadConversations();
+                            if (activeId) await loadThread(activeId, true);
+                          }}
+                        />
+                      )}
+                    </div>
+
+                    <div
+                      ref={scrollRef}
+                      className="flex-1 space-y-2 overflow-y-auto bg-muted/20 px-4 py-4"
+                    >
+                      {threadLoading ? (
+                        <div className="flex justify-center py-8">
+                          <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
+                        </div>
+                      ) : thread.messages.length === 0 ? (
+                        <div className="py-16 text-center text-sm text-muted-foreground">
+                          No messages yet — say hello!
+                        </div>
+                      ) : (
+                        thread.messages.map((m) => (
+                          <div
+                            key={m.id}
+                            className={`group flex ${m.mine ? "justify-end" : "justify-start"}`}
+                          >
+                            <div className={`max-w-[78%] ${m.mine ? "items-end" : "items-start"}`}>
+                              {!m.mine && thread.conversation.type === "GROUP" && (
+                                <div className="mb-0.5 pl-1 text-xs font-medium text-muted-foreground">
+                                  {m.sender.name}
+                                </div>
+                              )}
+                              <div
+                                className={`rounded-2xl px-3.5 py-2 text-sm shadow-sm ${
+                                  m.mine
+                                    ? "rounded-br-md bg-primary text-primary-foreground"
+                                    : "rounded-bl-md border bg-background"
+                                }`}
+                              >
+                                {m.body && (
+                                  <p className="whitespace-pre-wrap break-words">{m.body}</p>
+                                )}
+                                {m.attachments.map((a) => (
+                                  <a
+                                    key={a.id}
+                                    href={fileUrl(a.fileUrl)}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className={`mt-1.5 flex max-w-[260px] items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs ${
+                                      m.mine
+                                        ? "border-primary-foreground/25 bg-primary-foreground/10 hover:bg-primary-foreground/20"
+                                        : "border-border bg-muted/60 hover:bg-muted"
+                                    }`}
+                                  >
+                                    <FileText className="h-4 w-4 shrink-0" />
+                                    <span className="min-w-0 flex-1 truncate">{a.fileName}</span>
+                                    <span className="shrink-0 opacity-70">{fmtSize(a.sizeBytes)}</span>
+                                    <Download className="h-3.5 w-3.5 shrink-0" />
+                                  </a>
+                                ))}
+                                <div
+                                  className={`mt-0.5 flex items-center gap-1.5 text-[10px] ${
+                                    m.mine ? "text-primary-foreground/70" : "text-muted-foreground"
+                                  }`}
+                                >
+                                  {timeFmt(m.createdAt)}
+                                  {m.mine && (
+                                    <button
+                                      onClick={() => deleteMsg(m.id)}
+                                      className="opacity-0 transition group-hover:opacity-70"
+                                      title="Delete message"
+                                    >
+                                      <Trash2 className="h-3 w-3" />
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+                          </div>
+                        ))
+                      )}
+                    </div>
+
+                    {/* Composer */}
+                    <div className="border-t p-3">
+                      {files.length > 0 && (
+                        <div className="mb-2 flex flex-wrap gap-1.5">
+                          {files.map((f, i) => (
+                            <Badge key={i} variant="secondary" className="gap-1.5 py-1 pl-2.5">
+                              <FileText className="h-3 w-3" />
+                              <span className="max-w-[160px] truncate">{f.name}</span>
+                              <button onClick={() => setFiles(files.filter((_, j) => j !== i))}>
+                                <X className="h-3 w-3" />
+                              </button>
+                            </Badge>
+                          ))}
+                        </div>
+                      )}
+                      <div className="flex items-end gap-2">
+                        <input
+                          ref={fileInputRef}
+                          type="file"
+                          multiple
+                          className="hidden"
+                          onChange={(e) => setFiles(Array.from(e.target.files || []))}
+                        />
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          onClick={() => fileInputRef.current?.click()}
+                          title="Attach files"
+                        >
+                          <Paperclip className="h-4 w-4" />
+                        </Button>
+                        <textarea
+                          className="max-h-32 min-h-[42px] flex-1 resize-none rounded-lg border bg-transparent px-3 py-2.5 text-sm outline-none focus:ring-1 focus:ring-ring"
+                          placeholder="Write a message… (Enter to send, Shift+Enter for new line)"
+                          rows={1}
+                          value={draft}
+                          onChange={(e) => setDraft(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" && !e.shiftKey) {
+                              e.preventDefault();
+                              send();
+                            }
+                          }}
+                        />
+                        <Button
+                          onClick={send}
+                          disabled={sending || (!draft.trim() && files.length === 0)}
+                        >
+                          {sending ? (
+                            <Loader2 className="h-4 w-4 animate-spin" />
+                          ) : (
+                            <Send className="h-4 w-4" />
+                          )}
+                        </Button>
+                      </div>
+                    </div>
+                  </>
+                ) : (
+                  <div className="flex flex-1 flex-col items-center justify-center gap-2 text-muted-foreground">
+                    <MessageSquare className="h-10 w-10 opacity-40" />
+                    <p className="text-sm">Select a conversation to start messaging</p>
+                  </div>
+                )}
+              </div>
+            </div>
+          </CardContent>
+        </Card>
+      </div>
+
+      {/* New chat dialog */}
+      <Dialog open={showNewChat} onOpenChange={setShowNewChat}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Start a conversation</DialogTitle>
+          </DialogHeader>
+          <Input
+            placeholder="Search colleagues by name or email"
+            value={contactSearch}
+            onChange={(e) => setContactSearch(e.target.value)}
+          />
+          <div className="max-h-80 space-y-1 overflow-y-auto">
+            {filteredContacts.map((c) => (
+              <button
+                key={c.id}
+                onClick={() => startDirect(c.id)}
+                className="flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left hover:bg-muted"
+              >
+                <div
+                  className={`flex h-9 w-9 items-center justify-center rounded-full text-xs font-semibold ${colorFor(
+                    c.id,
+                  )}`}
+                >
+                  {initials(c.name)}
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-sm font-medium">{c.name}</div>
+                  <div className="truncate text-xs text-muted-foreground">
+                    {c.designation || c.department || c.email}
+                  </div>
+                </div>
+              </button>
+            ))}
+            {filteredContacts.length === 0 && (
+              <p className="py-6 text-center text-sm text-muted-foreground">
+                No colleagues found
+              </p>
+            )}
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* New group dialog */}
+      <Dialog open={showNewGroup} onOpenChange={setShowNewGroup}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Create a group</DialogTitle>
+          </DialogHeader>
+          <Input
+            placeholder="Group name (e.g. Payroll Team)"
+            value={groupTitle}
+            onChange={(e) => setGroupTitle(e.target.value)}
+          />
+          <Input
+            placeholder="Search members"
+            value={contactSearch}
+            onChange={(e) => setContactSearch(e.target.value)}
+          />
+          <div className="max-h-64 space-y-1 overflow-y-auto">
+            {filteredContacts.map((c) => (
+              <label
+                key={c.id}
+                className="flex cursor-pointer items-center gap-3 rounded-lg px-3 py-2 hover:bg-muted"
+              >
+                <input
+                  type="checkbox"
+                  className="h-4 w-4 accent-[var(--primary)]"
+                  checked={groupMembers.includes(c.id)}
+                  onChange={(e) =>
+                    setGroupMembers(
+                      e.target.checked
+                        ? [...groupMembers, c.id]
+                        : groupMembers.filter((id) => id !== c.id),
+                    )
+                  }
+                />
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-sm font-medium">{c.name}</div>
+                  <div className="truncate text-xs text-muted-foreground">{c.email}</div>
+                </div>
+              </label>
+            ))}
+          </div>
+          <div className="flex justify-end gap-2">
+            <Button variant="outline" onClick={() => setShowNewGroup(false)}>
+              Cancel
+            </Button>
+            <Button onClick={createGroup}>Create group</Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+    </ModuleGate>
+  );
+}
+
+function GroupActions({
+  conversationId,
+  onChanged,
+}: {
+  conversationId: string;
+  onChanged: () => void;
+}) {
+  const { toast } = useToast();
+  const [show, setShow] = useState(false);
+  const [contacts, setContacts] = useState<Contact[]>([]);
+  const [selected, setSelected] = useState<string[]>([]);
+
+  const open = async () => {
+    setShow(true);
+    try {
+      setContacts(await messagingApi.contacts());
+    } catch {
+      toast({ title: "Could not load colleagues", variant: "destructive" });
+    }
+  };
+
+  const add = async () => {
+    if (selected.length === 0) return;
+    try {
+      await messagingApi.addMembers(conversationId, selected);
+      toast({ title: "Members added" });
+      setShow(false);
+      setSelected([]);
+      onChanged();
+    } catch (e: any) {
+      toast({
+        title: "Could not add members",
+        description: e?.response?.data?.message ?? e?.message,
+        variant: "destructive",
+      });
+    }
+  };
+
+  const leave = async () => {
+    try {
+      await messagingApi.leaveGroup(conversationId);
+      toast({ title: "You left the group" });
+      setShow(false);
+      onChanged();
+    } catch (e: any) {
+      toast({
+        title: "Could not leave group",
+        description: e?.response?.data?.message ?? e?.message,
+        variant: "destructive",
+      });
+    }
+  };
+
+  return (
+    <>
+      <Button variant="ghost" size="icon" onClick={open} title="Add members">
+        <UserPlus className="h-4 w-4" />
+      </Button>
+      <Button variant="ghost" size="icon" onClick={leave} title="Leave group">
+        <LogOut className="h-4 w-4" />
+      </Button>
+      <Dialog open={show} onOpenChange={setShow}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Add members</DialogTitle>
+          </DialogHeader>
+          <div className="max-h-72 space-y-1 overflow-y-auto">
+            {contacts.map((c) => (
+              <label
+                key={c.id}
+                className="flex cursor-pointer items-center gap-3 rounded-lg px-3 py-2 hover:bg-muted"
+              >
+                <input
+                  type="checkbox"
+                  className="h-4 w-4"
+                  checked={selected.includes(c.id)}
+                  onChange={(e) =>
+                    setSelected(
+                      e.target.checked
+                        ? [...selected, c.id]
+                        : selected.filter((id) => id !== c.id),
+                    )
+                  }
+                />
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-sm font-medium">{c.name}</div>
+                  <div className="truncate text-xs text-muted-foreground">{c.email}</div>
+                </div>
+              </label>
+            ))}
+          </div>
+          <div className="flex justify-end">
+            <Button onClick={add} disabled={selected.length === 0}>
+              Add {selected.length > 0 ? `(${selected.length})` : ""}
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+}
+
+export default function MessagesPage() {
+  return <MessagesPageInner />;
+}

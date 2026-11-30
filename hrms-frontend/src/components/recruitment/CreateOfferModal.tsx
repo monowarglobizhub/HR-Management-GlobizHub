@@ -143,7 +143,7 @@ export function CreateOfferModal({
   const { data: managers } = useQuery({
     queryKey: ["companyEmployeesList"],
     queryFn: async () => {
-      const res = await api.get(`/employee`, {
+      const res = await api.get(`/employees`, {
         headers: { Authorization: `Bearer ${getToken()}` },
       });
       return res.data || [];

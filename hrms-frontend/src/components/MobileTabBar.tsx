@@ -8,39 +8,56 @@ import {
   Clock,
   Calendar,
   Settings,
+  CheckSquare,
+  FolderOpen,
+  Banknote,
+  type LucideIcon,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { useViewMode } from "@/context/ViewModeContext";
+import { usePermissions } from "@/context/PermissionContext";
+import { getDefaultSidebarModules } from "@/lib/permissions";
 
-const TABS = [
-  {
-    name: "Dashboard",
-    href: "/workspace/dashboard",
-    icon: LayoutDashboard,
-  },
-  {
-    name: "Directory",
-    href: "/workspace/employees",
-    icon: Users,
-  },
-  {
-    name: "Attendance",
-    href: "/workspace/attendance",
-    icon: Clock,
-  },
-  {
-    name: "Leaves",
-    href: "/workspace/leave",
-    icon: Calendar,
-  },
-  {
-    name: "Settings",
-    href: "/workspace/settings",
-    icon: Settings,
-  },
+interface TabDef {
+  name: string;
+  href: string;
+  icon: LucideIcon;
+  /** Sidebar module key required (undefined = everyone) */
+  moduleKey?: string;
+}
+
+/** Candidate tabs in priority order — first N allowed tabs are shown */
+const TAB_CANDIDATES: TabDef[] = [
+  { name: "Dashboard", href: "/workspace/dashboard", icon: LayoutDashboard },
+  { name: "Leaves", href: "/workspace/leave", icon: Calendar, moduleKey: "leave" },
+  { name: "Attendance", href: "/workspace/attendance", icon: Clock, moduleKey: "attendance" },
+  { name: "Directory", href: "/workspace/employees", icon: Users, moduleKey: "employees" },
+  { name: "Tasks", href: "/workspace/tasks", icon: CheckSquare, moduleKey: "tasks" },
+  { name: "Documents", href: "/workspace/documents", icon: FolderOpen, moduleKey: "documents" },
+  { name: "Payslips", href: "/workspace/my-payslips", icon: Banknote, moduleKey: "payslips" },
+  { name: "Settings", href: "/workspace/settings", icon: Settings, moduleKey: "settings" },
 ];
+
+const MAX_TABS = 5;
 
 export function MobileTabBar() {
   const pathname = usePathname();
+  const { user, isViewAsUser } = useViewMode();
+  const { sidebarModuleKeys } = usePermissions();
+
+  const isAdminOrHR =
+    user?.role === "SUPER_ADMIN" || user?.role === "OWNER" || user?.role === "HR_HEAD";
+
+  const effectiveKeys = isViewAsUser
+    ? getDefaultSidebarModules("EMPLOYEE").filter((k) => k !== "onboarding")
+    : sidebarModuleKeys;
+
+  const tabs = TAB_CANDIDATES.filter(
+    (tab) =>
+      !tab.moduleKey ||
+      isAdminOrHR ||
+      effectiveKeys.includes(tab.moduleKey),
+  ).slice(0, MAX_TABS);
 
   return (
     <nav
@@ -48,7 +65,7 @@ export function MobileTabBar() {
       aria-label="Mobile Navigation Bar"
     >
       <div className="flex items-center justify-around h-[49px] px-2">
-        {TABS.map((tab) => {
+        {tabs.map((tab) => {
           const Icon = tab.icon;
           const isActive =
             pathname === tab.href ||
@@ -74,4 +91,3 @@ export function MobileTabBar() {
     </nav>
   );
 }
-

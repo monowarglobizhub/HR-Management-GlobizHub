@@ -9,6 +9,7 @@ import { PlatformMonitoringModule } from './monitoring/platform-monitoring.modul
 import { PlatformSupportModule } from './support/platform-support.module';
 import { PlatformSystemModule } from './system/platform-system.module';
 import { PlatformReportsModule } from './reports/platform-reports.module';
+import { PlatformCmsModule } from './cms/platform-cms.module';
 
 @Module({
   imports: [
@@ -22,6 +23,7 @@ import { PlatformReportsModule } from './reports/platform-reports.module';
     PlatformSupportModule,
     PlatformSystemModule,
     PlatformReportsModule,
+    PlatformCmsModule,
   ],
   exports: [
     PlatformAuthModule,
@@ -34,6 +36,7 @@ import { PlatformReportsModule } from './reports/platform-reports.module';
     PlatformSupportModule,
     PlatformSystemModule,
     PlatformReportsModule,
+    PlatformCmsModule,
   ],
 })
 export class PlatformModule {}

@@ -25,6 +25,9 @@ export const ALL_MODULE_KEYS = [
   'reports',
   'loans',
   'audit',
+  'messaging',
+  'assets',
+  'appraisal',
   // Paid/advanced modules — disabled on PLAN_FREE by default
   'payroll',
   'recruitment',
@@ -53,6 +56,9 @@ export const FREEMIUM_CORE_MODULES: Set<string> = new Set([
   'reports',
   'loans',
   'audit',
+  'messaging',
+  'assets',
+  'appraisal',
 ]);
 
 /**
@@ -92,6 +98,9 @@ export const ROUTE_MODULE_MAP: Array<[string, string]> = [
   ['settings', 'settings'],
   ['support', 'support'],
   ['loans', 'loans'],
+  ['messaging', 'messaging'],
+  ['assets', 'assets'],
+  ['appraisal', 'appraisal'],
   ['reports', 'reports'],
   ['audit', 'audit'],
 ];

@@ -38,6 +38,8 @@ import {
   Megaphone,
   Bell,
   Mail,
+  Globe,
+  FileText,
   type LucideIcon,
 } from "lucide-react";
 import { useState, useMemo } from "react";
@@ -139,6 +141,14 @@ const SECTIONS: PlatformNavSection[] = [
   },
   {
     index: "09",
+    title: "Website & Content",
+    items: [
+      { name: "Landing Content Editor", href: "/platform-admin/cms", icon: Globe },
+      { name: "Custom Pages", href: "/platform-admin/cms/pages", icon: FileText },
+    ],
+  },
+  {
+    index: "10",
     title: "Platform Settings",
     items: [
       { name: "System Config Console", href: "/platform-admin/settings", icon: Settings },

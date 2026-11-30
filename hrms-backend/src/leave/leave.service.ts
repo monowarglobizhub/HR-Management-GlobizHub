@@ -104,8 +104,13 @@ export class LeaveService {
       'SATURDAY',
     ];
     const workingDaysList = settings?.workingDays;
-    const hasConfiguredWorkingDays =
-      Array.isArray(workingDaysList) && workingDaysList.length > 0;
+    // Normalize stored values to uppercase — legacy rows may hold Title-case
+    // ("Monday") while the engine compares UPPERCASE day names. Case-insensitive
+    // matching prevents valid leave requests being rejected as "weekends".
+    const normalizedWorkingDays = Array.isArray(workingDaysList)
+      ? workingDaysList.map((d) => String(d).toUpperCase())
+      : [];
+    const hasConfiguredWorkingDays = normalizedWorkingDays.length > 0;
 
     let workingDays = 0;
     const currentDate = new Date(start);
@@ -114,7 +119,7 @@ export class LeaveService {
       const dayOfWeek = currentDate.getDay();
       const dayName = dayNames[dayOfWeek];
       const isWorkingDay = hasConfiguredWorkingDays
-        ? workingDaysList.includes(dayName)
+        ? normalizedWorkingDays.includes(dayName)
         : dayOfWeek !== 0 && dayOfWeek !== 6; // Fallback: 0 = Sun, 6 = Sat
       const isHoliday = holidayDates.includes(currentDate.getTime());
 
@@ -639,10 +644,16 @@ export class LeaveService {
   }
 
   async getApprovals(companyId: string, user: { sub: string; role: string }) {
+    const isAdminOrHR = ['SUPER_ADMIN', 'OWNER', 'HR_HEAD'].includes(user.role);
     const isManager = user.role === 'MANAGER';
+
+    // SECURITY: plain employees have no approvals desk — never expose
+    // colleagues' pending requests (they contain private reasons)
+    if (!isAdminOrHR && !isManager) return [];
+
     let filter: any = { companyId, status: LeaveStatus.PENDING };
 
-    if (isManager) {
+    if (isManager && !isAdminOrHR) {
       // Find employees reporting to this manager
       const directReports = await this.prisma.employee.findMany({
         where: { companyId, reportingManagerId: user.sub },
@@ -679,12 +690,36 @@ export class LeaveService {
 
   async getAllCompanyLeaves(
     companyId: string,
-    query?: { status?: LeaveStatus },
+    query: { status?: LeaveStatus } | undefined,
+    user: { sub: string; role: string },
   ) {
+    const isAdminOrHR = ['SUPER_ADMIN', 'OWNER', 'HR_HEAD'].includes(user.role);
+    const isManager = user.role === 'MANAGER';
+
+    // SECURITY: employees use /leaves/my — company-wide records stay
+    // restricted to admins and managers (managers see only their reports)
+    if (!isAdminOrHR && !isManager) {
+      throw new ForbiddenException(
+        'You are not allowed to view company-wide leave records',
+      );
+    }
+
+    let employeeScope: any = {};
+    if (isManager && !isAdminOrHR) {
+      const directReports = await this.prisma.employee.findMany({
+        where: { companyId, reportingManagerId: user.sub },
+        select: { id: true },
+      });
+      employeeScope = {
+        employeeId: { in: directReports.map((e) => e.id) },
+      };
+    }
+
     return this.prisma.leaveRequest.findMany({
       where: {
         companyId,
         ...(query?.status ? { status: query.status } : {}),
+        ...employeeScope,
       },
       include: {
         employee: {
@@ -839,9 +874,28 @@ export class LeaveService {
     return { success: true };
   }
 
-  async getAllCompanyLeaveBalances(companyId: string) {
+  async getAllCompanyLeaveBalances(
+    companyId: string,
+    user: { sub: string; role: string },
+  ) {
+    const isAdminOrHR = ['SUPER_ADMIN', 'OWNER', 'HR_HEAD'].includes(user.role);
+    const isManager = user.role === 'MANAGER';
+
+    // SECURITY: company-wide balances are an admin/HR console view;
+    // managers see their direct reports only, employees are excluded
+    if (!isAdminOrHR && !isManager) {
+      throw new ForbiddenException(
+        'You are not allowed to view company-wide leave balances',
+      );
+    }
+
     const employees = await this.prisma.employee.findMany({
-      where: { companyId },
+      where: {
+        companyId,
+        ...(isManager && !isAdminOrHR
+          ? { reportingManagerId: user.sub }
+          : {}),
+      },
       select: {
         id: true,
         firstName: true,

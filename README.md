@@ -30,6 +30,10 @@ A modern, production-ready full-stack application for managing human resources. 
 - **Reports console:** business owners get period-based reports (today / yesterday / last 7 / last 30 / this month / last month / this year / custom) on employees, attendance, leave, payroll and loans — exportable as CSV, Excel and PDF on the company letterhead (logo, legal name, address, GSTIN). Super admins get the same global report system at organization and platform level.
 - **GST Tax Invoices:** invoices compute CGST/SGST (intra-state) or IGST (inter-state) from super-admin configuration and render a compliant tax-invoice PDF with SAC code, place of supply and amount in words.
 - **Plan-wise module restrictions:** every module (payroll, recruitment, training, credentials, statutory…) is gated by the plan entitlement matrix that super admins edit per plan — enforced globally by the API guard and reflected in the UI sidebar/pages with upgrade prompts.
+- **CMS & fully editable public site (v3.3):** the entire marketing site is database-driven and editable from the Platform Admin console — header menu items/links, hero copy, every landing section (order, visibility and copy), a fully editable footer (columns, links, social icons, WhatsApp, address, email), per-page SEO (title/description/keywords/OG/robots/canonical) and unlimited custom pages (privacy policy, terms, contact pages…) published at custom slugs (`/privacy`, `/terms`, `/your-page`). Pricing figures on the landing page always come from the live SystemConfig, so changing the plan price/freemium limits updates the public site instantly. Includes DB-driven `sitemap.xml` and `robots.txt`.
+- **Staff Messaging with file sharing (v3.4):** internal 1:1 and group chat for every employee — direct chats (deduplicated), named groups with add/leave, unread badges, read receipts, soft-delete of own messages, in-app notifications, and multi-file attachments (up to 10 files x 15 MB each) served through the app. Every conversation is company-scoped and participant-gated.
+- **Asset Management (v3.4):** full company asset register — categories, asset tags (unique per company), serials, purchase cost/date, condition, location; assign/return lifecycle with due-return dates and automatic overdue detection, maintenance logs (service/repair/inspection/calibration with vendor & cost), live stats (count, value, overdue returns, open maintenance) and an employee self-service "assets with me" view.
+- **Performance & Appraisal (v3.4):** appraisal cycles (draft → active → calibration → completed) that auto-create a review for every active employee; weighted goals/KRAs with progress tracking and manager approval; self review → manager review → HR final rating → employee acknowledgement; anonymous 360 peer feedback with HR-only identity visibility; outcomes (salary revision %, promotion, training, bonus, PIP) recorded against reviews and visible to the employee.
 - **Document Management:** Secure upload and storage of employee documents using AWS S3.
 - **Announcements & Tasks:** Company-wide announcements and individual task assignments.
 
@@ -115,6 +119,17 @@ npm run seed:demo               # same + demo tenant "Globiz Demo Co" (paid annu
 The seed is **idempotent** — re-running never duplicates or overwrites existing records.
 It prints the resulting credentials. Defaults: `superadmin@globizhr.com / SuperAdmin@GlobizHR2026!`
 (override via `PLATFORM_SUPER_ADMIN_EMAIL` / `PLATFORM_SUPER_ADMIN_PASSWORD` in .env).
+
+> **Upgrading from an older build (v2 or earlier)?** The first `npx prisma db push` will warn
+> that it drops `Subscription.trialEndsAt` and `CompanySettings.requireSelfie` and asks
+> *"Do you want to ignore the warning(s)?"* — answer **y**. Both columns are intentionally
+> retired: the 7-day trial was replaced by the configurable freemium period
+> (`Subscription.freemiumEndsAt`, default 3 months) and selfie capture moved to platform config.
+> On the next backend boot the app **auto-repairs** existing subscriptions: any row without a
+> freemium window gets the configured free months assigned (status ACTIVE, or EXPIRED if the
+> window already passed), so no existing company is silently locked out. The unique indexes on
+> `Employee.userId` / `PlatformUser.userId` are new nullable columns — existing rows are all
+> NULL and cannot collide.
 
 Manage additional super admins any time:
 
@@ -221,6 +236,111 @@ The CI/CD pipeline is configured via GitHub Actions (`.github/workflows/ci.yml`)
 
 For the frontend, it is heavily optimized for deployment on [Vercel](https://vercel.com).
 
+## 💬 New Modules in v3.4 (Messaging · Assets · Appraisal)
+
+Three fully-implemented modules ship in v3.4 (backend + frontend + sidebar + plan gating):
+
+| Module | Routes | Key features |
+|---|---|---|
+| **Messages** | `/workspace/messages` (`/messaging/*` API) | Direct + group chat, file sharing (10 files x 15 MB), unread counts, notifications, participant-scoped security |
+| **Assets** | `/workspace/assets` (`/assets/*` API) | Register, categories, assignment lifecycle, overdue sweep, maintenance, stats; employee "my assets" tab |
+| **Performance** | `/workspace/appraisal` (`/appraisal/*` API) | Cycles, goals/KRAs, self + manager + final reviews, acknowledgement, 360 feedback, outcomes |
+
+Role behaviour: admins/HR get consoles, managers act on direct reports, employees get
+self-service (goals, self review, acknowledgement, peer feedback, my assets, chats).
+All three are plan-gated (`messaging`, `assets`, `appraisal` keys in the super-admin
+plan matrix) and enabled by default on existing plans via a startup backfill.
+
+---
+
+## 🌐 CMS: Fully Editable Public Site (v3.3)
+
+The marketing site is no longer hardcoded. Every string, link, section and SEO tag lives in
+the database and is editable by the super admin — no redeploy needed.
+
+### Where to edit (Platform Admin console)
+
+| Page | What you can edit |
+|---|---|
+| **Website & Content → Landing Content Editor** (`/platform-admin/cms`) | Brand identity, header menu items + links (+ Sign In/CTA labels), hero copy + CTA + reassurance bullets + highlight cards, **every section's** order / visibility / badge / title / subtitle / bullets / CTA (advanced raw-JSON editor per section for FAQs, stats, steps, compliance cards), footer about text + address + email + WhatsApp number & pre-filled demo/enterprise messages, social links (LinkedIn / Instagram / Facebook / X / YouTube, each with show-hide), footer link columns (unlimited columns × unlimited links), bottom-bar copyright/legal note, and full SEO settings (title, template, description, keywords, OG image, canonical URL, robots directive, Twitter handle, Google site verification) |
+| **Website & Content → Custom Pages** (`/platform-admin/cms/pages`) | Unlimited pages with custom slugs rendered at `/{slug}` — markdown body with live preview, DRAFT/PUBLISHED status, footer quick-link flag, sort order, per-page SEO (title / description / keywords / OG image) |
+| **System Config Console** (`/platform-admin/settings`) | Pricing & freemium numbers shown on the landing page (Rs.49/user/mo, 3 months free, 5 users cap, GST %) |
+
+### How it works
+
+- `SiteContent` (singleton JSON) stores brand / seo / header / hero / sections / footer;
+  `CmsPage` stores custom pages. Seeded automatically on first boot with the production
+  GlobizHR content (Bengaluru HQ address, WhatsApp **+91 84020 10207** with demo &
+  enterprise pre-filled messages, LinkedIn/Instagram/Facebook links, legal pages).
+- Public API: `GET /cms/site` (config + live pricing), `GET /cms/pages`, `GET /cms/pages/:slug`
+  (unauthenticated). Admin API: `GET|PUT /platform/cms/site`, `GET|POST|PUT|DELETE
+  /platform/cms/pages/:id` (Super Admin only, JWT-gated).
+- The landing page (`/`) is server-rendered from the CMS with graceful fallback defaults if
+  the backend is unreachable; edits appear on the next page load (no cache to bust).
+- `/privacy`, `/terms`, `/refund-policy`, `/contact` are now CMS pages (previously hardcoded
+  React files) — edit their content from the console without touching code.
+- SEO extras: DB-driven `sitemap.xml` (landing + every published page) and `robots.txt`
+  (respects the robots directive and canonical URL set in the console).
+- New section types available out of the box: `steps`, `stats`, `compliance`, plus fully
+  free-form `custom` markdown sections (badge/title/body/CTA/anchor id).
+
+## 🩹 What's Fixed in v3.2.1
+
+- **Loans & Reports pages unreachable (HTTP 404)** — the Next.js same-origin proxy
+  (`next.config.ts → BACKEND_PREFIXES`) was missing the `loans` and `reports` prefixes,
+  so browser calls to `/loans/*` and `/reports/*` never reached the NestJS backend.
+  Both prefixes are now registered (verified 200 through the gateway).
+- **Common Unauthorized screen + route guard** — a new client-side `RouteGuard` wraps every
+  `/workspace` page and derives access from the SAME rules the sidebar uses
+  (`src/lib/routes.ts`). Opening a page your role/designation/plan does not include —
+  by typing the URL, a stale bookmark or a stale link — renders a friendly
+  **Access Denied** screen (role vs plan reason, attempted path, Back to Dashboard /
+  Help & Support / upgrade actions) instead of loading a broken page. The backend guard
+  chain remains the enforcement layer; employees still cannot reach admin APIs (403).
+- **Leave data-leak fix (security)** — `GET /leaves/approvals` previously returned ALL
+  company pending requests (with private reasons) to plain employees, and
+  `GET /leaves/company` / `GET /leaves/company-balances` were fully open. Now:
+  employees get an empty approvals list and HTTP 403 on company-wide leave reads;
+  managers see only their direct reports; admins/HR unchanged (verified E2E).
+- **Dead API call fixed** — the Create Offer modal fetched `/employee` (singular, no such
+  route → empty reporting-manager dropdown); corrected to `/employees`.
+- **Sidebar completeness (zero orphan pages)** — every workspace page is now reachable:
+  Org Chart (previously unreachable for EVERYONE), Shift Swaps entry pointing to the real
+  `/workspace/schedules/shift-swaps` page (the old item pointed at the My Shifts page and
+  is now correctly labelled "My Shifts"), Reports visible to admins/HR, Loans visible to
+  everyone (plan-gated; the page switches between admin console and self-service view).
+  Dashboard is now part of every role's default modules (employees/managers previously
+  had no Dashboard entry despite landing on it).
+- **Mobile tab bar is role-aware** — the bottom navigation now filters by the same module
+  permissions (employees no longer see Directory/Settings tabs they cannot use).
+- **Toast crash (workspace blanking)** — the custom ToastProvider accepts both call
+  styles (`toast("msg")` and `toast({ title, description, variant })`), renders title +
+  description, caps the queue, and can no longer crash the layout tree from any call site.
+- **`GET /organization/subscription/modules` 404** — route + controller verified in the
+  current build; rebuild with `npx nest build` and restart `node dist/src/main.js` if a
+  stale dist is deployed.
+- **Legacy subscription auto-repair** — on boot, any subscription without a freemium window
+  (created before the trial columns were retired) is assigned the configured free months
+  (ACTIVE, or EXPIRED if the window already passed).
+- **Logo aspect-ratio warnings** — logo images now carry explicit intrinsic
+  `width`/`height` + `h-full w-full object-contain` inside sized parents (no more
+  "width or height modified" console warnings).
+- **UI polish layer** — tabular numerals in tables, balanced/responsive page titles,
+  table header + row hover refinements, softer focus rings, button micro-interactions,
+  reduced-motion support, iOS zoom prevention on form controls.
+- **Frontend type-check clean** — `npx tsc --noEmit` passes with 0 errors.
+
+Full details: `GlobizHR-Status-Security-Report-v3.2.pdf` (module coverage matrix,
+security audit with the per-role API evidence, limitations and the prioritised roadmap).
+
+### Environment reference
+
+Complete, code-audited variable lists live in:
+- `mini-services/hrms-backend/.env.example` (backend: DB, JWT, encryption key, Razorpay,
+  Resend, S3/MinIO, AI keys, platform bootstrap, pool sizing)
+- `.env.example` (frontend: `NEXT_PUBLIC_API_URL`, gateway port, proxy origin, AI keys)
+
+
 ## ⚡ Performance & Memory Optimizations (v2)
 
 **Database (PostgreSQL / Prisma)**
@@ -253,6 +373,17 @@ For the frontend, it is heavily optimized for deployment on [Vercel](https://ver
   splash screens, intro MP4s, first-generation native view controllers that are
   not wired to this web app) is not part of this archive. The runnable system is
   the Next.js frontend + NestJS backend in this zip.
+
+## 🔑 Demo credentials (after seeding)
+
+| Role | Login | Password | Portal |
+|---|---|---|---|
+| Platform super admin | `superadmin@globizhr.com` | `SuperAdmin@GlobizHR2026!` | `/platform-admin` |
+| Tenant owner (demo co) | `admin@globizdemo.test` | `Test@12345` | `/workspace/dashboard` |
+| Employee (demo co) | `emp1@globizdemo.test` … `emp4@…` | `Test@12345` | `/workspace/dashboard` |
+
+> Note: employee passwords are only set once the invitation is accepted
+> (`employmentStatus = ACTIVE`). The seed activates its demo employees automatically.
 
 ## 🔒 Security & Monitoring
 - Ensure `SENTRY_DSN` is correctly configured in production for real-time error alerts.
