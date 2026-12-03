@@ -191,8 +191,8 @@ export function AttendanceWidget() {
       <CardContent className="space-y-6 flex flex-col items-center">
         
         {/* CIRCULAR TIMER DISPLAY */}
-        <div className="relative flex items-center justify-center w-36 h-36 my-2 select-none">
-          <svg className="w-full h-full transform -rotate-90">
+        <div className="relative flex items-center justify-center w-36 h-36 max-w-full my-2 select-none">
+          <svg viewBox="0 0 144 144" className="w-full h-full max-w-full transform -rotate-90">
             {/* Background track circle */}
             <circle
               className="text-muted/40 stroke-current"
@@ -217,8 +217,8 @@ export function AttendanceWidget() {
           </svg>
           
           {/* Central digital clock values */}
-          <div className="absolute flex flex-col items-center justify-center text-center">
-            <span className="text-xl font-bold tracking-tight text-foreground font-mono">
+          <div className="absolute inset-0 flex flex-col items-center justify-center text-center px-2">
+            <span className="text-lg sm:text-xl font-bold tracking-tighter text-foreground font-mono whitespace-nowrap">
               {statsLoading ? "00:00:00" : formatTime(secondsWorked)}
             </span>
             <span className="text-[9px] font-bold uppercase tracking-wider text-muted-foreground mt-1">

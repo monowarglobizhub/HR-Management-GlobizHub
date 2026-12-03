@@ -174,6 +174,12 @@ export default function Sidebar({
           icon: Shield,
         },
         {
+          key: "user_access",
+          name: "User Access",
+          href: "/workspace/settings/user-access",
+          icon: Shield,
+        },
+        {
           key: "resignation",
           name: "Resignations",
           href: "/workspace/resignation",
@@ -316,6 +322,13 @@ export default function Sidebar({
           icon: Target,
           planModuleKey: "appraisal",
         },
+        {
+          key: "performance_monthly",
+          name: "Monthly Targets",
+          href: "/workspace/performance-monthly",
+          icon: Target,
+          planModuleKey: "appraisal",
+        },
         // For Admin: Documents (Admin); For Employee: Documents
         isAdminOrHR
           ? {
@@ -365,6 +378,11 @@ export default function Sidebar({
     // Designations is accessible for Admins and HR
     if (item.key === "designations") {
       return isAdminOrHR || sidebarModuleKeys.includes("designations");
+    }
+
+    // User Access is an admin/HR console
+    if (item.key === "user_access") {
+      return isAdminOrHR;
     }
 
     // Org Chart rides on the Employees module (it was previously unreachable)

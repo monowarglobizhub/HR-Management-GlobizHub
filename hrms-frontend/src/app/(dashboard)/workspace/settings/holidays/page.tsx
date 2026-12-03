@@ -1,140 +1,361 @@
 "use client";
 
-import { useState } from "react";
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { leavesApi } from "@/lib/api";
-import { Calendar, Plus, Trash2, Loader2, PartyPopper } from "lucide-react";
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
+import { useMemo, useRef, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { CalendarDays, Copy, Download, Loader2, Plus, Trash2, Upload } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
-import { TableSkeleton } from "@/components/skeletons";
+import { Label } from "@/components/ui/label";
+import { useViewMode } from "@/context/ViewModeContext";
+import { leavesApi, organizationApi } from "@/lib/api";
+import { useToast } from "@/components/ToastProvider";
+
+const ADMIN_ROLES = ["SUPER_ADMIN", "OWNER", "HR_HEAD"];
+
+const TYPE_STYLES: Record<string, string> = {
+  NATIONAL: "bg-red-500/15 text-red-600 border-red-500/30",
+  PUBLIC: "bg-red-500/15 text-red-600 border-red-500/30",
+  REGIONAL: "bg-amber-500/15 text-amber-600 border-amber-500/30",
+  RESTRICTED: "bg-orange-500/15 text-orange-600 border-orange-500/30",
+  COMPANY: "bg-violet-500/15 text-violet-600 border-violet-500/30",
+  CUSTOM: "bg-sky-500/15 text-sky-600 border-sky-500/30",
+};
+
+const TYPE_OPTIONS = ["NATIONAL", "PUBLIC", "REGIONAL", "RESTRICTED", "COMPANY", "CUSTOM"];
+
+interface HolidayRow {
+  id: string;
+  name: string;
+  date: string;
+  type: string;
+  branchId: string | null;
+  branch?: { id: string; name: string; isHeadquarters?: boolean } | null;
+}
+
+const err = (e: any, fallback: string) => e?.response?.data?.message ?? e?.message ?? fallback;
+const dayKey = (d: Date) =>
+  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 
 export default function HolidayCalendarPage() {
-  const queryClient = useQueryClient();
-  const [formData, setFormData] = useState({ name: "", date: "", type: "NATIONAL" });
+  const { user } = useViewMode();
+  const { toast } = useToast();
+  const qc = useQueryClient();
+  const fileRef = useRef<HTMLInputElement>(null);
 
-  // 1. Fetch Holidays
-  const { data: holidays, isLoading } = useQuery({
-    queryKey: ["holidays"],
-    queryFn: () => leavesApi.getHolidays(),
+  const branchAccess: string[] = (user as any)?.branchAccess ?? [];
+  const isAdmin = ADMIN_ROLES.includes(user?.role) || branchAccess.length === 0;
+
+  const [scopeBranchId, setScopeBranchId] = useState<string>(""); // "" = organisation-wide
+  const [calMonth, setCalMonth] = useState(() => new Date(new Date().getFullYear(), new Date().getMonth(), 1));
+  const [form, setForm] = useState({ name: "", date: "", type: "PUBLIC" });
+
+  const branchesQ = useQuery({ queryKey: ["orgBranches"], queryFn: () => organizationApi.getBranches() });
+  const holidaysQ = useQuery({
+    queryKey: ["holidays", scopeBranchId],
+    queryFn: () => leavesApi.getHolidays(scopeBranchId || undefined),
   });
 
-  // 2. Add Holiday Mutation
-  const addHolidayMutation = useMutation({
-    mutationFn: (data: any) => leavesApi.addHoliday(data),
+  const branches = useMemo(() => {
+    const all: any[] = (branchesQ.data as any[]) ?? [];
+    return isAdmin ? all : all.filter((b) => branchAccess.includes(b.id));
+  }, [branchesQ.data, isAdmin, branchAccess]);
+
+  const holidays: HolidayRow[] = (holidaysQ.data as HolidayRow[]) ?? [];
+  // In a branch scope the API already returns organisation-wide + branch rows;
+  // in the organisation-wide view show only scope-less rows.
+  const inScope = (h: HolidayRow) => (scopeBranchId ? true : !h.branchId);
+
+  const invalidate = () => {
+    qc.invalidateQueries({ queryKey: ["holidays"] });
+    qc.invalidateQueries({ queryKey: ["holidaysList"] });
+    qc.invalidateQueries({ queryKey: ["dashboardHolidays"] });
+  };
+
+  const addM = useMutation({
+    mutationFn: () =>
+      leavesApi.addHoliday({
+        name: form.name,
+        date: form.date,
+        type: form.type,
+        branchId: scopeBranchId || null,
+      }),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["holidays"] });
-      setFormData({ name: "", date: "", type: "NATIONAL" });
-    }
+      toast({ title: `Holiday added ${scopeBranchId ? "for this branch" : "organisation-wide"}` });
+      setForm({ name: "", date: "", type: form.type });
+      invalidate();
+    },
+    onError: (e) =>
+      toast({ title: "Could not add holiday", description: err(e, "Check the date — one holiday per date per scope"), variant: "destructive" }),
   });
 
-  // 3. Delete Holiday Mutation
-  const deleteMutation = useMutation({
+  const delM = useMutation({
     mutationFn: (id: string) => leavesApi.deleteHoliday(id),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["holidays"] })
+    onSuccess: () => {
+      toast({ title: "Holiday removed" });
+      invalidate();
+    },
+    onError: (e) => toast({ title: "Could not remove", description: err(e, ""), variant: "destructive" }),
   });
 
-  if (isLoading) {
-    return (
-      <div className="p-4 md:p-8 max-w-5xl mx-auto">
-        <TableSkeleton rowCount={5} columnCount={3} title="Holiday Calendar" subtitle="Manage public and company holidays. These days will not be deducted from employee leave balances." showAvatar={false} />
-      </div>
-    );
-  }
+  const copyM = useMutation({
+    mutationFn: () => leavesApi.copyHolidays({ fromBranchId: null, toBranchIds: [scopeBranchId] }),
+    onSuccess: (r: any) => {
+      toast({ title: `Copied ${r.copied} holiday(s) from the organisation calendar` });
+      invalidate();
+    },
+    onError: (e) => toast({ title: "Copy failed", description: err(e, ""), variant: "destructive" }),
+  });
+
+  const onCsv = async (file: File) => {
+    const text = await file.text();
+    const rows = text
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean)
+      .map((line) => {
+        const [name, date, type] = line.split(",").map((c) => c.replace(/^"|"$/g, "").trim());
+        return { name, date, type: (type || "PUBLIC").toUpperCase(), branchId: scopeBranchId || null };
+      })
+      .filter((r) => r.name && r.date);
+    if (!rows.length) {
+      toast({
+        title: "No rows found",
+        description: "CSV format: name,date,type — e.g. Diwali,2026-11-08,PUBLIC",
+        variant: "destructive",
+      });
+      return;
+    }
+    try {
+      const res: any = await leavesApi.importHolidays(rows);
+      toast({ title: `Imported ${res.created} holiday(s)`, description: `${res.skipped} skipped (duplicates/invalid)` });
+      invalidate();
+    } catch (e) {
+      toast({ title: "Import failed", description: err(e, ""), variant: "destructive" });
+    }
+  };
+
+  // ---- full month grid ----
+  const byDate = useMemo(() => {
+    const map = new Map<string, HolidayRow[]>();
+    holidays.filter(inScope).forEach((h) => {
+      const k = dayKey(new Date(h.date));
+      map.set(k, [...(map.get(k) ?? []), h]);
+    });
+    return map;
+  }, [holidays, scopeBranchId]);
+
+  const daysInMonth = new Date(calMonth.getFullYear(), calMonth.getMonth() + 1, 0).getDate();
+  const lead = new Date(calMonth.getFullYear(), calMonth.getMonth(), 1).getDay();
+  const cells: (Date | null)[] = [
+    ...Array.from({ length: lead }, () => null),
+    ...Array.from({ length: daysInMonth }, (_, i) => new Date(calMonth.getFullYear(), calMonth.getMonth(), i + 1)),
+  ];
+  const todayKey = dayKey(new Date());
+  const monthName = calMonth.toLocaleString("en-IN", { month: "long", year: "numeric" });
+
+  const upcoming = useMemo(
+    () =>
+      holidays
+        .filter(inScope)
+        .filter((h) => new Date(h.date).getTime() >= Date.now() - 24 * 3600 * 1000)
+        .slice(0, 5),
+    [holidays, scopeBranchId],
+  );
 
   return (
-    <div className="p-4 md:p-8 max-w-5xl mx-auto space-y-6">
-      <div>
-        <h1 className="text-3xl font-bold text-slate-900">Holiday Calendar</h1>
-        <p className="text-slate-500 mt-1">Manage public and company holidays. These days will not be deducted from employee leave balances.</p>
+    <div className="p-4 md:p-8 max-w-6xl mx-auto space-y-5">
+      <div className="flex items-center gap-3 flex-wrap">
+        <span className="p-2 rounded-lg bg-primary/10">
+          <CalendarDays className="h-5 w-5 text-primary" />
+        </span>
+        <div className="min-w-0">
+          <h1 className="type-title-2 font-semibold">Holiday Calendar</h1>
+          <p className="text-sm text-label-secondary">
+            Organisation-wide and branch-wise holidays — public, restricted or custom, per locality.
+          </p>
+        </div>
+        <div className="ml-auto flex items-center gap-2 flex-wrap">
+          <select
+            className="h-9 rounded-md border bg-background px-3 text-sm"
+            value={scopeBranchId}
+            onChange={(e) => setScopeBranchId(e.target.value)}
+            aria-label="Holiday scope"
+          >
+            <option value="">Organisation-wide (HQ default)</option>
+            {branches.map((b: any) => (
+              <option key={b.id} value={b.id}>
+                {b.name}
+                {b.isHeadquarters ? " (HQ)" : ""}
+              </option>
+            ))}
+          </select>
+          {scopeBranchId && (
+            <Button size="sm" variant="outline" disabled={copyM.isPending} onClick={() => copyM.mutate()}>
+              <Copy className="w-4 h-4 mr-1" /> Copy from organisation
+            </Button>
+          )}
+          <Button size="sm" variant="outline" onClick={() => fileRef.current?.click()}>
+            <Upload className="w-4 h-4 mr-1" /> Upload CSV
+          </Button>
+          <input
+            ref={fileRef}
+            type="file"
+            accept=".csv,text/csv"
+            className="hidden"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (f) onCsv(f);
+              e.target.value = "";
+            }}
+          />
+        </div>
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-8">
-        
-        {/* ADD HOLIDAY FORM */}
-        <div className="md:col-span-1">
-          <Card className="sticky top-6">
-            <CardHeader>
-              <CardTitle className="text-lg">Add New Holiday</CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-4">
-              <div className="space-y-2">
-                <label className="text-sm font-medium">Holiday Name</label>
-                <Input 
-                  placeholder="e.g. Diwali, Christmas" 
-                  value={formData.name}
-                  onChange={(e) => setFormData({...formData, name: e.target.value})}
-                />
-              </div>
-              <div className="space-y-2">
-                <label className="text-sm font-medium">Date</label>
-                <Input 
-                  type="date"
-                  value={formData.date}
-                  onChange={(e) => setFormData({...formData, date: e.target.value})}
-                />
-              </div>
-              <div className="space-y-2">
-                <label className="text-sm font-medium">Type</label>
-                <select 
-                  className="w-full border-slate-200 rounded-md p-2 text-sm bg-white border"
-                  value={formData.type}
-                  onChange={(e) => setFormData({...formData, type: e.target.value})}
+      {/* Full calendar month view with hover details */}
+      <Card>
+        <CardHeader className="flex-row items-center justify-between space-y-0">
+          <CardTitle className="text-base">{monthName}</CardTitle>
+          <div className="flex gap-1">
+            <Button size="sm" variant="ghost" onClick={() => setCalMonth(new Date(calMonth.getFullYear(), calMonth.getMonth() - 1, 1))}>←</Button>
+            <Button size="sm" variant="ghost" onClick={() => setCalMonth(new Date(new Date().getFullYear(), new Date().getMonth(), 1))}>Today</Button>
+            <Button size="sm" variant="ghost" onClick={() => setCalMonth(new Date(calMonth.getFullYear(), calMonth.getMonth() + 1, 1))}>→</Button>
+          </div>
+        </CardHeader>
+        <CardContent>
+          <div className="grid grid-cols-7 gap-1 text-center text-xs text-muted-foreground mb-1">
+            {["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map((d) => (
+              <div key={d} className="py-1">{d}</div>
+            ))}
+          </div>
+          <div className="grid grid-cols-7 gap-1">
+            {cells.map((d, i) => {
+              if (!d) return <div key={`e${i}`} className="min-h-[64px] rounded-md bg-muted/30" />;
+              const k = dayKey(d);
+              const rows = byDate.get(k) ?? [];
+              const isToday = k === todayKey;
+              return (
+                <div
+                  key={k}
+                  className={`min-h-[64px] rounded-md border p-1 text-left ${isToday ? "border-primary ring-1 ring-primary" : "border-border"}`}
                 >
-                  <option value="NATIONAL">National Holiday</option>
-                  <option value="REGIONAL">Regional Holiday</option>
-                  <option value="COMPANY">Company Holiday</option>
-                </select>
-              </div>
-              <Button 
-                className="w-full bg-emerald-600 hover:bg-emerald-700 text-white"
-                onClick={() => addHolidayMutation.mutate(formData)}
-                disabled={!formData.name || !formData.date || addHolidayMutation.isPending}
-              >
-                <Plus className="w-4 h-4 mr-2" /> Add to Calendar
-              </Button>
-            </CardContent>
-          </Card>
-        </div>
+                  <p className={`text-xs ${isToday ? "font-bold text-primary" : "text-muted-foreground"}`}>{d.getDate()}</p>
+                  {rows.map((h) => (
+                    <div
+                      key={h.id}
+                      title={`${h.name} · ${h.type} · ${h.branchId ? `Branch: ${h.branch?.name ?? ""}` : "Organisation-wide"}`}
+                      className={`mt-0.5 truncate rounded px-1 py-0.5 text-[10px] font-medium border cursor-default ${TYPE_STYLES[h.type] ?? TYPE_STYLES.CUSTOM}`}
+                    >
+                      {h.name}
+                    </div>
+                  ))}
+                </div>
+              );
+            })}
+          </div>
+          <p className="text-xs text-muted-foreground mt-3">
+            Hover a holiday for details — colour by type: red public/national, amber regional, orange restricted, violet company, sky custom.
+          </p>
+        </CardContent>
+      </Card>
 
-        {/* HOLIDAYS LIST */}
-        <div className="md:col-span-2 space-y-4">
-          {holidays?.length === 0 ? (
-            <div className="bg-slate-50 border-2 border-dashed rounded-xl h-64 flex flex-col items-center justify-center text-slate-500">
-              <Calendar className="w-12 h-12 mb-4 text-slate-300" />
-              <p>No holidays added for this year.</p>
+      {/* Add + list */}
+      <div className="grid gap-4 md:grid-cols-3">
+        <Card className="md:col-span-1">
+          <CardHeader><CardTitle className="text-base">Add holiday</CardTitle></CardHeader>
+          <CardContent className="space-y-3">
+            <div className="space-y-1">
+              <Label>Name</Label>
+              <Input placeholder="e.g. Diwali" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
             </div>
-          ) : (
-            holidays?.map((holiday: any) => (
-              <div key={holiday.id} className="flex items-center justify-between p-4 border rounded-xl bg-white shadow-sm">
-                <div className="flex items-center space-x-4">
-                  <div className="bg-emerald-100 p-3 rounded-lg text-emerald-700">
-                    <PartyPopper className="w-5 h-5" />
-                  </div>
-                  <div>
-                    <h3 className="font-semibold text-slate-900">{holiday.name}</h3>
-                    <p className="text-sm text-slate-500">
-                      {new Date(holiday.date).toLocaleDateString(undefined, { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}
-                    </p>
-                  </div>
-                </div>
-                <div className="flex items-center space-x-4">
-                  <span className={`text-xs font-semibold px-2 py-1 rounded-full ${holiday.type === 'NATIONAL' ? 'bg-blue-100 text-blue-700' : 'bg-purple-100 text-purple-700'}`}>
-                    {holiday.type}
-                  </span>
-                  <Button 
-                    variant="ghost" 
-                    size="icon" 
-                    className="text-rose-400 hover:text-rose-600 hover:bg-rose-50"
-                    onClick={() => deleteMutation.mutate(holiday.id)}
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </Button>
-                </div>
+            <div className="space-y-1">
+              <Label>Date</Label>
+              <Input type="date" value={form.date} onChange={(e) => setForm({ ...form, date: e.target.value })} />
+            </div>
+            <div className="space-y-1">
+              <Label>Type</Label>
+              <select
+                className="h-9 w-full rounded-md border bg-background px-3 text-sm"
+                value={form.type}
+                onChange={(e) => setForm({ ...form, type: e.target.value })}
+              >
+                {TYPE_OPTIONS.map((t) => (
+                  <option key={t} value={t}>{t}</option>
+                ))}
+              </select>
+            </div>
+            <p className="text-xs text-muted-foreground">
+              Scope: <strong>{scopeBranchId ? branches.find((b: any) => b.id === scopeBranchId)?.name ?? "branch" : "Organisation-wide"}</strong>
+            </p>
+            <Button className="w-full" disabled={!form.name || !form.date || addM.isPending} onClick={() => addM.mutate()}>
+              {addM.isPending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />} Add
+            </Button>
+            <a
+              download="holidays-template.csv"
+              href={`data:text/csv;charset=utf-8,${encodeURIComponent("name,date,type\nDiwali,2026-11-08,PUBLIC\nChristmas,2026-12-25,PUBLIC")}`}
+              className="inline-flex items-center gap-1 text-xs text-primary underline"
+            >
+              <Download className="w-3 h-3" /> CSV template
+            </a>
+          </CardContent>
+        </Card>
+
+        <Card className="md:col-span-2">
+          <CardHeader>
+            <CardTitle className="text-base">
+              Holidays {scopeBranchId ? "— this branch + organisation-wide" : "— organisation-wide"}
+            </CardTitle>
+          </CardHeader>
+          <CardContent>
+            {holidaysQ.isLoading ? (
+              <div className="flex justify-center p-6"><Loader2 className="h-5 w-5 animate-spin text-muted-foreground" /></div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm min-w-[520px]">
+                  <thead>
+                    <tr className="text-left text-muted-foreground text-xs">
+                      <th className="py-2">Date</th>
+                      <th className="py-2">Name</th>
+                      <th className="py-2">Type</th>
+                      <th className="py-2">Scope</th>
+                      <th className="py-2"></th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {holidays.filter(inScope).map((h) => (
+                      <tr key={h.id} className="border-t">
+                        <td className="py-2 whitespace-nowrap">
+                          {new Date(h.date).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" })}
+                        </td>
+                        <td className="py-2 font-medium">{h.name}</td>
+                        <td className="py-2"><Badge className={TYPE_STYLES[h.type] ?? TYPE_STYLES.CUSTOM} variant="outline">{h.type}</Badge></td>
+                        <td className="py-2 text-xs text-muted-foreground">{h.branchId ? (h.branch?.name ?? "Branch") : "Organisation-wide"}</td>
+                        <td className="py-2 text-right">
+                          <Button size="sm" variant="ghost" className="text-red-600" disabled={delM.isPending} onClick={() => delM.mutate(h.id)}>
+                            <Trash2 className="w-4 h-4" />
+                          </Button>
+                        </td>
+                      </tr>
+                    ))}
+                    {holidays.filter(inScope).length === 0 && (
+                      <tr>
+                        <td colSpan={5} className="py-6 text-center text-muted-foreground">
+                          No holidays in this scope yet — add one or copy from the organisation calendar.
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
               </div>
-            ))
-          )}
-        </div>
+            )}
+            {upcoming.length > 0 && (
+              <p className="text-xs text-muted-foreground mt-3">
+                Next: {upcoming.map((h) => `${h.name} (${new Date(h.date).toLocaleDateString("en-IN", { day: "numeric", month: "short" })})`).join(" · ")}
+              </p>
+            )}
+          </CardContent>
+        </Card>
       </div>
     </div>
   );

@@ -27,7 +27,7 @@ import { useBranding } from "@/lib/use-branding";
 const loginSchema = z.object({
   // Identifier: email OR admin-issued login username OR employee code.
   // Required-only on purpose — do NOT validate as an email here.
-  email: z.string().min(1, "Email or Employee ID is required"),
+  email: z.string().min(1, "Email / Username / Employee ID or Mobile is required"),
   password: z.string().min(1, "Password is required"),
 });
 
@@ -113,10 +113,10 @@ export default function LoginPage() {
               name="email"
               render={({ field }) => (
                 <FormItem>
-                  <FormLabel className="type-subhead text-label-secondary font-medium">Email or Employee ID</FormLabel>
+                  <FormLabel className="type-subhead text-label-secondary font-medium">Email / Username / Employee ID / Mobile</FormLabel>
                   <FormControl>
                     <Input
-                      placeholder="admin@company.com or EMP-001"
+                      placeholder="admin@company.com · EMP-001 · 98765xxxxx"
                       type="text"
                       autoComplete="username"
                       {...field}

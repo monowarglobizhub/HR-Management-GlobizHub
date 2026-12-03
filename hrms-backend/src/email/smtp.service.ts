@@ -144,7 +144,7 @@ export class SmtpService {
   /** Try to send through a concrete SMTP settings object. */
   async trySend(
     settings: SmtpSettings,
-    mail: { to: string; subject: string; html: string },
+    mail: { to: string; subject: string; html: string; attachments?: Array<{ filename: string; content: Buffer }> },
   ): Promise<{ ok: boolean; error?: string }> {
     try {
       const transport = this.transporter(settings);
@@ -153,6 +153,7 @@ export class SmtpService {
         to: mail.to,
         subject: mail.subject,
         html: mail.html,
+        ...(mail.attachments?.length ? { attachments: mail.attachments } : {}),
       });
       transport.close();
       return { ok: true };

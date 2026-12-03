@@ -871,6 +871,164 @@ async function seedDemoCompany() {
     }
   }
   console.log(`  Attendance ........... ensured (last 3 weekdays x ${empRows.length} employees, ${attendanceCreated} newly created, branch-geofenced)`);
+
+  // ── 13. Monthly Target Assignment & Performance Review demo ────────────
+  const perfEmps = await prisma.employee.findMany({
+    where: { companyId: company.id, employeeCode: { in: DEMO_EMPLOYEES.map((e) => e.code) } },
+    select: { id: true, employeeCode: true, firstName: true, lastName: true, role: true, reportingManagerId: true, employmentStatus: true },
+  });
+  const activePerfEmps = perfEmps.filter((e) => e.employmentStatus === 'ACTIVE');
+  const ownerEmp = perfEmps.find((e) => e.role === 'OWNER');
+  const gmEmp = perfEmps.find((e) => e.employeeCode === 'GZ-012') || perfEmps.find((e) => e.role === 'MANAGER');
+
+  // OPEN approval chains — factory-style hierarchy, template-driven:
+  // worker: Supervisor → Technical Manager → Production Manager → GM → MD
+  const CHAINS = [
+    {
+      name: 'Factory Worker chain', appliesToRole: 'EMPLOYEE', isDefault: false,
+      steps: [
+        { level: 1, label: 'Supervisor', approverType: 'REPORTING_MANAGER', approverEmployeeId: null, isFinal: false },
+        { level: 2, label: 'Technical Manager', approverType: 'DEPARTMENT_HEAD', approverEmployeeId: null, isFinal: false },
+        { level: 3, label: 'Production Manager', approverType: 'BRANCH_HEAD', approverEmployeeId: null, isFinal: false },
+        { level: 4, label: 'General Manager', approverType: 'SPECIFIC_EMPLOYEE', approverEmployeeId: gmEmp ? gmEmp.id : null, isFinal: false },
+        { level: 5, label: 'Director / MD', approverType: 'COMPANY_HEAD', approverEmployeeId: null, isFinal: true },
+      ],
+    },
+    {
+      name: 'Manager chain', appliesToRole: null, isDefault: true,
+      steps: [
+        { level: 1, label: 'Department Head', approverType: 'DEPARTMENT_HEAD', approverEmployeeId: null, isFinal: false },
+        { level: 2, label: 'General Manager', approverType: 'SPECIFIC_EMPLOYEE', approverEmployeeId: gmEmp ? gmEmp.id : null, isFinal: false },
+        { level: 3, label: 'Director / MD', approverType: 'COMPANY_HEAD', approverEmployeeId: null, isFinal: true },
+      ],
+    },
+  ];
+  let chainsCreated = 0;
+  for (const c of CHAINS) {
+    const chainExists = await prisma.performanceApprovalTemplate.findFirst({
+      where: { companyId: company.id, name: c.name },
+    });
+    if (chainExists) continue;
+    const tpl = await prisma.performanceApprovalTemplate.create({
+      data: { companyId: company.id, name: c.name, appliesToRole: c.appliesToRole, isDefault: c.isDefault },
+    });
+    for (const s of c.steps) {
+      await prisma.performanceApprovalTemplateStep.create({
+        data: {
+          templateId: tpl.id, level: s.level, label: s.label,
+          approverType: s.approverType, approverEmployeeId: s.approverEmployeeId, isFinal: s.isFinal,
+        },
+      });
+    }
+    chainsCreated++;
+  }
+  console.log(`  Performance chains ... ensured (${CHAINS.length} open approval template(s), ${chainsCreated} newly created)`);
+
+  // Current-month cycle — an individual date per operation
+  const nowD = new Date();
+  const pMonth = nowD.getMonth() + 1;
+  const pYear = nowD.getFullYear();
+  const lastDay = new Date(pYear, pMonth, 0).getDate();
+  const d = (day, endOfDay = false) => new Date(pYear, pMonth - 1, day, endOfDay ? 23 : 0, endOfDay ? 59 : 0, 0, 0);
+  let cycle = await prisma.performanceCycle.findFirst({
+    where: { companyId: company.id, month: pMonth, year: pYear },
+  });
+  if (!cycle) {
+    cycle = await prisma.performanceCycle.create({
+      data: {
+        companyId: company.id,
+        name: `Monthly Targets — ${pYear}-${String(pMonth).padStart(2, '0')}`,
+        month: pMonth,
+        year: pYear,
+        status: 'ACTIVE',
+        assignmentStart: d(1),
+        assignmentDeadline: d(5, true),
+        acknowledgementDeadline: d(7, true),
+        selfAssessmentStart: d(Math.min(25, lastDay - 3)),
+        selfAssessmentDeadline: d(lastDay - 3, true),
+        officerReviewDeadline: d(lastDay - 2, true),
+        queryWindowStart: d(lastDay - 2),
+        queryWindowEnd: d(lastDay - 1, true),
+        approvalDeadline: d(lastDay, true),
+        closureDate: d(lastDay, true),
+        createdBy: ownerEmp ? ownerEmp.id : null,
+      },
+    });
+  }
+  console.log(`  Performance cycle .... ensured (${cycle.name} ACTIVE — individual date per operation)`);
+
+  // Sample weighted targets for the first five staff members
+  const TARGET_SETS = [
+    [{ title: 'Assembly line throughput', deliverable: 'Run line A to plan', expectedOutcome: '≥ 95% of daily plan', weight: 60 },
+     { title: 'Quality reject rate', deliverable: 'Own first-pass quality on the line', expectedOutcome: 'rejects ≤ 2%', weight: 40 }],
+    [{ title: 'Dispatch SLA', deliverable: 'Clear same-day dispatch queue', expectedOutcome: '100% orders dispatched same day', weight: 60 },
+     { title: 'Safety compliance', deliverable: 'Zero PPE violations in shift', expectedOutcome: '0 recorded violations', weight: 40 }],
+    [{ title: 'Lead response time', deliverable: 'First response to new leads', expectedOutcome: '≤ 4 working hours', weight: 50 },
+     { title: 'Order conversion', deliverable: 'Convert qualified demos', expectedOutcome: '≥ 3 signed orders', weight: 50 }],
+    [{ title: 'Ticket resolution', deliverable: 'Resolve priority-1 tickets', expectedOutcome: '≤ 8h resolution', weight: 60 },
+     { title: 'Knowledge base upkeep', deliverable: 'Document recurring fixes', expectedOutcome: '≥ 4 articles', weight: 40 }],
+    [{ title: 'Reconciliation accuracy', deliverable: 'Daily cash + ledger reconciliation', expectedOutcome: '0 mismatches', weight: 50 },
+     { title: 'Invoice processing', deliverable: 'Clear vendor invoice backlog', expectedOutcome: '100% within SLA', weight: 50 }],
+  ];
+  const targetEmps = activePerfEmps.filter((e) => e.role !== 'OWNER').slice(0, 5);
+  let perfCreated = 0;
+  for (let i = 0; i < targetEmps.length; i++) {
+    const emp = targetEmps[i];
+    const ecExists = await prisma.performanceEmployeeCycle.findFirst({
+      where: { cycleId: cycle.id, employeeId: emp.id },
+    });
+    if (ecExists) continue;
+    const ec = await prisma.performanceEmployeeCycle.create({
+      data: {
+        cycleId: cycle.id, companyId: company.id, employeeId: emp.id,
+        status: 'PENDING_ACKNOWLEDGEMENT',
+        reportingOfficerId: emp.reportingManagerId || (ownerEmp ? ownerEmp.id : null),
+      },
+    });
+    const set = TARGET_SETS[i % TARGET_SETS.length];
+    for (const t of set) {
+      await prisma.performanceTarget.create({
+        data: {
+          cycleId: cycle.id, companyId: company.id, employeeCycleId: ec.id, employeeId: emp.id,
+          title: t.title, deliverable: t.deliverable, expectedOutcome: t.expectedOutcome, weight: t.weight,
+          dueDate: d(lastDay - 4, true),
+          assignedById: emp.reportingManagerId || (ownerEmp ? ownerEmp.id : null),
+          status: 'ASSIGNED',
+        },
+      });
+    }
+    perfCreated++;
+  }
+  console.log(`  Performance targets .. ensured (${targetEmps.length} employee(s) × 2 weighted targets, ${perfCreated} newly created)`);
+
+  // Demo progression: first employee has acknowledged + self-assessed already
+  if (targetEmps[0]) {
+    const ec0 = await prisma.performanceEmployeeCycle.findFirst({
+      where: { cycleId: cycle.id, employeeId: targetEmps[0].id },
+    });
+    if (ec0 && ec0.status === 'PENDING_ACKNOWLEDGEMENT') {
+      const targets0 = await prisma.performanceTarget.findMany({ where: { employeeCycleId: ec0.id } });
+      const ackAt = new Date();
+      for (const t of targets0) {
+        await prisma.performanceTarget.update({
+          where: { id: t.id },
+          data: {
+            status: 'SELF_ASSESSED',
+            acknowledgedAt: ackAt,
+            selfSubmittedAt: ackAt,
+            selfStatus: 'COMPLETED',
+            selfAchievementPct: 85,
+            selfRemarks: 'Delivered as planned, minor spill-over to next week.',
+          },
+        });
+      }
+      await prisma.performanceEmployeeCycle.update({
+        where: { id: ec0.id },
+        data: { status: 'SELF_ASSESSED', selfSubmittedAt: ackAt },
+      });
+      console.log(`  Performance demo ..... progressed (${targetEmps[0].employeeCode} acknowledged + self-assessed — ready for officer review)`);
+    }
+  }
 }
 
 /**

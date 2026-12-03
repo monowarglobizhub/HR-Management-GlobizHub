@@ -188,6 +188,14 @@ model Company {
   salaryRevisions      SalaryRevisionHistory[]
   expenseClaims        ExpenseClaim[]
 
+  // Monthly Target & Performance Review module
+  performanceCycles            PerformanceCycle[]            @relation("PerformanceCycles")
+  performanceEmployeeCycles    PerformanceEmployeeCycle[]    @relation("PerformanceEmployeeCycles")
+  performanceTargets           PerformanceTarget[]           @relation("PerformanceTargets")
+  performanceApprovalTemplates PerformanceApprovalTemplate[] @relation("PerformanceApprovalTemplates")
+  performanceApprovalSteps     PerformanceApprovalStep[]     @relation("PerformanceApprovalSteps")
+  performanceQueries           PerformanceQuery[]            @relation("PerformanceQueries")
+
   @@index([status, createdAt])
   @@index([subscription, status])
 }
@@ -220,6 +228,10 @@ model Employee {
   // (direct assignment; falls back to the department's branch when unset)
   branchId     String?
   branch       Branch?    @relation(fields: [branchId], references: [id])
+  // Per-user branch access: [] = unrestricted (admins see every branch);
+  // otherwise the user may only view data for these branches. Checked BEFORE
+  // module permissions on every branch-scoped API.
+  branchAccess String[]   @default([])
 
   company     Company      @relation(fields: [companyId], references: [id], onDelete: Cascade)
   attendances Attendance[]
@@ -373,6 +385,18 @@ model Employee {
   // Platform Support
   createdSupportTickets      SupportTicket[]          @relation("TicketCreator")
   salaryRevisions            SalaryRevisionHistory[]
+
+  // Monthly Target & Performance Review module
+  performanceCyclesAsSubject  PerformanceEmployeeCycle[]        @relation("PerformanceEmployeeCycles")
+  performanceCyclesAsOfficer  PerformanceEmployeeCycle[]        @relation("PerformanceReportingOfficer")
+  performanceTargets          PerformanceTarget[]               @relation("PerformanceTargets")
+  performanceTargetsAssigned  PerformanceTarget[]               @relation("PerformanceTargetsAssigned")
+  performanceTargetsReviewed  PerformanceTarget[]               @relation("PerformanceTargetsReviewed")
+  performanceTemplateSteps    PerformanceApprovalTemplateStep[] @relation("PerformanceTemplateStepApprover")
+  performanceStepsAsApprover  PerformanceApprovalStep[]         @relation("PerformanceStepApprover")
+  performanceQueriesRaised    PerformanceQuery[]                @relation("PerformanceQueriesRaised")
+  performanceQueriesResponded PerformanceQuery[]                @relation("PerformanceQueriesResponded")
+  performanceQueriesEscalated PerformanceQuery[]                @relation("PerformanceQueriesEscalated")
 
   // Unified identity hub (one row per person in the platform-wide User table)
   userId String? @unique
@@ -546,6 +570,13 @@ model CompanySettings {
   themeColor String? @default("#10b981") // Default emerald
   payslipHeaderUrl String?
   overtimeIncludesShiftSwaps Boolean @default(false)
+
+  // --- Report auto-email (uses the company SMTP settings) ---
+  reportEmailEnabled    Boolean   @default(false)
+  reportEmailFrequency  String    @default("WEEKLY") // DAILY | WEEKLY | MONTHLY | OFF
+  reportEmailRecipients String? // comma-separated emails; fallback: officialEmail
+  reportEmailBranchId   String? // optional branch scope for the emailed summary
+  reportEmailLastSentAt DateTime?
 
   // --- Employee ID Format Configuration ---
   employeeIdFormat  String? @default("{PREFIX}-{DEPT}-{NUMBER}")
@@ -767,6 +798,9 @@ model Branch {
   // Branch Head — approves leaves / administrative requests for this branch.
   headEmployeeId String?
   headEmployee   Employee? @relation("BranchHead", fields: [headEmployeeId], references: [id], onDelete: SetNull)
+
+  // Branch-specific holidays (plus org-wide ones with branchId = null)
+  holidays Holiday[] @relation("BranchHolidays")
   departments Department[]
   employees   Employee[]
   currentPositionChanges  EmployeePositionChange[] @relation("CurrentBranchPositionChanges")
@@ -987,15 +1021,19 @@ model Holiday {
   id        String  @id @default(uuid())
   companyId String
   company   Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  // null = applies to the whole organisation (HQ-default); otherwise branch-specific
+  branchId String?
+  branch   Branch? @relation("BranchHolidays", fields: [branchId], references: [id], onDelete: Cascade)
 
   name String // e.g., "Christmas", "Diwali", "New Year"
   date DateTime
-  type String   @default("NATIONAL") // NATIONAL, REGIONAL, COMPANY
+  type String   @default("NATIONAL") // NATIONAL, REGIONAL, COMPANY, RESTRICTED, CUSTOM
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  @@unique([companyId, date]) // A company can't have two holidays on the exact same day
+  @@unique([companyId, date, branchId])
+  @@index([companyId, branchId])
 }
 
 // ==========================================
@@ -3847,6 +3885,258 @@ model AppraisalOutcome {
   updatedAt         DateTime              @updatedAt
 
   @@index([reviewId])
+}
+
+// ==========================================
+// MONTHLY TARGET ASSIGNMENT & PERFORMANCE REVIEW
+// Reporting Officers assign measurable targets each month; employees
+// acknowledge + self-assess; officers verify and score; an OPEN approval
+// chain (template-driven: worker -> supervisor -> technical manager ->
+// production manager -> General Manager -> Director/MD) signs off;
+// approved results lock and go to Accounts for salary processing.
+// Every operation has its own individual date window (cycle defaults +
+// per-employee overrides), every transition is audited, and reminders
+// are sent as deadlines approach.
+// ==========================================
+
+enum PerformanceCycleStatus {
+  DRAFT
+  ACTIVE
+  CLOSED
+  CANCELLED
+}
+
+enum PerformanceTargetStatus {
+  ASSIGNED
+  ACKNOWLEDGED
+  SELF_ASSESSED
+  REVIEWED
+}
+
+enum PerformanceEmployeeStatus {
+  PENDING_ACKNOWLEDGEMENT
+  SELF_ASSESSMENT_PENDING
+  SELF_ASSESSED
+  UNDER_REVIEW
+  REVIEWED
+  APPROVED
+  LOCKED
+}
+
+enum PerformanceApprovalStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+enum PerformanceQueryStatus {
+  OPEN
+  RESOLVED
+  ESCALATED
+}
+
+model PerformanceCycle {
+  id        String                 @id @default(uuid())
+  companyId String
+  company   Company                @relation("PerformanceCycles", fields: [companyId], references: [id], onDelete: Cascade)
+  name      String
+  month     Int // 1-12
+  year      Int
+  status    PerformanceCycleStatus @default(DRAFT)
+
+  // Individual date per operation (company-wide defaults)
+  assignmentStart         DateTime // officers can start assigning targets
+  assignmentDeadline      DateTime
+  acknowledgementDeadline DateTime
+  selfAssessmentStart     DateTime
+  selfAssessmentDeadline  DateTime
+  officerReviewDeadline   DateTime
+  queryWindowStart        DateTime
+  queryWindowEnd          DateTime
+  approvalDeadline        DateTime
+  closureDate             DateTime
+
+  lockedAt              DateTime?
+  forwardedToAccountsAt DateTime?
+  createdBy             String?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  targets        PerformanceTarget[]
+  employeeCycles PerformanceEmployeeCycle[]
+  queries        PerformanceQuery[]
+
+  @@unique([companyId, month, year])
+  @@index([companyId, status])
+}
+
+model PerformanceEmployeeCycle {
+  id         String           @id @default(uuid())
+  cycleId    String
+  cycle      PerformanceCycle @relation(fields: [cycleId], references: [id], onDelete: Cascade)
+  companyId  String
+  company    Company          @relation("PerformanceEmployeeCycles", fields: [companyId], references: [id], onDelete: Cascade)
+  employeeId String
+  employee   Employee         @relation("PerformanceEmployeeCycles", fields: [employeeId], references: [id], onDelete: Cascade)
+
+  status PerformanceEmployeeStatus @default(PENDING_ACKNOWLEDGEMENT)
+
+  // Per-employee individual date overrides (null = fall back to cycle)
+  acknowledgementDeadlineOverride DateTime?
+  selfAssessmentDeadlineOverride  DateTime?
+  officerReviewDeadlineOverride   DateTime?
+
+  reportingOfficerId String?
+  reportingOfficer   Employee? @relation("PerformanceReportingOfficer", fields: [reportingOfficerId], references: [id])
+
+  finalScore     Float? // weighted 0-100
+  finalRating    String? // band label e.g. A / B / C
+  officerRemarks String?  @db.Text
+  salaryInputs   Json? // performance-linked salary inputs for Accounts
+
+  selfSubmittedAt DateTime?
+  reviewedAt      DateTime?
+  approvedAt      DateTime?
+  lockedAt        DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  targets   PerformanceTarget[]
+  approvals PerformanceApprovalStep[]
+  queries   PerformanceQuery[]
+
+  @@unique([cycleId, employeeId])
+  @@index([companyId, status])
+}
+
+model PerformanceTarget {
+  id              String                   @id @default(uuid())
+  cycleId         String
+  cycle           PerformanceCycle         @relation(fields: [cycleId], references: [id], onDelete: Cascade)
+  employeeCycleId String
+  employeeCycle   PerformanceEmployeeCycle @relation(fields: [employeeCycleId], references: [id], onDelete: Cascade)
+  companyId       String
+  company         Company                  @relation("PerformanceTargets", fields: [companyId], references: [id], onDelete: Cascade)
+  employeeId      String
+  employee        Employee                 @relation("PerformanceTargets", fields: [employeeId], references: [id], onDelete: Cascade)
+
+  title           String
+  deliverable     String?   @db.Text
+  expectedOutcome String?   @db.Text
+  weight          Int       @default(20) // percentage weight
+  dueDate         DateTime?
+  assignedById    String?
+  assignedBy      Employee? @relation("PerformanceTargetsAssigned", fields: [assignedById], references: [id])
+  assignedAt      DateTime  @default(now())
+
+  status              PerformanceTargetStatus @default(ASSIGNED)
+  acknowledgedAt      DateTime?
+  acknowledgementNote String?                 @db.Text
+
+  // Employee self-assessment
+  selfStatus         String? // COMPLETED | IN_PROGRESS | NOT_STARTED | BLOCKED
+  selfAchievementPct Float?
+  selfRemarks        String? @db.Text
+  selfEvidenceUrl    String?
+  selfSubmittedAt    DateTime?
+
+  // Reporting Officer review
+  reviewScore    Float? // 0-100 final score for this target
+  reviewComments String? @db.Text
+  adjustmentNote String? @db.Text // required when score differs from self-assessment
+  reviewedById   String?
+  reviewedBy     Employee? @relation("PerformanceTargetsReviewed", fields: [reviewedById], references: [id])
+  reviewedAt     DateTime?
+
+  queries PerformanceQuery[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([cycleId, employeeId])
+  @@index([employeeCycleId])
+}
+
+model PerformanceApprovalTemplate {
+  id            String  @id @default(uuid())
+  companyId     String
+  company       Company @relation("PerformanceApprovalTemplates", fields: [companyId], references: [id], onDelete: Cascade)
+  name          String // "Factory Worker chain", "Manager chain"
+  appliesToRole String? // optional EmployeeRole filter, e.g. EMPLOYEE (worker)
+  isDefault     Boolean @default(false)
+
+  steps PerformanceApprovalTemplateStep[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([companyId, name])
+}
+
+model PerformanceApprovalTemplateStep {
+  id         String                      @id @default(uuid())
+  templateId String
+  template   PerformanceApprovalTemplate @relation(fields: [templateId], references: [id], onDelete: Cascade)
+  level      Int // 1..n in approval order
+  label      String // "Supervisor", "Technical Manager", "Production Manager", "General Manager", "Director/MD"
+  // How the approver is resolved per employee:
+  // REPORTING_MANAGER | SPECIFIC_EMPLOYEE | DEPARTMENT_HEAD | BRANCH_HEAD | COMPANY_HEAD
+  approverType       String
+  approverEmployeeId String?
+  approverEmployee   Employee? @relation("PerformanceTemplateStepApprover", fields: [approverEmployeeId], references: [id])
+  isFinal            Boolean   @default(false) // final authority (GM for a worker, MD at the top)
+
+  @@unique([templateId, level])
+}
+
+model PerformanceApprovalStep {
+  id              String                    @id @default(uuid())
+  employeeCycleId String
+  employeeCycle   PerformanceEmployeeCycle  @relation(fields: [employeeCycleId], references: [id], onDelete: Cascade)
+  companyId       String
+  company         Company                   @relation("PerformanceApprovalSteps", fields: [companyId], references: [id], onDelete: Cascade)
+  level           Int
+  label           String
+  approverId      String
+  approver        Employee                  @relation("PerformanceStepApprover", fields: [approverId], references: [id])
+  status          PerformanceApprovalStatus @default(PENDING)
+  comments        String?                   @db.Text
+  actedAt         DateTime?
+  isFinal         Boolean                   @default(false)
+
+  createdAt DateTime @default(now())
+
+  @@unique([employeeCycleId, level])
+  @@index([companyId, status])
+}
+
+model PerformanceQuery {
+  id              String                   @id @default(uuid())
+  cycleId         String
+  cycle           PerformanceCycle         @relation(fields: [cycleId], references: [id], onDelete: Cascade)
+  employeeCycleId String
+  employeeCycle   PerformanceEmployeeCycle @relation(fields: [employeeCycleId], references: [id], onDelete: Cascade)
+  companyId       String
+  company         Company                  @relation("PerformanceQueries", fields: [companyId], references: [id], onDelete: Cascade)
+  targetId        String?
+  target          PerformanceTarget?       @relation(fields: [targetId], references: [id], onDelete: SetNull)
+  raisedById      String
+  raisedBy        Employee                 @relation("PerformanceQueriesRaised", fields: [raisedById], references: [id])
+  text            String                   @db.Text
+  status          PerformanceQueryStatus   @default(OPEN)
+  response        String?                  @db.Text
+  respondedById   String?
+  respondedBy     Employee?                @relation("PerformanceQueriesResponded", fields: [respondedById], references: [id])
+  resolvedAt      DateTime?
+  escalatedToId   String? // next authority in the chain when unresolved
+  escalatedTo     Employee?                @relation("PerformanceQueriesEscalated", fields: [escalatedToId], references: [id])
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([cycleId, status])
+  @@index([employeeCycleId])
 }
 
 // ==========================================

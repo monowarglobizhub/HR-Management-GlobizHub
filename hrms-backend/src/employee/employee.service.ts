@@ -22,6 +22,7 @@ import { AuditService } from '../audit/audit.service';
 import { generateDepartmentScopedEmployeeCode } from './utils/employee-code.util';
 import { SubscriptionLimitsService } from '../platform/subscriptions/subscription-limits.service';
 import { PlatformSettingsService } from '../platform/settings/platform-settings.service';
+import { branchScopeChunk, loadViewer } from '../common/branch-access.util';
 
 const SENSITIVE_FIELDS = [
   'bankName',
@@ -70,8 +71,13 @@ export class EmployeeService {
     );
   }
 
-  async findAllByCompany(companyId: string, query?: QueryEmployeesDto) {
+  async findAllByCompany(companyId: string, query?: QueryEmployeesDto, viewerId?: string) {
     const where: any = { companyId };
+    // Per-user branch access is checked BEFORE module permissions: restricted
+    // viewers only ever see rows inside their allowed branch set.
+    const viewer = await loadViewer(this.prisma, viewerId);
+    const scopeChunk = branchScopeChunk(viewer, query?.branchId);
+    if (scopeChunk) where.AND = [...(where.AND ?? []), scopeChunk];
 
     // 1. Employment Status Filter (defaults to all if 'ALL' or empty, else filters by status)
     if (query?.status && query.status.toUpperCase() !== 'ALL') {
@@ -87,29 +93,24 @@ export class EmployeeService {
       where.departmentId = query.departmentId;
     }
 
-    // 2b. BRANCH-WISE filtering: employees whose department belongs to a branch
-    if (query?.branchId && query.branchId !== 'all') {
-      // BRANCH IS THE ROOT — match the direct assignment OR the department's
-      // branch (covers employees created before the direct link existed)
-      where.OR = [
-        { branchId: query.branchId },
-        { department: { branchId: query.branchId } },
-      ];
-    }
-
     // 3. Role Filter
     if (query?.role && query.role !== 'all') {
       where.role = query.role;
     }
 
-    // 4. Search Filter (first name, last name, email, employee code)
+    // 4. Search Filter — AND-chunk so it never clobbers the branch scope
     if (query?.search && query.search.trim()) {
       const term = query.search.trim();
-      where.OR = [
-        { firstName: { contains: term, mode: 'insensitive' } },
-        { lastName: { contains: term, mode: 'insensitive' } },
-        { email: { contains: term, mode: 'insensitive' } },
-        { employeeCode: { contains: term, mode: 'insensitive' } },
+      where.AND = [
+        ...(where.AND ?? []),
+        {
+          OR: [
+            { firstName: { contains: term, mode: 'insensitive' } },
+            { lastName: { contains: term, mode: 'insensitive' } },
+            { email: { contains: term, mode: 'insensitive' } },
+            { employeeCode: { contains: term, mode: 'insensitive' } },
+          ],
+        },
       ];
     }
 
@@ -689,6 +690,11 @@ export class EmployeeService {
       (restDto as any).employeeCode = targetEmployeeCode;
     }
     // BRANCH IS THE ROOT — ''/null clears, otherwise a validated company branch
+    if (dto.branchAccess !== undefined) {
+      (restDto as any).branchAccess = Array.isArray(dto.branchAccess)
+        ? dto.branchAccess.filter((b) => typeof b === 'string')
+        : [];
+    }
     if (dto.branchId !== undefined) {
       (restDto as any).branchId =
         dto.branchId === null || dto.branchId === ''

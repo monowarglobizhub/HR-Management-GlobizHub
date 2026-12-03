@@ -30,6 +30,7 @@ import {
 } from "@/components/ui/dialog";
 import { useToast } from "@/components/ToastProvider";
 import api from "@/lib/api";
+import ReportsAutoEmailCard from "./ReportsAutoEmailCard";
 
 interface SmtpState {
   configured: boolean;
@@ -459,6 +460,8 @@ export default function EmailSettingsTab() {
           </div>
         </CardContent>
       </Card>
+
+      <ReportsAutoEmailCard />
 
       {/* Templates */}
       <Card>

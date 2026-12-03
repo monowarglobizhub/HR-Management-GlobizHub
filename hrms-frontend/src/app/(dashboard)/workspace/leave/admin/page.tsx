@@ -75,11 +75,16 @@ export default function AdminLeaveApprovalPage() {
   };
 
   const handleConfirmReject = () => {
+    if (!rejectionReason.trim()) {
+      // CLAUSE: rejections must carry a reason (also enforced server-side)
+      alert("A rejection reason is required — tell the employee why.");
+      return;
+    }
     if (rejectTargetId) {
       statusMutation.mutate({
         id: rejectTargetId,
         status: "REJECTED",
-        rejectionReason: rejectionReason.trim() || undefined,
+        rejectionReason: rejectionReason.trim(),
       });
     }
   };
@@ -160,6 +165,12 @@ export default function AdminLeaveApprovalPage() {
                     <TableCell className="text-right space-x-2">
                       {req.status === 'PENDING' && (
                         <>
+                          {(req as any).employeeId === (user as any)?.id ? (
+                            <span className="text-[11px] text-amber-600" title="Self-approval is not allowed: your own request goes to your higher authority (reporting manager / HR) for approval or rejection with a reason.">
+                              Escalated to your higher authority
+                            </span>
+                          ) : (
+                            <>
                           <Button 
                             size="sm" 
                             className="bg-emerald-500 hover:bg-emerald-600 text-white h-8 px-3"
@@ -177,6 +188,8 @@ export default function AdminLeaveApprovalPage() {
                           >
                             <X className="w-4 h-4 mr-1" /> Reject
                           </Button>
+                            </>
+                          )}
                         </>
                       )}
                     </TableCell>

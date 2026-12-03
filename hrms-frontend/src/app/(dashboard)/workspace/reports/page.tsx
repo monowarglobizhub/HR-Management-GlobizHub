@@ -17,6 +17,7 @@ import {
   CalendarClock,
   Receipt,
   AlarmClock,
+  Mail,
 } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -266,6 +267,10 @@ function ReportsPageInner() {
   const [repMonth, setRepMonth] = useState(String(now.getMonth() + 1));
   const [repYear, setRepYear] = useState(String(now.getFullYear()));
   const [repBranchId, setRepBranchId] = useState<string>(selectedBranchId || "all");
+  // Follow the navbar branch selector (date filter first, branch second)
+  useEffect(() => {
+    setRepBranchId(selectedBranchId || "all");
+  }, [selectedBranchId]);
   const [expStatus, setExpStatus] = useState("all");
   const [expandedLateId, setExpandedLateId] = useState<string | null>(null);
 
@@ -280,11 +285,11 @@ function ReportsPageInner() {
   });
 
   const periodParams = useMemo(
-    () =>
-      period === "custom"
-        ? { from: customFrom, to: customTo }
-        : {},
-    [period, customFrom, customTo],
+    () => ({
+      ...(period === "custom" ? { from: customFrom, to: customTo } : {}),
+      ...(repBranchId !== "all" ? { branchId: repBranchId } : {}),
+    }),
+    [period, customFrom, customTo, repBranchId],
   );
 
   const load = useCallback(async () => {
@@ -672,6 +677,29 @@ function ReportsPageInner() {
         </Card>
       )}
 
+      {/* Branch filter for period-based reports (month reports have their own) */}
+      {!isNewDataset && (
+        <Card>
+          <CardContent className="p-4 flex flex-wrap items-end gap-3">
+            <div className="space-y-1.5">
+              <label className="text-xs font-semibold text-muted-foreground">Branch (or All)</label>
+              <Select value={repBranchId} onValueChange={(val) => setRepBranchId(val || "all")}>
+                <SelectTrigger className="w-[220px]">
+                  <SelectValue placeholder="Branch" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All Branches (overall)</SelectItem>
+                  {(branches || []).map((b: any) => (
+                    <SelectItem key={b.id} value={b.id}>{b.name}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <p className="text-xs text-muted-foreground pb-2">Period/date filter first, then branch — reports can be branch-specific or overall.</p>
+          </CardContent>
+        </Card>
+      )}
+
       {/* Summary cards */}
       {summary && !isNewDataset && (
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
@@ -713,10 +741,31 @@ function ReportsPageInner() {
           </span>
           <span className="text-muted-foreground"> — {isNewDataset ? monthLabel : rangeLabel}</span>
           <p className="text-[11px] text-muted-foreground mt-0.5">
-            {DATASETS.find((d) => d.key === dataset)?.description} • Rendered with your logo, legal name, address and GSTIN from Settings.
+            {DATASETS.find((d) => d.key === dataset)?.description} • PDFs carry your org name, branch, generation time and “Powered by GlobizHR” with page numbers.
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {dataset === "attendance" && !isNewDataset && (
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={exporting === "email"}
+              onClick={async () => {
+                setExporting("email");
+                try {
+                  const r = await reportsApi.emailNow(repBranchId !== "all" ? repBranchId : undefined);
+                  toast({ title: `Attendance summary emailed`, description: `${(r.sentTo || []).length} recipient(s) · ${r.branch} · ${r.range}` });
+                } catch (e: any) {
+                  toast({ title: "Email failed", description: e?.response?.data?.message ?? e?.message ?? "Check Settings → Email SMTP + recipients", variant: "destructive" });
+                } finally {
+                  setExporting(null);
+                }
+              }}
+            >
+              {exporting === "email" ? <Loader2 className="h-4 w-4 animate-spin mr-1.5" /> : <Mail className="h-4 w-4 mr-1.5" />}
+              Email now
+            </Button>
+          )}
           {isNewDataset ? (
             <>
               <Button variant="outline" size="sm" disabled={!!exporting} onClick={() => doExport("csv")}>
@@ -746,6 +795,27 @@ function ReportsPageInner() {
           )}
         </div>
       </div>
+
+      {/* ==================== Attendance summary chips ==================== */}
+      {dataset === "attendance" && !isNewDataset && tables.length > 0 && (() => {
+        const rows: any[] = (tables[0]?.rows as any[]) ?? [];
+        const employees = rows.length;
+        const present = rows.reduce((a, r) => a + Number(r.present || 0), 0);
+        const absent = rows.reduce((a, r) => a + Number(r.absent || 0), 0);
+        const late = rows.reduce((a, r) => a + Number(r.late || 0), 0);
+        const avgRate = employees
+          ? Math.round(rows.reduce((a, r) => a + parseFloat(String(r.attendanceRate ?? "0")) || 0, 0) / employees)
+          : 0;
+        return (
+          <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-5 gap-3">
+            <SummaryChip label="Employees" value={employees} />
+            <SummaryChip label="Present days" value={present} />
+            <SummaryChip label="Absent days" value={absent} />
+            <SummaryChip label="Late arrivals" value={late} />
+            <SummaryChip label="Avg attendance" value={`${avgRate}%`} />
+          </div>
+        );
+      })()}
 
       {/* ==================== NEW: Late Arrival report ==================== */}
       {dataset === "late" && (

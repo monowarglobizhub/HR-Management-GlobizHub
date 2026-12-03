@@ -3,6 +3,7 @@ import {
   Controller,
   Get,
   Post,
+  Put,
   Body,
   Patch,
   Param,
@@ -241,14 +242,32 @@ export class LeaveController {
   }
 
   @Get('holidays')
-  async getHolidays(@Request() req) {
-    return this.leaveService.getHolidays(req.user.companyId);
+  async getHolidays(@Request() req, @Query('branchId') branchId?: string) {
+    return this.leaveService.getHolidays(req.user.companyId, branchId, req.user.sub);
   }
 
   @Post('holidays')
   @RequirePermissions('leave.manage')
   async addHoliday(@Request() req, @Body() body: any) {
     return this.leaveService.addHoliday(req.user.companyId, body, req.user.sub);
+  }
+
+  @Put('holidays/:id')
+  @RequirePermissions('leave.manage')
+  async updateHoliday(@Request() req, @Param('id') id: string, @Body() body: any) {
+    return this.leaveService.updateHoliday(req.user.companyId, id, body, req.user.sub);
+  }
+
+  @Post('holidays/import')
+  @RequirePermissions('leave.manage')
+  async importHolidays(@Request() req, @Body() body: any) {
+    return this.leaveService.importHolidays(req.user.companyId, body.rows, req.user.sub);
+  }
+
+  @Post('holidays/copy')
+  @RequirePermissions('leave.manage')
+  async copyHolidays(@Request() req, @Body() body: any) {
+    return this.leaveService.copyHolidays(req.user.companyId, body, req.user.sub);
   }
 
   @Delete('holidays/:id')

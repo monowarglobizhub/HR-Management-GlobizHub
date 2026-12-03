@@ -7,7 +7,7 @@
 import { useMemo, useState } from "react";
 
 interface MiniCalendarProps {
-  holidays?: Array<{ date: string | Date; name?: string }>;
+  holidays?: Array<{ date: string | Date; name?: string; type?: string; branchId?: string | null; branch?: { name?: string } | null }>;
   leaveDates?: Array<string | Date>;
   className?: string;
 }
@@ -24,7 +24,16 @@ export default function MiniCalendar({ holidays = [], leaveDates = [], className
   const [viewYear, setViewYear] = useState(today.getFullYear());
   const [viewMonth, setViewMonth] = useState(today.getMonth()); // 0-based
 
-  const holidayKeys = useMemo(() => new Map(holidays.map((h) => [toKey(h.date), h.name || "Holiday"])), [holidays]);
+  const holidayKeys = useMemo(
+    () =>
+      new Map(
+        holidays.map((h) => [
+          toKey(h.date),
+          `${h.name || "Holiday"}${h.type ? ` · ${h.type}` : ""}${h.branchId ? ` · ${h.branch?.name ?? "Branch"}` : " · Organisation-wide"}`,
+        ]),
+      ),
+    [holidays],
+  );
   const leaveKeys = useMemo(() => new Set(leaveDates.map((d) => toKey(d))), [leaveDates]);
 
   const firstDay = new Date(viewYear, viewMonth, 1);
@@ -111,12 +120,16 @@ export default function MiniCalendar({ holidays = [], leaveDates = [], className
         })}
       </div>
 
+      <div className="mt-3 pt-2 border-t border-border">
+        <a href="/workspace/settings/holidays" className="text-[11px] text-primary hover:underline">Full calendar →</a>
+      </div>
+
       {monthHolidays.length > 0 && (
-        <div className="mt-3 pt-2 border-t border-border space-y-1">
+        <div className="mt-1 space-y-1">
           {monthHolidays.map((h, i) => (
             <div key={i} className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
               <span className="h-1.5 w-1.5 rounded-full bg-destructive" />
-              <span className="truncate">
+              <span className="truncate" title={`${h.name || "Holiday"}${h.type ? ` · ${h.type}` : ""}${h.branchId ? ` · ${h.branch?.name ?? "Branch"}` : " · Organisation-wide"}`}>
                 {new Date(h.date).toLocaleDateString("en-IN", { day: "numeric", month: "short" })} — {h.name || "Holiday"}
               </span>
             </div>

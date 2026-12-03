@@ -22,19 +22,29 @@ export default function HeaderBranchControl() {
     | { id: string; name: string; isHeadquarters?: boolean }
     | undefined;
 
-  const { data: branches = [] } = useQuery({
+  const { data: allBranches = [] } = useQuery({
     queryKey: ["headerBranches"],
     queryFn: () => organizationApi.getBranches(),
     staleTime: 5 * 60 * 1000,
     enabled: isAdminish,
   });
 
+  // Branch-first permissions: a user with branchAccess set may only see (and
+  // therefore select) those branches. [] = unrestricted (admins).
+  const branchAccess: string[] = (user as any)?.branchAccess ?? [];
+  const unrestricted =
+    ["SUPER_ADMIN", "OWNER", "HR_HEAD"].includes((user as any)?.role) ||
+    branchAccess.length === 0;
+  const branches = unrestricted
+    ? allBranches
+    : allBranches.filter((b: any) => branchAccess.includes(b.id));
+
   // EMPLOYEE (and other non-admin roles): show own branch chip
   if (!isAdminish) {
     if (!myBranch) return null;
     return (
       <span
-        className="hidden xl:inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-muted text-muted-foreground text-[11px] font-medium border border-border max-w-[180px]"
+        className="hidden lg:inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-muted text-muted-foreground text-[11px] font-medium border border-border max-w-[180px]"
         title={`Branch: ${myBranch.name}`}
       >
         <Building2 className="h-3 w-3 shrink-0" />
@@ -45,7 +55,7 @@ export default function HeaderBranchControl() {
 
   // ADMIN / HR / MANAGER: branch selector driving branch-wise views
   return (
-    <span className="hidden xl:inline-flex items-center rounded-md bg-muted border border-border text-[11px] font-medium overflow-hidden">
+    <span className="hidden lg:inline-flex items-center rounded-md bg-muted border border-border text-[11px] font-medium overflow-hidden">
       <span className="inline-flex items-center gap-1 px-2 py-0.5 text-primary">
         <Network className="h-3 w-3" />
       </span>

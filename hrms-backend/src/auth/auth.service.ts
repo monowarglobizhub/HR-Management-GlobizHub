@@ -1374,7 +1374,7 @@ export class AuthService {
     //    (security guards, field workers) log in with credentials issued by
     //    the admin (#11).
     const identifier = email.trim();
-    const user = await this.prisma.employee.findFirst({
+    let user = await this.prisma.employee.findFirst({
       where: {
         OR: [
           { email: { equals: normalizedEmail, mode: 'insensitive' } },
@@ -1394,6 +1394,49 @@ export class AuthService {
         },
       },
     });
+
+    // Registered MOBILE NUMBER as a login identifier — the number on record
+    // is kept and matched digit-normalised: +91 prefixes, spaces and dashes
+    // are tolerated on either side (suffix match in both directions). An
+    // ambiguous match asks the user for a more specific identifier.
+    if (!user) {
+      const digits = identifier.replace(/\D/g, '');
+      if (digits.length >= 10) {
+        const rows = await this.prisma
+          .$queryRaw<{ id: string }[]>`
+            SELECT "id" FROM "Employee"
+            WHERE "phone" IS NOT NULL
+              AND LENGTH(regexp_replace("phone", '[^0-9]', '', 'g')) >= 10
+              AND (
+                regexp_replace("phone", '[^0-9]', '', 'g') LIKE ${'%' + digits}
+                OR RIGHT(${digits}, LENGTH(regexp_replace("phone", '[^0-9]', '', 'g'))) =
+                   regexp_replace("phone", '[^0-9]', '', 'g')
+              )
+            LIMIT 2`
+          .catch(() => [] as { id: string }[]);
+        if (rows.length > 1) {
+          throw new UnauthorizedException(
+            'Multiple accounts share this mobile number — please log in with your email or employee ID',
+          );
+        }
+        if (rows.length === 1) {
+          user = await this.prisma.employee.findUnique({
+            where: { id: rows[0].id },
+            include: {
+              company: {
+                select: {
+                  id: true,
+                  name: true,
+                  status: true,
+                  subscription: true,
+                  onboardingCompleted: true,
+                },
+              },
+            },
+          });
+        }
+      }
+    }
     if (!user) throw new UnauthorizedException('Invalid credentials');
     let isMatch = await bcrypt.compare(pass, user.password);
     if (!isMatch && user.email) {
@@ -1556,6 +1599,9 @@ export class AuthService {
         isFieldStaff: true,
         // BRANCH IS THE ROOT — direct branch assignment on the profile
         branch: { select: { id: true, name: true, isHeadquarters: true } },
+        // Branch-first permissions: the branch selector in the UI is built
+        // from this list (empty = unrestricted, admins see every branch)
+        branchAccess: true,
         department: {
           select: {
             id: true,
@@ -1817,8 +1863,16 @@ export class AuthService {
       where: { id: employeeId },
       select: {
         designation: true,
+        role: true,
+        branchId: true,
+        branchAccess: true,
       },
     });
-    return { designation: employee?.designation || null };
+    return {
+      designation: employee?.designation || null,
+      role: employee?.role || null,
+      ownBranchId: employee?.branchId || null,
+      branchAccess: employee?.branchAccess ?? [],
+    };
   }
 }

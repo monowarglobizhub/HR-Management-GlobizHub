@@ -90,14 +90,15 @@ export class EmailService implements OnModuleInit {
     throwOnError?: boolean;
     /** company-scoped emails try the tenant's own SMTP first */
     preferTenantSmtp?: boolean;
+    attachments?: Array<{ filename: string; content: Buffer }>;
   }): Promise<boolean> {
-    const { from, to, subject, html, type, companyId, throwOnError, preferTenantSmtp } = params;
+    const { from, to, subject, html, type, companyId, throwOnError, preferTenantSmtp, attachments } = params;
 
     // ---- 1. Tenant SMTP (business's own sender identity) ----
     if (preferTenantSmtp && companyId) {
       const tenant = await this.smtp.getTenantSettings(companyId);
       if (tenant) {
-        const r = await this.smtp.trySend(tenant, { to, subject, html });
+        const r = await this.smtp.trySend(tenant, { to, subject, html, attachments });
         if (r.ok) {
           await this.logEmail(to, subject, type, 'SENT', undefined, companyId);
           return true;
@@ -230,6 +231,38 @@ export class EmailService implements OnModuleInit {
       await this.logEmail(to, params.fallbackSubject || key, key, 'FAILED', String(e?.message || e), companyId);
       return false;
     }
+  }
+
+  /**
+   * Ad-hoc tenant email used by the scheduled reports — tenant SMTP first
+   * (the company's own sender identity), platform SMTP / Resend as fallback.
+   */
+  async sendReportEmail(params: {
+    companyId: string;
+    to: string[];
+    subject: string;
+    html: string;
+    attachments?: Array<{ filename: string; content: Buffer }>;
+  }): Promise<{ ok: boolean; error?: string }> {
+    const results = await Promise.all(
+      params.to.map((to) =>
+        this.deliver({
+          from: this.fromEmail(),
+          to,
+          subject: params.subject,
+          html: params.html,
+          type: 'REPORT',
+          companyId: params.companyId,
+          preferTenantSmtp: true,
+          attachments: params.attachments,
+        }).then((ok) => ({ ok, to })),
+      ),
+    );
+    const failed = results.filter((r) => !r.ok);
+    if (failed.length === params.to.length) {
+      return { ok: false, error: 'All recipients failed — check SMTP settings' };
+    }
+    return { ok: true, error: failed.length ? `${failed.length}/${params.to.length} failed` : undefined };
   }
 
   private async resolveCompanyName(companyId: string, hint?: string): Promise<string> {

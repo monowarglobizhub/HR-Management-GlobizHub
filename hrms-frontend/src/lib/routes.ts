@@ -28,6 +28,7 @@ export const WORKSPACE_ROUTE_RULES: RouteRule[] = [
   // ----- Settings (most specific first conceptually; matching is longest-prefix) -----
   { prefix: "/workspace/settings/billing", adminOnly: true },
   { prefix: "/workspace/settings/designations", adminOnly: true },
+  { prefix: "/workspace/settings/user-access", adminOnly: true },
   { prefix: "/workspace/settings", moduleKey: "settings" },
 
   // ----- Workspace console pages -----
@@ -38,6 +39,7 @@ export const WORKSPACE_ROUTE_RULES: RouteRule[] = [
   { prefix: "/workspace/employees", moduleKey: "employees" },
   { prefix: "/workspace/resignation", moduleKey: "resignation" },
   { prefix: "/workspace/outsource", adminOnly: true, moduleKey: "outsource" },
+  { prefix: "/workspace/performance-monthly", moduleKey: "appraisal", planModuleKey: "appraisal" },
   { prefix: "/workspace/attendance/approvals", adminOnly: true },
   { prefix: "/workspace/attendance", moduleKey: "attendance" },
 

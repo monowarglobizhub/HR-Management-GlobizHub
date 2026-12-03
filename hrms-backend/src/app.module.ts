@@ -32,6 +32,7 @@ import { ReportsModule } from './reports/reports.module';
 import { MessagingModule } from './messaging/messaging.module';
 import { AssetModule } from './asset/asset.module';
 import { AppraisalModule } from './appraisal/appraisal.module';
+import { PerformanceModule } from './performance/performance.module';
 import { OutsourceModule } from './outsource/outsource.module';
 import { ExpensesModule } from './expenses/expenses.module';
 
@@ -123,6 +124,7 @@ import { UserModule } from './user/user.module';
     MessagingModule,
     AssetModule,
     AppraisalModule,
+    PerformanceModule,
     ExpensesModule,
   ],
   controllers: [AppController],

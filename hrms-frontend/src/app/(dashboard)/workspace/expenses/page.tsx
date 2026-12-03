@@ -135,7 +135,7 @@ const fmtDate = (d?: string) =>
 
 export default function ExpensesPage() {
   const queryClient = useQueryClient();
-  const { activeRole } = useViewMode();
+  const { activeRole, user } = useViewMode();
   const { selectedBranchId, selectedBranchName } = useBranchStore();
   const { format } = useCurrency();
 
@@ -620,6 +620,11 @@ export default function ExpensesPage() {
                                   setActionComments((prev) => ({ ...prev, [claim.id]: e.target.value }))
                                 }
                               />
+                              {(claim as any).employeeId === (user as any)?.id ? (
+                                <p className="text-[11px] text-amber-600" title="Self-approval is not allowed: your own claim goes to the next approval level (higher authority) for approval or rejection with a reason.">
+                                  Escalated — your higher authority will approve/reject this claim.
+                                </p>
+                              ) : (
                               <div className="flex gap-2">
                                 <Button
                                   size="sm"
@@ -635,14 +640,16 @@ export default function ExpensesPage() {
                                   size="sm"
                                   variant="destructive"
                                   className="h-8"
-                                  disabled={rejectMutation.isPending}
+                                  disabled={rejectMutation.isPending || !(actionComments[claim.id] || "").trim()}
+                                  title="A rejection reason (comment) is required"
                                   onClick={() =>
-                                    rejectMutation.mutate({ id: claim.id, comment: actionComments[claim.id] })
+                                    rejectMutation.mutate({ id: claim.id, comment: (actionComments[claim.id] || "").trim() })
                                   }
                                 >
                                   <X className="w-3.5 h-3.5 mr-1" /> Reject
                                 </Button>
                               </div>
+                              )}
                             </div>
                           </TableCell>
                         </TableRow>

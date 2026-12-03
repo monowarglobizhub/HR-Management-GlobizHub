@@ -1,4 +1,4 @@
-import { IsString, IsEmail, IsOptional, IsEnum, IsBoolean } from 'class-validator';
+import { IsString, IsEmail, IsOptional, IsEnum, IsBoolean, IsArray } from 'class-validator';
 import { EmployeeRole } from '../../../generated/prisma/client'; // Import the strict enum from Prisma!
 
 export class UpdateEmployeeDto {
@@ -58,4 +58,10 @@ export class UpdateEmployeeDto {
   @IsOptional()
   @IsBoolean()
   isFieldStaff?: boolean;
+
+  // Branch-first permissions: [] = unrestricted; otherwise only these branches
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  branchAccess?: string[];
 }

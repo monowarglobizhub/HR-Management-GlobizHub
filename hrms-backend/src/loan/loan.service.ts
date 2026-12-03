@@ -7,6 +7,7 @@ import {
 } from '@nestjs/common';
 import * as crypto from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
+import { assertNotSelfApproval, requireRejectionReason } from '../common/approval-guard';
 import { RazorpayService } from '../platform/billing/razorpay.service';
 import {
   LoanRepaymentDto,
@@ -394,6 +395,8 @@ export class LoanService {
     if (loan.status !== 'PENDING') {
       throw new BadRequestException('Only pending loans can be approved');
     }
+    // CLAUSE: no self-approval — a manager's own loan request escalates.
+    assertNotSelfApproval(actor.id, loan.employeeId, 'loan request');
     const updated = await this.prisma.employeeLoan.update({
       where: { id: loan.id },
       data: {
@@ -415,6 +418,9 @@ export class LoanService {
     if (!['PENDING', 'APPROVED'].includes(loan.status)) {
       throw new BadRequestException('Only pending/approved loans can be rejected');
     }
+    // CLAUSE: no self-approval — and the reason is mandatory.
+    assertNotSelfApproval(actor.id, loan.employeeId, 'loan request');
+    dto.rejectionReason = requireRejectionReason(dto.rejectionReason);
     const updated = await this.prisma.employeeLoan.update({
       where: { id: loan.id },
       data: {

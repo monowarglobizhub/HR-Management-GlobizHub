@@ -485,5 +485,19 @@ export function generateTablePdf(opts: {
     moneyCols: opts.moneyCols,
     footerRow: opts.footerRow,
   });
+
+  // Branded footer on every page: org • generated time • Powered by + page no.
+  const pages = doc.getNumberOfPages();
+  const generated = new Date().toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" });
+  for (let i = 1; i <= pages; i++) {
+    doc.setPage(i);
+    const w = doc.internal.pageSize.getWidth();
+    const h = doc.internal.pageSize.getHeight();
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(7.5);
+    doc.setTextColor(148, 163, 184);
+    doc.text(`${opts.orgName ?? ""} • Generated ${generated} • Powered by GlobizHR`, 14, h - 6);
+    doc.text(`Page ${i} of ${pages}`, w - 14, h - 6, { align: "right" });
+  }
   return doc;
 }

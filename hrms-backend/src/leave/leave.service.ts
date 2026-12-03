@@ -17,6 +17,8 @@ import { AdjustLeaveBalanceDto } from './dto/adjust-leave-balance.dto';
 import { AuditService } from '../audit/audit.service';
 import { EmailService } from '../email/email.service';
 import { NotificationService } from '../notification/notification.service';
+import { assertBranchAllowed, isBranchUnrestricted, loadViewer } from '../common/branch-access.util';
+import { assertNotSelfApproval, requireRejectionReason } from '../common/approval-guard';
 
 @Injectable()
 export class LeaveService {
@@ -752,14 +754,19 @@ export class LeaveService {
     if (request.status !== LeaveStatus.PENDING)
       throw new BadRequestException('Already processed');
 
+    // CLAUSE: no self-approval — even a manager/branch head cannot action
+    // their own leave; it escalates to their higher authority.
+    assertNotSelfApproval(managerId, request.employeeId, 'leave request');
+
     let result;
     if (status === LeaveStatus.REJECTED) {
+      const reason = requireRejectionReason(rejectionReason);
       result = await this.prisma.leaveRequest.update({
         where: { id: requestId },
         data: {
           status,
           managerId,
-          rejectionReason: rejectionReason || undefined,
+          rejectionReason: reason,
         },
       });
     } else if (status === LeaveStatus.APPROVED) {
@@ -1159,24 +1166,39 @@ export class LeaveService {
   // HR: HOLIDAY MANAGEMENT
   // ==========================================
 
-  async getHolidays(companyId: string) {
+  async getHolidays(companyId: string, branchId?: string, viewerId?: string) {
+    const viewer = await loadViewer(this.prisma, viewerId);
+    assertBranchAllowed(viewer, branchId ?? undefined);
+    // Org-wide holidays (branchId null) always apply; branch-specific ones are
+    // added for the requested branch, or for all allowed branches when the
+    // viewer is branch-restricted and no branch is selected.
+    const or: any[] = [{ branchId: null }];
+    if (branchId && branchId !== 'all') or.push({ branchId });
+    else if (viewer && !isBranchUnrestricted(viewer)) or.push({ branchId: { in: viewer.branchAccess } });
     return this.prisma.holiday.findMany({
-      where: { companyId },
-      orderBy: { date: 'asc' },
+      where: { companyId, OR: or },
+      include: { branch: { select: { id: true, name: true, isHeadquarters: true } } },
+      orderBy: [{ date: 'asc' }, { branchId: 'asc' }],
     });
   }
 
   async addHoliday(
     companyId: string,
-    data: { name: string; date: string; type?: string },
+    data: { name: string; date: string; type?: string; branchId?: string | null },
     actorId?: string,
   ) {
+    let branchId: string | null = data.branchId || null;
+    if (branchId) {
+      const branch = await this.prisma.branch.findFirst({ where: { id: branchId, companyId } });
+      if (!branch) throw new BadRequestException('branchId does not belong to this company');
+    }
     const holiday = await this.prisma.holiday.create({
       data: {
         name: data.name,
         date: new Date(data.date),
         type: data.type || 'NATIONAL',
         companyId,
+        branchId,
       },
     });
 
@@ -1187,10 +1209,118 @@ export class LeaveService {
       'Holiday',
       holiday.id,
       null,
-      { name: holiday.name, date: holiday.date, type: holiday.type },
+      { name: holiday.name, date: holiday.date, type: holiday.type, branchId: holiday.branchId },
     );
 
     return holiday;
+  }
+
+  /** Branch-wise edit of an existing holiday. */
+  async updateHoliday(
+    companyId: string,
+    id: string,
+    data: { name?: string; date?: string; type?: string; branchId?: string | null },
+    actorId?: string,
+  ) {
+    const existing = await this.prisma.holiday.findFirst({ where: { id, companyId } });
+    if (!existing) throw new NotFoundException('Holiday not found');
+    const patch: any = {};
+    if (data.name !== undefined) patch.name = String(data.name).trim();
+    if (data.date !== undefined) patch.date = new Date(data.date);
+    if (data.type !== undefined) patch.type = String(data.type);
+    if (data.branchId !== undefined) {
+      if (data.branchId) {
+        const branch = await this.prisma.branch.findFirst({ where: { id: data.branchId, companyId } });
+        if (!branch) throw new BadRequestException('branchId does not belong to this company');
+      }
+      patch.branchId = data.branchId || null;
+    }
+    const updated = await this.prisma.holiday.update({ where: { id }, data: patch });
+    await this.auditService.logAction(
+      companyId,
+      actorId || null,
+      'UPDATE',
+      'Holiday',
+      id,
+      { name: existing.name, date: existing.date, type: existing.type },
+      { name: updated.name, date: updated.date, type: updated.type, branchId: updated.branchId },
+    );
+    return updated;
+  }
+
+  /**
+   * Bulk upload (CSV parsed on the client): rows of {name, date, type?,
+   * branchId?}. Existing rows for the same (date, scope) are skipped.
+   */
+  async importHolidays(
+    companyId: string,
+    rows: Array<{ name: string; date: string; type?: string; branchId?: string | null }>,
+    actorId?: string,
+  ) {
+    if (!Array.isArray(rows) || rows.length === 0) {
+      throw new BadRequestException('rows[] with at least one holiday is required');
+    }
+    let created = 0;
+    let skipped = 0;
+    for (const r of rows) {
+      if (!r?.name || !r?.date) { skipped += 1; continue; }
+      const date = new Date(r.date);
+      if (isNaN(date.getTime())) { skipped += 1; continue; }
+      const branchId: string | null = r.branchId || null;
+      if (branchId) {
+        const branch = await this.prisma.branch.findFirst({ where: { id: branchId, companyId } });
+        if (!branch) { skipped += 1; continue; }
+      }
+      const exists = await this.prisma.holiday.findFirst({ where: { companyId, date, branchId } });
+      if (exists) { skipped += 1; continue; }
+      await this.prisma.holiday.create({
+        data: { companyId, name: String(r.name).trim(), date, branchId, type: r.type || 'NATIONAL' },
+      });
+      created += 1;
+    }
+    await this.auditService.logAction(companyId, actorId || null, 'CREATE', 'Holiday', undefined, null, { importCreated: created, importSkipped: skipped });
+    return { created, skipped };
+  }
+
+  /**
+   * Fetch-from-HQ: copy holidays from one scope (org-wide by default) into the
+   * target branches so each locality can then customise its own calendar.
+   */
+  async copyHolidays(
+    companyId: string,
+    data: { fromBranchId?: string | null; toBranchIds: string[]; fromDate?: string },
+    actorId?: string,
+  ) {
+    const toBranchIds: string[] = Array.isArray(data.toBranchIds) ? data.toBranchIds : [];
+    if (!toBranchIds.length) throw new BadRequestException('toBranchIds[] is required');
+    for (const b of toBranchIds) {
+      const branch = await this.prisma.branch.findFirst({ where: { id: b, companyId } });
+      if (!branch) throw new BadRequestException('toBranchIds contains an unknown branch');
+    }
+    const where: any = { companyId };
+    if (data.fromBranchId) where.branchId = data.fromBranchId;
+    else where.branchId = null;
+    if (data.fromDate) where.date = { gte: new Date(data.fromDate) };
+    const source = await this.prisma.holiday.findMany({ where, orderBy: { date: 'asc' } });
+    let created = 0;
+    for (const target of toBranchIds) {
+      for (const h of source) {
+        const exists = await this.prisma.holiday.findFirst({
+          where: { companyId, date: h.date, branchId: target },
+        });
+        if (exists) continue;
+        await this.prisma.holiday.create({
+          data: { companyId, name: h.name, date: h.date, type: h.type, branchId: target },
+        });
+        created += 1;
+      }
+    }
+    await this.auditService.logAction(companyId, actorId || null, 'CREATE', 'Holiday', undefined, null, {
+      copyFrom: data.fromBranchId ?? 'ORG_WIDE',
+      copyTo: toBranchIds,
+      copied: created,
+    });
+    return { copied: created, sourceCount: source.length };
   }
 
   async removeHoliday(companyId: string, id: string, actorId?: string) {

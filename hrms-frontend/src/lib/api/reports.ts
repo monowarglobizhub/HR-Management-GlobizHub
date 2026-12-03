@@ -53,7 +53,7 @@ export const reportsApi = {
   },
   summary: async (
     period: PeriodPreset,
-    opts?: { from?: string; to?: string },
+    opts?: { from?: string; to?: string; branchId?: string },
   ): Promise<ReportSummary> => {
     const res = await api.get("/reports/summary", {
       params: { period, ...opts },
@@ -63,13 +63,19 @@ export const reportsApi = {
   data: async (
     dataset: ReportDataset,
     period: PeriodPreset,
-    opts?: { from?: string; to?: string },
+    opts?: { from?: string; to?: string; branchId?: string },
   ): Promise<{ range: { label: string }; tables: ReportTable[] }> => {
     const res = await api.get(`/reports/data/${dataset}`, {
       params: { period, ...opts },
     });
     return res.data;
   },
+  /** Manually email the attendance summary report (tenant SMTP). */
+  emailNow: async (branchId?: string): Promise<{ ok: boolean; sentTo: string[]; branch: string; range: string; employees: number }> => {
+    const res = await api.post("/reports/email-now", { branchId });
+    return res.data;
+  },
+
   /**
    * Download an export in any format (csv | excel | pdf) as a Blob and
    * trigger a browser download.
@@ -78,7 +84,7 @@ export const reportsApi = {
     dataset: ReportDataset,
     format: "csv" | "excel" | "pdf",
     period: PeriodPreset,
-    opts?: { from?: string; to?: string },
+    opts?: { from?: string; to?: string; branchId?: string },
   ): Promise<void> => {
     const res = await api.get(`/reports/export/${dataset}`, {
       params: { format, period, ...opts },

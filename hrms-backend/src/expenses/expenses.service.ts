@@ -5,6 +5,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
+import { assertNotSelfApproval, requireRejectionReason } from '../common/approval-guard';
 import { S3Service } from '../s3/s3.service';
 import { NotificationService } from '../notification/notification.service';
 import { AuditService } from '../audit/audit.service';
@@ -652,6 +653,10 @@ export class ExpensesService {
     }
     await this.assertEligibleAtLevel(claim, actor);
 
+    // CLAUSE: no self-approval — the claimant (even at manager level) cannot
+    // release their own claim; it goes to the next approval level / admins.
+    assertNotSelfApproval(actor.id, claim.employeeId, 'expense claim');
+
     const level = this.levelDef(claim.currentLevel);
     const approverName = await this.actorName(actor.id, actor.name);
     const approvals: ApprovalEntry[] = [
@@ -744,6 +749,10 @@ export class ExpensesService {
       );
     }
     await this.assertEligibleAtLevel(claim, actor);
+
+    // CLAUSE: no self-approval — and a rejection MUST carry a reason.
+    assertNotSelfApproval(actor.id, claim.employeeId, 'expense claim');
+    comment = requireRejectionReason(comment);
 
     const level = this.levelDef(claim.currentLevel);
     const approverName = await this.actorName(actor.id, actor.name);

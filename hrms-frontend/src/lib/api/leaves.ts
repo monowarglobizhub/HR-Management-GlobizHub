@@ -65,13 +65,28 @@ export const leavesApi = {
     return res.data;
   },
 
-  getHolidays: async () => {
-    const res = await api.get("/leaves/holidays");
+  getHolidays: async (branchId?: string) => {
+    const res = await api.get("/leaves/holidays", { params: branchId ? { branchId } : undefined });
     return res.data;
   },
 
-  addHoliday: async (data: { name: string; date: string; type?: string }) => {
+  addHoliday: async (data: { name: string; date: string; type?: string; branchId?: string | null }) => {
     const res = await api.post("/leaves/holidays", data);
+    return res.data;
+  },
+
+  updateHoliday: async (id: string, data: { name?: string; date?: string; type?: string; branchId?: string | null }) => {
+    const res = await api.put(`/leaves/holidays/${id}`, data);
+    return res.data;
+  },
+
+  importHolidays: async (rows: Array<{ name: string; date: string; type?: string; branchId?: string | null }>) => {
+    const res = await api.post("/leaves/holidays/import", { rows });
+    return res.data;
+  },
+
+  copyHolidays: async (data: { fromBranchId?: string | null; toBranchIds: string[]; fromDate?: string }) => {
+    const res = await api.post("/leaves/holidays/copy", data);
     return res.data;
   },
 

@@ -14,6 +14,7 @@ import {
 } from '@nestjs/common';
 import type { Response } from 'express';
 import { AttendanceService } from './attendance.service';
+import { PrismaService } from '../prisma/prisma.service';
 import { AuthGuard } from '../auth/auth.guard';
 import { PermissionsGuard } from '../auth/guards/permissions.guard';
 import { RequirePermissions } from '../auth/decorators/require-permissions.decorator';
@@ -21,6 +22,7 @@ import { ClockInDto, ClockOutDto } from './dto/clock-in.dto';
 import { RequestCorrectionDto } from './dto/request-correction.dto';
 import { ReviewCorrectionDto } from './dto/review-correction.dto';
 import { QueryAttendanceRecordsDto } from './dto/query-attendance-records.dto';
+import { assertBranchAllowed, loadViewer } from '../common/branch-access.util';
 import { LateReportQueryDto } from './dto/late-report-query.dto';
 import { ShiftReminderDto } from './dto/shift-reminder.dto';
 import {
@@ -31,7 +33,10 @@ import {
 @Controller('attendance')
 @UseGuards(AuthGuard, PermissionsGuard)
 export class AttendanceController {
-  constructor(private readonly attendanceService: AttendanceService) {}
+  constructor(
+    private readonly attendanceService: AttendanceService,
+    private readonly prisma: PrismaService,
+  ) {}
 
   @Post('clock-in')
   async clockIn(@Request() req, @Ip() ip: string, @Body() dto: ClockInDto) {
@@ -64,6 +69,8 @@ export class AttendanceController {
   @Get('admin-stats')
   @RequirePermissions('attendance.manage')
   async getAdminTodayStats(@Request() req, @Query('branchId') branchId?: string) {
+    const viewer = await loadViewer(this.prisma, req.user.sub);
+    assertBranchAllowed(viewer, branchId);
     return this.attendanceService.getAdminTodayStats(
       req.user.companyId,
       branchId || undefined,

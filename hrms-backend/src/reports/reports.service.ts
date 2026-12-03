@@ -29,15 +29,15 @@ export class ReportsService {
   }
 
   /** Employee roster joined / exited within the range */
-  async employees(companyId: string, range: DateRange) {
+  async employees(companyId: string, range: DateRange, branchId?: string) {
     const [joined, exited] = await Promise.all([
       this.prisma.employee.findMany({
-        where: { companyId, joiningDate: { gte: range.from, lte: range.to } },
+        where: { companyId, joiningDate: { gte: range.from, lte: range.to }, ...(branchId ? { OR: [{ branchId }, { department: { branchId } }] } : {}) },
         select: this.employeeSelect(),
         orderBy: { joiningDate: 'asc' },
       }),
       this.prisma.employeeExit.findMany({
-        where: { employee: { companyId }, exitDate: { gte: range.from, lte: range.to } },
+        where: { employee: { companyId, ...(branchId ? { OR: [{ branchId }, { department: { branchId } }] } : {}) }, exitDate: { gte: range.from, lte: range.to } },
         select: {
           exitDate: true,
           reason: true,
@@ -81,10 +81,10 @@ export class ReportsService {
   }
 
   /** Per-employee attendance aggregates for the range */
-  async attendance(companyId: string, range: DateRange) {
+  async attendance(companyId: string, range: DateRange, branchId?: string) {
     const grouped = await this.prisma.attendance.groupBy({
       by: ['employeeId', 'status'],
-      where: { companyId, date: { gte: range.from, lte: range.to } },
+      where: { companyId, date: { gte: range.from, lte: range.to }, ...(branchId ? { branchId } : {}) },
       _count: { _all: true },
       _sum: { workingHours: true, overtimeHours: true },
     });
@@ -174,10 +174,10 @@ export class ReportsService {
   }
 
   /** Leave requests in the range */
-  async leave(companyId: string, range: DateRange) {
+  async leave(companyId: string, range: DateRange, branchId?: string) {
     const requests = await this.prisma.leaveRequest.findMany({
       where: {
-        employee: { companyId },
+        employee: { companyId, ...(branchId ? { OR: [{ branchId }, { department: { branchId } }] } : {}) },
         OR: [
           { startDate: { gte: range.from, lte: range.to } },
           { endDate: { gte: range.from, lte: range.to } },
@@ -209,10 +209,11 @@ export class ReportsService {
   }
 
   /** Payroll records in the range */
-  async payroll(companyId: string, range: DateRange) {
+  async payroll(companyId: string, range: DateRange, branchId?: string) {
     const records = await this.prisma.payrollRecord.findMany({
       where: {
         companyId,
+        ...(branchId ? { employee: { OR: [{ branchId }, { department: { branchId } }] } } : {}),
         OR: [
           { createdAt: { gte: range.from, lte: range.to } },
           { status: { in: ['PAID', 'APPROVED'] }, updatedAt: { gte: range.from, lte: range.to } },
@@ -260,10 +261,10 @@ export class ReportsService {
   }
 
   /** Loans created / repaid in the range */
-  async loans(companyId: string, range: DateRange) {
+  async loans(companyId: string, range: DateRange, branchId?: string) {
     const [created, repayments] = await Promise.all([
       this.prisma.employeeLoan.findMany({
-        where: { companyId, createdAt: { gte: range.from, lte: range.to } },
+        where: { companyId, createdAt: { gte: range.from, lte: range.to }, ...(branchId ? { employee: { OR: [{ branchId }, { department: { branchId } }] } } : {}) },
         include: {
           employee: {
             select: {
@@ -327,7 +328,7 @@ export class ReportsService {
   }
 
   /** Headline numbers for the range (report summary cards) */
-  async summary(companyId: string, range: DateRange) {
+  async summary(companyId: string, range: DateRange, branchId?: string) {
     const [
       headcount,
       newHires,
@@ -339,22 +340,22 @@ export class ReportsService {
       loanAgg,
       repaymentAgg,
     ] = await Promise.all([
-      this.prisma.employee.count({ where: { companyId, exitRecord: null } }),
+      this.prisma.employee.count({ where: { companyId, exitRecord: null, ...(branchId ? { OR: [{ branchId }, { department: { branchId } }] } : {}) } }),
       this.prisma.employee.count({
-        where: { companyId, joiningDate: { gte: range.from, lte: range.to } },
+        where: { companyId, joiningDate: { gte: range.from, lte: range.to }, ...(branchId ? { OR: [{ branchId }, { department: { branchId } }] } : {}) },
       }),
       this.prisma.employeeExit.count({
-        where: { employee: { companyId }, exitDate: { gte: range.from, lte: range.to } },
+        where: { employee: { companyId, ...(branchId ? { OR: [{ branchId }, { department: { branchId } }] } : {}) }, exitDate: { gte: range.from, lte: range.to } },
       }),
       this.prisma.attendance.count({
-        where: { companyId, date: { gte: range.from, lte: range.to } },
+        where: { companyId, date: { gte: range.from, lte: range.to }, ...(branchId ? { branchId } : {}) },
       }),
       this.prisma.attendance.count({
-        where: { companyId, date: { gte: range.from, lte: range.to }, status: 'PRESENT' },
+        where: { companyId, date: { gte: range.from, lte: range.to }, status: 'PRESENT', ...(branchId ? { branchId } : {}) },
       }),
       this.prisma.leaveRequest.count({
         where: {
-          employee: { companyId },
+          employee: { companyId, ...(branchId ? { OR: [{ branchId }, { department: { branchId } }] } : {}) },
           startDate: { gte: range.from, lte: range.to },
         },
       }),

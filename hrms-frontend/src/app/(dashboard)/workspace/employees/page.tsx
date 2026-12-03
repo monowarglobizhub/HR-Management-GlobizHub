@@ -1,5 +1,6 @@
 "use client";
 
+import { useBranchStore } from "@/store/useBranchStore";
 import { AddEmployeeModal } from "@/components/employees/AddEmployeeModal";
 import { BulkImportEmployeesModal } from "@/components/employees/BulkImportEmployeesModal";
 import { useEffect, useState, useCallback } from "react";
@@ -80,6 +81,12 @@ export default function EmployeeDirectoryPage() {
   const [selectedRole, setSelectedRole] = useState("");
   const [selectedDepartment, setSelectedDepartment] = useState("");
   const [selectedBranch, setSelectedBranch] = useState("");
+  // Branch awareness: the navbar branch selector (useBranchStore) drives this
+  // page — picking a branch in the header filters the directory immediately.
+  const { selectedBranchId: storeBranchId } = useBranchStore();
+  useEffect(() => {
+    setSelectedBranch(storeBranchId && storeBranchId !== "all" ? storeBranchId : "");
+  }, [storeBranchId]);
   const [selectedStatus, setSelectedStatus] = useState<string>("ALL");
   const [viewMode, setViewMode] = useState<"card" | "list">("card");
   const [resendingId, setResendingId] = useState<string | null>(null);

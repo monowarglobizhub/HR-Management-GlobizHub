@@ -38,7 +38,7 @@ export class EmployeeController {
 
   @Get()
   async getDirectory(@Request() req, @Query() query: QueryEmployeesDto) {
-    return this.employeeService.findAllByCompany(req.user.companyId, query);
+    return this.employeeService.findAllByCompany(req.user.companyId, query, req.user.sub);
   }
 
   // #11: Direct create for staff WITHOUT an email (security guards, field

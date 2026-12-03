@@ -50,6 +50,11 @@ const ALLOWED_SETTINGS_FIELDS = new Set([
   'country',
   'zipCode',
   'themeColor',
+  // Report auto-email (uses the tenant SMTP config)
+  'reportEmailEnabled',
+  'reportEmailFrequency',
+  'reportEmailRecipients',
+  'reportEmailBranchId',
   'payslipHeaderUrl',
   'overtimeIncludesShiftSwaps',
   'employeeIdFormat',
