@@ -13,6 +13,7 @@ import {
 import { Throttle } from '@nestjs/throttler';
 import { AuthService } from './auth.service';
 import { RegisterWizardDto } from './dto/register-wizard.dto';
+import { RegisterBasicDto, CompleteOnboardingDto } from './dto/register-basic.dto';
 import { AuthGuard } from './auth.guard';
 import { SetPasswordDto } from './dto/set-password.dto';
 import { ChangePasswordDto } from './dto/change-password.dto';
@@ -29,6 +30,24 @@ export class AuthController {
   @Post('register')
   async register(@Body() dto: RegisterWizardDto) {
     return this.authService.registerWizard(dto);
+  }
+
+  /** Phase 1 — create account (email OTP + basic details), onboarding pending. */
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
+  @Post('register-basic')
+  async registerBasic(@Body() dto: RegisterBasicDto) {
+    return this.authService.registerBasic(dto);
+  }
+
+  /** Phase 2 — complete the org onboarding wizard (authenticated). */
+  @UseGuards(AuthGuard)
+  @Post('onboarding/complete')
+  async completeOnboarding(@Request() req: any, @Body() dto: CompleteOnboardingDto) {
+    return this.authService.completeOrganizationOnboarding(
+      req.user?.sub,
+      req.user?.companyId,
+      dto,
+    );
   }
 
   @Post('check-registration-email')

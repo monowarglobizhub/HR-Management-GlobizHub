@@ -40,5 +40,34 @@ export const authApi = {
     const res = await api.post("/auth/verify-registration-otp", { email, otp });
     return res.data;
   },
+
+  // Phase 1 of the two-phase registration: create the account with basic
+  // details + OTP-verified email. Returns access_token + targetUrl to the
+  // onboarding wizard; HRMS stays locked until onboarding completes.
+  registerBasic: async (data: {
+    companyName: string;
+    adminFirstName: string;
+    adminLastName: string;
+    adminEmail: string;
+    adminPhone?: string;
+    adminPassword: string;
+    email?: string;
+    phone?: string;
+    website?: string;
+    // Company location — drives the auto-created HQ branch + 12h/24h format
+    country?: string;
+    state?: string;
+    city?: string;
+    timeFormat?: string;
+  }) => {
+    const res = await api.post("/auth/register-basic", data);
+    return res.data;
+  },
+
+  // Phase 2: apply the organization onboarding wizard payload (authenticated)
+  completeOnboarding: async (data: any) => {
+    const res = await api.post("/auth/onboarding/complete", data);
+    return res.data;
+  },
 };
 

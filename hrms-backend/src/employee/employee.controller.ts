@@ -24,6 +24,10 @@ import { QueryEmployeesDto } from './dto/query-employees.dto';
 import { BulkImportEmployeesDto } from './dto/bulk-import-employee.dto';
 // S-01: typed DTO that whitelists only self-editable profile fields
 import { UpdateMyProfileDto } from './dto/update-my-profile.dto';
+import {
+  CreateDirectEmployeeDto,
+  LoginAccessDto,
+} from './dto/login-access.dto';
 import { PermissionsGuard } from '../auth/guards/permissions.guard';
 import { RequirePermissions } from '../auth/decorators/require-permissions.decorator';
 
@@ -35,6 +39,21 @@ export class EmployeeController {
   @Get()
   async getDirectory(@Request() req, @Query() query: QueryEmployeesDto) {
     return this.employeeService.findAllByCompany(req.user.companyId, query);
+  }
+
+  // #11: Direct create for staff WITHOUT an email (security guards, field
+  // workers) — no invite email; credentials are issued by the admin
+  @Post('direct')
+  @RequirePermissions('employee.create')
+  async createDirectEmployee(
+    @Request() req,
+    @Body() dto: CreateDirectEmployeeDto,
+  ) {
+    return this.employeeService.createDirectEmployee(
+      req.user.companyId,
+      dto,
+      req.user.sub,
+    );
   }
 
   @Post('invite')
@@ -103,6 +122,29 @@ export class EmployeeController {
   async exportMyData(@Request() req) {
     return this.employeeService.exportEmployeeData(
       req.user.companyId,
+      req.user.sub,
+    );
+  }
+
+  // #11: Admin-issued login access (username + password) for staff without
+  // an email — the employee logs in with this username or their employee code
+  @Get(':id/login-access')
+  @RequirePermissions('employee.edit')
+  async getLoginAccess(@Request() req, @Param('id') id: string) {
+    return this.employeeService.getLoginAccess(req.user.companyId, id);
+  }
+
+  @Put(':id/login-access')
+  @RequirePermissions('employee.edit')
+  async setLoginAccess(
+    @Request() req,
+    @Param('id') id: string,
+    @Body() dto: LoginAccessDto,
+  ) {
+    return this.employeeService.setLoginAccess(
+      req.user.companyId,
+      id,
+      dto,
       req.user.sub,
     );
   }

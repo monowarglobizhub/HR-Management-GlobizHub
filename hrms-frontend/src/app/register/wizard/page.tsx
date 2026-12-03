@@ -2,6 +2,8 @@
 
 // src/app/register/wizard/page.tsx
 
+import { Suspense, useEffect } from "react";
+import { useSearchParams } from "next/navigation";
 import { useSetupWizardStore } from "@/store/useSetupWizardStore";
 import Step1CompanyInfo from "@/components/wizard/Step1CompanyInfo";
 import Step2CompanySettings from "@/components/wizard/Step2CompanySettings";
@@ -19,18 +21,47 @@ import Logo from "@/components/brand/Logo";
 import Link from "next/link";
 
 export default function SetupWizardPage() {
-  const { currentStep } = useSetupWizardStore();
+  return (
+    <Suspense
+      fallback={
+        <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex items-center justify-center">
+          <div className="animate-pulse text-sm text-slate-500">Loading setup wizard…</div>
+        </div>
+      }
+    >
+      <SetupWizardInner />
+    </Suspense>
+  );
+}
+
+function SetupWizardInner() {
+  const { currentStep, accountCreated, setStep } = useSetupWizardStore();
+  const searchParams = useSearchParams();
+
+  // Two-phase registration:
+  //  - Phase 1 (step 1): create the account with email OTP + basic details.
+  //  - Phase 2 (steps 2-10): authenticated org onboarding — the login flow
+  //    redirects here with ?phase=onboarding until it is completed.
+  // When the account exists and the user is authenticated, always resume at
+  // step 2 or beyond so the OTP screen is never shown again.
+  useEffect(() => {
+    const phase = searchParams?.get("phase");
+    if (accountCreated && (phase === "onboarding" || currentStep < 2)) {
+      setStep(currentStep < 2 ? 2 : currentStep);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [accountCreated, searchParams]);
 
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex flex-col items-center py-10 px-4 sm:px-6 lg:px-8">
-      
+
       {/* Official Brand Header */}
       <div className="w-full max-w-4xl flex items-center justify-between mb-6">
         <Link href="/" className="hover:opacity-90 transition-opacity">
           <Logo variant="text-lockup" size="md" showTagline />
         </Link>
         <span className="text-xs font-semibold px-3 py-1 rounded-full bg-primary/10 text-primary border border-primary/20">
-          Setup Wizard
+          {accountCreated ? "Organization Onboarding" : "Setup Wizard"}
         </span>
       </div>
 
@@ -45,8 +76,10 @@ export default function SetupWizardPage() {
         {/* STEP RENDERING */}
         {currentStep === 1 && (
           <div>
-            <h2 className="text-2xl font-bold text-slate-900 mb-2">Company Information</h2>
-            <p className="text-slate-500 mb-8">Let's start by getting to know your organization and setting up the main administrator.</p>
+            <h2 className="text-2xl font-bold text-slate-900 mb-2">Create Your Account</h2>
+            <p className="text-slate-500 mb-8">
+              Register with your email (we'll verify it with a one-time code) and a few basic details. The organization setup wizard opens right after.
+            </p>
             <Step1CompanyInfo />
           </div>
         )}

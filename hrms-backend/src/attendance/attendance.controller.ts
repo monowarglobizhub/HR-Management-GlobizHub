@@ -7,6 +7,7 @@ import {
   Ip,
   Get,
   Patch,
+  Put,
   Param,
   Query,
   Res,
@@ -16,10 +17,12 @@ import { AttendanceService } from './attendance.service';
 import { AuthGuard } from '../auth/auth.guard';
 import { PermissionsGuard } from '../auth/guards/permissions.guard';
 import { RequirePermissions } from '../auth/decorators/require-permissions.decorator';
-import { ClockInDto } from './dto/clock-in.dto';
+import { ClockInDto, ClockOutDto } from './dto/clock-in.dto';
 import { RequestCorrectionDto } from './dto/request-correction.dto';
 import { ReviewCorrectionDto } from './dto/review-correction.dto';
 import { QueryAttendanceRecordsDto } from './dto/query-attendance-records.dto';
+import { LateReportQueryDto } from './dto/late-report-query.dto';
+import { ShiftReminderDto } from './dto/shift-reminder.dto';
 import {
   AdminSetAttendanceDto,
   AdminReissueClockDto,
@@ -41,8 +44,12 @@ export class AttendanceController {
   }
 
   @Post('clock-out')
-  async clockOut(@Request() req) {
-    return this.attendanceService.clockOut(req.user.sub, req.user.companyId);
+  async clockOut(@Request() req, @Body() dto: ClockOutDto) {
+    return this.attendanceService.clockOut(
+      req.user.sub,
+      req.user.companyId,
+      dto,
+    );
   }
 
   @Get('my-history')
@@ -56,8 +63,52 @@ export class AttendanceController {
   // S-05: Attendance admin-stats guarded — only Admins / HR / Managers with attendance.manage
   @Get('admin-stats')
   @RequirePermissions('attendance.manage')
-  async getAdminTodayStats(@Request() req) {
-    return this.attendanceService.getAdminTodayStats(req.user.companyId);
+  async getAdminTodayStats(@Request() req, @Query('branchId') branchId?: string) {
+    return this.attendanceService.getAdminTodayStats(
+      req.user.companyId,
+      branchId || undefined,
+    );
+  }
+
+  // Working-intensity series for dashboard heatmaps (self or company/branch)
+  @Get('intensity')
+  async getIntensity(
+    @Request() req,
+    @Query('scope') scope?: string,
+    @Query('branchId') branchId?: string,
+    @Query('days') days?: string,
+  ) {
+    const isSelf = scope !== 'company';
+    if (!isSelf) {
+      // company/branch scope requires an admin-ish role
+      const role = req.user.role as string;
+      const isBranchHead = await this.attendanceService[
+        'prisma'
+      ].branch.count({ where: { companyId: req.user.companyId, headEmployeeId: req.user.sub } });
+      if (
+        !['SUPER_ADMIN', 'OWNER', 'HR_HEAD', 'MANAGER'].includes(role) &&
+        isBranchHead === 0
+      ) {
+        return this.attendanceService.getWorkingIntensity(
+          req.user.companyId,
+          req.user.sub,
+          null,
+          Number(days) || 30,
+        );
+      }
+      return this.attendanceService.getWorkingIntensity(
+        req.user.companyId,
+        null,
+        branchId || null,
+        Number(days) || 30,
+      );
+    }
+    return this.attendanceService.getWorkingIntensity(
+      req.user.companyId,
+      req.user.sub,
+      null,
+      Number(days) || 30,
+    );
   }
 
   // Personal Employee Dashboard Stats (own stats)
@@ -222,5 +273,62 @@ export class AttendanceController {
       `attachment; filename="attendance_report_${query.date || 'today'}.csv"`,
     );
     res.send(csv);
+  }
+
+  // ==========================================
+  // LATE REPORT (monthly, per-employee late tracking)
+  // ==========================================
+  @Get('late-report')
+  @RequirePermissions('attendance.manage')
+  async getLateReport(
+    @Request() req,
+    @Query() query: LateReportQueryDto,
+  ) {
+    return this.attendanceService.getLateReport(
+      req.user.companyId,
+      query.month ? Number(query.month) : undefined,
+      query.year ? Number(query.year) : undefined,
+      query.branchId || undefined,
+    );
+  }
+
+  @Get('late-report/csv')
+  @RequirePermissions('attendance.manage')
+  async exportLateReportCsv(
+    @Request() req,
+    @Res() res: Response,
+    @Query() query: LateReportQueryDto,
+  ) {
+    const csv = await this.attendanceService.exportLateReportCsv(
+      req.user.companyId,
+      query.month ? Number(query.month) : undefined,
+      query.year ? Number(query.year) : undefined,
+      query.branchId || undefined,
+    );
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="late_report_${query.year || ''}${query.month ? `-${String(query.month).padStart(2, '0')}` : ''}.csv"`,
+    );
+    res.send(csv);
+  }
+
+  // ==========================================
+  // SHIFT-START REMINDER PREFERENCE (self-service)
+  // ==========================================
+  @Get('shift-reminder')
+  async getShiftReminder(@Request() req) {
+    return this.attendanceService.getShiftReminderPreference(req.user.sub);
+  }
+
+  @Put('shift-reminder')
+  async updateShiftReminder(
+    @Request() req,
+    @Body() dto: ShiftReminderDto,
+  ) {
+    return this.attendanceService.updateShiftReminderPreference(
+      req.user.sub,
+      dto.reminderMinutes,
+    );
   }
 }

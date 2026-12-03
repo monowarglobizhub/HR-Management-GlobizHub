@@ -342,11 +342,11 @@ export default function PlatformUsersPage() {
                           u.role
                         )}`}
                       >
-                        <option value="SUPER_ADMIN">SUPER_ADMIN</option>
-                        <option value="PLATFORM_ADMIN">PLATFORM_ADMIN</option>
-                        <option value="BILLING_ADMIN">BILLING_ADMIN</option>
-                        <option value="SUPPORT_ADMIN">SUPPORT_ADMIN</option>
-                        <option value="PLATFORM_ANALYST">PLATFORM_ANALYST</option>
+                        <option value="SUPER_ADMIN">SaaS Owner</option>
+                        <option value="PLATFORM_ADMIN">Platform Admin</option>
+                        <option value="BILLING_ADMIN">Billing Admin</option>
+                        <option value="SUPPORT_ADMIN">Support Admin</option>
+                        <option value="PLATFORM_ANALYST">Platform Analyst</option>
                       </select>
                     </td>
                     <td className="py-3.5 px-4">

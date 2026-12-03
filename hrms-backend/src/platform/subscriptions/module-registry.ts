@@ -28,6 +28,7 @@ export const ALL_MODULE_KEYS = [
   'messaging',
   'assets',
   'appraisal',
+  'outsource',
   // Paid/advanced modules — disabled on PLAN_FREE by default
   'payroll',
   'recruitment',
@@ -59,6 +60,7 @@ export const FREEMIUM_CORE_MODULES: Set<string> = new Set([
   'messaging',
   'assets',
   'appraisal',
+  'outsource',
 ]);
 
 /**
@@ -103,6 +105,7 @@ export const ROUTE_MODULE_MAP: Array<[string, string]> = [
   ['appraisal', 'appraisal'],
   ['reports', 'reports'],
   ['audit', 'audit'],
+  ['outsource', 'outsource'],
 ];
 
 /**

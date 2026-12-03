@@ -1274,6 +1274,12 @@ export class PayrollService {
     const employeeName =
       `${record.employee.firstName} ${record.employee.lastName}`.trim();
 
+    if (!record.employee.email) {
+      throw new BadRequestException(
+        'This employee has no email on file — download the payslip and share it directly.',
+      );
+    }
+
     const sent = await this.emailService.sendPayslipEmail({
       email: record.employee.email,
       employeeName,

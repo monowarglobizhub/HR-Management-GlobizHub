@@ -387,23 +387,25 @@ export class AssetService {
           'SYSTEM',
         )
         .catch(() => undefined);
-      await this.email
-        .sendCompanyTemplate({
-          companyId,
-          key: 'ASSET_ASSIGNED',
-          to: assignment.employee.email,
-          vars: {
-            employeeName: `${assignment.employee.firstName} ${assignment.employee.lastName}`.trim(),
-            companyName: company?.name || '',
-            assetName: asset.name,
-            assetTag: asset.assetTag,
-            category: category?.name || 'General',
-            assignedBy: assignedByName,
-            dueReturnDate,
-            assetsUrl: `${process.env.FRONTEND_URL || 'http://localhost:3000'}/workspace/assets`,
-          },
-        })
-        .catch(() => undefined);
+      if (assignment.employee.email) {
+        await this.email
+          .sendCompanyTemplate({
+            companyId,
+            key: 'ASSET_ASSIGNED',
+            to: assignment.employee.email,
+            vars: {
+              employeeName: `${assignment.employee.firstName} ${assignment.employee.lastName}`.trim(),
+              companyName: company?.name || '',
+              assetName: asset.name,
+              assetTag: asset.assetTag,
+              category: category?.name || 'General',
+              assignedBy: assignedByName,
+              dueReturnDate,
+              assetsUrl: `${process.env.FRONTEND_URL || 'http://localhost:3000'}/workspace/assets`,
+            },
+          })
+          .catch(() => undefined);
+      }
     } catch {
       // best-effort
     }
@@ -463,6 +465,7 @@ export class AssetService {
         select: { id: true, email: true, firstName: true, lastName: true },
       });
       for (const a of admins) {
+        if (!a.email) continue;
         await this.email
           .sendCompanyTemplate({
             companyId,

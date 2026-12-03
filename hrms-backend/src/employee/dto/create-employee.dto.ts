@@ -32,6 +32,11 @@ export class CreateEmployeeDto {
   @IsString()
   departmentId?: string;
 
+  // BRANCH IS THE ROOT — explicit branch, else inherited from the department
+  @IsOptional()
+  @IsString()
+  branchId?: string;
+
   @IsOptional()
   @IsString()
   reportingManagerId?: string;

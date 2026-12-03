@@ -2,9 +2,9 @@
 
 import { useState, useEffect } from "react";
 import Link from "next/link";
-import { attendanceApi } from "@/lib/api";
+import { attendanceApi, organizationApi } from "@/lib/api";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Clock, MapPin, Loader2, LogIn, LogOut, AlertCircle, CheckCircle } from "lucide-react";
+import { Clock, MapPin, Loader2, LogIn, LogOut, AlertCircle, CheckCircle, Building2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -15,6 +15,25 @@ export function AttendanceWidget() {
   const [locationNotice, setLocationNotice] = useState("");
   const [successMessage, setSuccessMessage] = useState("");
   const [secondsWorked, setSecondsWorked] = useState(0);
+  // Branch-wise attendance: which office/location this session is marked at
+  const [selectedBranchId, setSelectedBranchId] = useState<string>("");
+
+  // Branches for branch-wise location marking
+  const { data: branches = [] } = useQuery({
+    queryKey: ["attendanceBranches"],
+    queryFn: organizationApi.getBranches,
+    staleTime: 5 * 60 * 1000,
+  });
+
+  // Default to the Headquarters (or first) branch once loaded
+  useEffect(() => {
+    if (!selectedBranchId && branches.length > 0) {
+      const hq = branches.find((b: any) => b.isHeadquarters);
+      setSelectedBranchId(hq?.id || branches[0].id);
+    }
+  }, [branches, selectedBranchId]);
+
+  const selectedBranch = branches.find((b: any) => b.id === selectedBranchId);
 
   // 1. Fetch today's attendance stats for the logged-in user
   const { data: stats, isLoading: statsLoading } = useQuery({
@@ -51,8 +70,11 @@ export function AttendanceWidget() {
 
   // Mutation for Clocking In
   const clockInMutation = useMutation({
-    mutationFn: (coords: { latitude: number | null; longitude: number | null }) =>
-      attendanceApi.clockIn(coords),
+    mutationFn: (payload: {
+      latitude: number | null;
+      longitude: number | null;
+      branchId?: string;
+    }) => attendanceApi.clockIn(payload),
     onSuccess: (data) => {
       setSuccessMessage(data.message || "Successfully clocked in!");
       setLocationError("");
@@ -67,7 +89,8 @@ export function AttendanceWidget() {
 
   // Mutation for Clocking Out
   const clockOutMutation = useMutation({
-    mutationFn: () => attendanceApi.clockOut(),
+    mutationFn: (coords: { latitude?: number | null; longitude?: number | null }) =>
+      attendanceApi.clockOut(coords),
     onSuccess: (data) => {
       setSuccessMessage(data.message || "Successfully clocked out!");
       setLocationError("");
@@ -85,9 +108,11 @@ export function AttendanceWidget() {
     setSuccessMessage("");
     setLocationNotice("");
 
+    const branchId = selectedBranchId || undefined;
+
     if (!navigator.geolocation) {
       setLocationNotice("Location is unavailable in this browser. Your organization may verify this check-in using IP address instead.");
-      clockInMutation.mutate({ latitude: null, longitude: null });
+      clockInMutation.mutate({ latitude: null, longitude: null, branchId });
       return;
     }
 
@@ -96,12 +121,36 @@ export function AttendanceWidget() {
         clockInMutation.mutate({
           latitude: position.coords.latitude,
           longitude: position.coords.longitude,
+          branchId,
         });
       },
       (error) => {
         console.warn("Geolocation error:", error);
         setLocationNotice("Location permission was not granted. Your organization may verify this check-in using IP address instead.");
-        clockInMutation.mutate({ latitude: null, longitude: null });
+        clockInMutation.mutate({ latitude: null, longitude: null, branchId });
+      },
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
+    );
+  };
+
+  const handleClockOut = () => {
+    setLocationError("");
+    setSuccessMessage("");
+
+    if (!navigator.geolocation) {
+      clockOutMutation.mutate({});
+      return;
+    }
+
+    navigator.geolocation.getCurrentPosition(
+      (position) => {
+        clockOutMutation.mutate({
+          latitude: position.coords.latitude,
+          longitude: position.coords.longitude,
+        });
+      },
+      () => {
+        clockOutMutation.mutate({});
       },
       { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
     );
@@ -214,10 +263,38 @@ export function AttendanceWidget() {
           )}
         </div>
 
+        {/* BRANCH-WISE LOCATION SELECTOR */}
+        {branches.length > 0 && (
+          <div className="w-full">
+            <label className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground mb-1.5">
+              <Building2 className="h-3 w-3" /> Marking attendance at
+            </label>
+            <select
+              value={selectedBranchId}
+              onChange={(e) => setSelectedBranchId(e.target.value)}
+              disabled={isClockedIn || statsLoading}
+              className="w-full px-3 py-2 rounded-lg bg-background border border-border text-xs text-foreground focus:outline-none focus:border-primary disabled:opacity-60"
+            >
+              {branches.map((b: any) => (
+                <option key={b.id} value={b.id}>
+                  {b.name}
+                  {b.isHeadquarters ? " (HQ)" : ""}
+                </option>
+              ))}
+            </select>
+            {selectedBranch?.latitude != null && selectedBranch?.longitude != null && (
+              <p className="text-[10px] text-muted-foreground mt-1 flex items-center gap-1">
+                <MapPin className="h-2.5 w-2.5" /> Location verified against this branch's geofence
+                {selectedBranch.allowedRadiusMeters ? ` (${selectedBranch.allowedRadiusMeters}m)` : ""}
+              </p>
+            )}
+          </div>
+        )}
+
         {/* Action Buttons */}
         <div className="grid grid-cols-2 gap-3 w-full pt-2">
-          <Button 
-            onClick={handleClockIn} 
+          <Button
+            onClick={handleClockIn}
             disabled={statsLoading || clockInMutation.isPending || clockOutMutation.isPending || isClockedIn || (hasClockedOut && !(stats as any)?.allowMultiPunch)}
             className="w-full bg-primary hover:bg-primary/90 text-secondary font-bold shadow-sm h-12"
           >
@@ -230,8 +307,8 @@ export function AttendanceWidget() {
             )}
           </Button>
 
-          <Button 
-            onClick={() => clockOutMutation.mutate()} 
+          <Button
+            onClick={handleClockOut}
             disabled={statsLoading || clockInMutation.isPending || clockOutMutation.isPending || hasNotClockedIn || hasClockedOut}
             variant="outline"
             className="w-full text-foreground border-border hover:bg-muted/10 h-12"

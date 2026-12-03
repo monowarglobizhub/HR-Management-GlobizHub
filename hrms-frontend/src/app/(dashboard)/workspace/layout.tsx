@@ -26,6 +26,14 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
       const token = typeof window !== "undefined" ? localStorage.getItem("hrms_token") : null;
       if (!token || !user) {
         router.replace("/login");
+        return;
+      }
+      // Two-phase registration gate: an organization that has not completed
+      // its onboarding wizard cannot access the HRMS. /auth/me includes the
+      // company with onboardingCompleted.
+      const company: any = (user as any)?.company;
+      if (company && company.onboardingCompleted === false) {
+        router.replace("/register/wizard?phase=onboarding");
       }
     }
   }, [mounted, isLoading, user, router]);

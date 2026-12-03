@@ -1,6 +1,7 @@
 "use client";
 
-import api, { employeesApi } from "@/lib/api";
+import api, { employeesApi, organizationApi } from "@/lib/api";
+import type { Branch } from "@/lib/api/organization";
 import { useEffect, useState } from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -38,12 +39,20 @@ import { Skeleton } from "@/components/ui/skeleton";
 const employeeSchema = z.object({
   firstName: z.string().min(2, "First name is required"),
   lastName: z.string().min(2, "Last name is required"),
-  email: z.string().email("Invalid email address"),
+  // Email is optional now — some staff have no email and log in with an
+  // admin-issued login username / employee code instead.
+  email: z.union([z.string().email("Invalid email address"), z.literal("")]),
   role: z.enum(["SUPER_ADMIN", "HR_HEAD", "OWNER", "MANAGER", "EMPLOYEE"]),
   reportingManagerId: z.string().optional().nullable(),
+  // "auto" (the sentinel value in the select) means the branch comes from the
+  // department; an explicit branch id assigns the branch directly.
+  branchId: z.string().optional().nullable(),
   departmentId: z.string().optional().nullable(),
   designationId: z.string().optional().nullable(),
 });
+
+// Sentinel for "inherit the branch from the department".
+const BRANCH_AUTO = "auto";
 
 type EmployeeForEdit = z.infer<typeof employeeSchema> & { id: string };
 
@@ -51,6 +60,7 @@ export function EditEmployeeModal({ employee }: { employee: EmployeeForEdit }) {
   const [open, setOpen] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [managers, setManagers] = useState<any[]>([]);
+  const [branches, setBranches] = useState<Branch[]>([]);
   const [departments, setDepartments] = useState<any[]>([]);
   const [designations, setDesignations] = useState<any[]>([]);
   const queryClient = useQueryClient();
@@ -72,6 +82,10 @@ export function EditEmployeeModal({ employee }: { employee: EmployeeForEdit }) {
           setManagers(res.data);
         })
         .catch(err => console.error("Failed to load employees for managers list", err));
+
+      organizationApi.getBranches()
+        .then(res => setBranches(res || []))
+        .catch(err => console.error("Failed to load branches", err));
 
       api.get("/organization/departments")
         .then(res => {
@@ -97,11 +111,34 @@ export function EditEmployeeModal({ employee }: { employee: EmployeeForEdit }) {
         email: employee.email || "",
         role: employee.role,
         reportingManagerId: (employee as any).reportingManagerId || ((employee as any).reportingManager?.id) || "",
+        branchId: (employee as any).branchId || BRANCH_AUTO,
         departmentId: (employee as any).departmentId || ((employee as any).department?.id) || "",
         designationId: (employee as any).designationId || ((employee as any).designation?.id) || "",
       });
     }
   }, [employee, form, open]);
+
+  // Watch the branch so Department options can react to it. "auto" means the
+  // branch is inherited from the department — show all departments then.
+  const selectedBranchId = form.watch("branchId") || BRANCH_AUTO;
+  const visibleDepartments =
+    selectedBranchId && selectedBranchId !== BRANCH_AUTO
+      ? departments.filter((d) => d.branch?.id === selectedBranchId)
+      : departments;
+
+  // On branch change, drop a selected department that belongs to another branch.
+  function handleBranchChange(value: string | null) {
+    const branchId = value || BRANCH_AUTO;
+    form.setValue("branchId", branchId);
+    if (branchId === BRANCH_AUTO) return;
+    const currentDeptId = form.getValues("departmentId");
+    if (currentDeptId && currentDeptId !== "none") {
+      const dept = departments.find((d) => d.id === currentDeptId);
+      if (dept?.branch?.id && dept.branch.id !== branchId) {
+        form.setValue("departmentId", "none");
+      }
+    }
+  }
 
   // Query: Fetch full employee details including skills and emergency contacts
   const { data: fullEmployee, isLoading: isLoadingEmployee, refetch } = useQuery({
@@ -114,8 +151,15 @@ export function EditEmployeeModal({ employee }: { employee: EmployeeForEdit }) {
   async function onSubmit(values: z.infer<typeof employeeSchema>) {
     setIsSubmitting(true);
     try {
+      const { email, ...rest } = values;
       const payload = {
-        ...values,
+        ...rest,
+        // Omit the email key when blank — employees without an email keep it null.
+        ...(email && email.trim() ? { email: email.trim() } : {}),
+        // "auto" (or empty) sends '' which clears the direct branch — the
+        // employee's branch then comes from their department. An explicit
+        // branch id assigns it directly.
+        branchId: !values.branchId || values.branchId === BRANCH_AUTO ? "" : values.branchId,
         departmentId: values.departmentId === "none" || !values.departmentId ? null : values.departmentId,
         reportingManagerId: values.reportingManagerId === "none" || !values.reportingManagerId ? null : values.reportingManagerId,
         designationId: values.designationId === "none" || !values.designationId ? null : values.designationId,
@@ -297,10 +341,56 @@ export function EditEmployeeModal({ employee }: { employee: EmployeeForEdit }) {
                       </FormItem>
                     )} />
 
+                    <FormField control={form.control} name="branchId" render={({ field }) => (
+                      <FormItem>
+                        <FormLabel className="text-xs font-semibold text-slate-600">Branch</FormLabel>
+                        {branches.length === 0 ? (
+                          <p className="text-[11px] text-muted-foreground">Create branches under Organization settings</p>
+                        ) : (
+                          <Select key={`branch-${branches.length}`} value={field.value || BRANCH_AUTO} onValueChange={handleBranchChange}>
+                            <FormControl>
+                              <SelectTrigger className="h-9 text-sm border-slate-200 focus:ring-emerald-500 rounded-lg bg-white">
+                                <SelectValue placeholder="Select branch">
+                                  {(value) => {
+                                    if (value === BRANCH_AUTO || !value) return "Auto (from department)";
+                                    const b = branches.find((x) => x.id === value);
+                                    if (!b) return value;
+                                    return b.isHeadquarters ? `${b.name} (HQ)` : b.name;
+                                  }}
+                                </SelectValue>
+                              </SelectTrigger>
+                            </FormControl>
+                            <SelectContent>
+                              <SelectItem value={BRANCH_AUTO}>Auto (from department)</SelectItem>
+                              {branches.map((b) => {
+                                const loc = [b.city, b.state].filter(Boolean).join(", ");
+                                return (
+                                  <SelectItem key={b.id} value={b.id} className="min-h-[44px]">
+                                    <span className="flex flex-col py-0.5">
+                                      <span className="text-[13px] font-medium leading-tight">
+                                        {b.name}
+                                        {b.isHeadquarters ? " (HQ)" : ""}
+                                      </span>
+                                      {loc && (
+                                        <span className="text-[11px] text-muted-foreground leading-tight mt-0.5 whitespace-normal">
+                                          {loc}
+                                        </span>
+                                      )}
+                                    </span>
+                                  </SelectItem>
+                                );
+                              })}
+                            </SelectContent>
+                          </Select>
+                        )}
+                        <FormMessage />
+                      </FormItem>
+                    )} />
+
                     <FormField control={form.control} name="departmentId" render={({ field }) => (
                       <FormItem>
                         <FormLabel className="text-xs font-semibold text-slate-600">Department</FormLabel>
-                        <Select key={departments.length} value={field.value || "none"} onValueChange={field.onChange}>
+                        <Select key={`dept-${departments.length}-${selectedBranchId}`} value={field.value || "none"} onValueChange={field.onChange}>
                           <FormControl>
                             <SelectTrigger className="h-9 text-sm border-slate-200 focus:ring-emerald-500 rounded-lg bg-white">
                               <SelectValue placeholder="Select department">
@@ -313,7 +403,7 @@ export function EditEmployeeModal({ employee }: { employee: EmployeeForEdit }) {
                           </FormControl>
                           <SelectContent>
                             <SelectItem value="none">None</SelectItem>
-                            {departments.map((dept) => (
+                            {visibleDepartments.map((dept) => (
                               <SelectItem key={dept.id} value={dept.id}>{dept.name}</SelectItem>
                             ))}
                           </SelectContent>

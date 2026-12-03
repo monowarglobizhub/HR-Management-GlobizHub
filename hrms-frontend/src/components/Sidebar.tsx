@@ -33,6 +33,7 @@ import {
   MessageSquare,
   Boxes,
   Target,
+  Receipt,
   PanelLeftClose,
   PanelLeftOpen,
   type LucideIcon,
@@ -178,6 +179,12 @@ export default function Sidebar({
           href: "/workspace/resignation",
           icon: LogOut,
         },
+        {
+          key: "outsource",
+          name: "Outsource",
+          href: "/workspace/outsource",
+          icon: LogOut,
+        },
       ],
     },
     {
@@ -280,6 +287,14 @@ export default function Sidebar({
           icon: PiggyBank,
           planModuleKey: "loans",
         },
+        // Expense claims (employee self-service) & approvals / reimbursement
+        // console (HR, managers, owner) — the page switches per role
+        {
+          key: "expenses",
+          name: "Expenses",
+          href: "/workspace/expenses",
+          icon: Receipt,
+        },
         {
           key: "messages",
           name: "Messages",
@@ -363,9 +378,9 @@ export default function Sidebar({
       return true;
     }
 
-    // Messaging, assets and performance pages follow the loans pattern:
-    // everyone gets an entry, the page switches console vs self-service
-    if (["messages", "assets", "appraisal"].includes(item.key)) {
+    // Messaging, assets, performance and expenses pages follow the loans
+    // pattern: everyone gets an entry, the page switches console vs self-service
+    if (["messages", "assets", "appraisal", "expenses"].includes(item.key)) {
       return true;
     }
 
@@ -401,6 +416,7 @@ export default function Sidebar({
         "payroll",
         "payroll_console",
         "loans",
+        "expenses",
         "documents_admin",
         "tasks",
         "settings",

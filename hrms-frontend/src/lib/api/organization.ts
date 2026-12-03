@@ -4,6 +4,17 @@ export interface Branch {
   id: string;
   name: string;
   address?: string;
+  country?: string | null;
+  state?: string | null;
+  city?: string | null;
+  // Branch-wise attendance geofence
+  latitude?: number | null;
+  longitude?: number | null;
+  allowedRadiusMeters?: number | null;
+  isHeadquarters?: boolean;
+  headEmployeeId?: string | null;
+  headEmployee?: { id: string; firstName: string; lastName: string; email: string } | null;
+  _count?: { departments: number };
 }
 
 export interface Department {
@@ -29,8 +40,28 @@ export const organizationApi = {
   createBranch: async (data: {
     name: string;
     address?: string;
+    latitude?: number | null;
+    longitude?: number | null;
+    allowedRadiusMeters?: number | null;
+    isHeadquarters?: boolean;
+    headEmployeeId?: string | null;
   }): Promise<Branch> => {
     const res = await api.post("/organization/branches", data);
+    return res.data;
+  },
+  updateBranch: async (
+    id: string,
+    data: {
+      name?: string;
+      address?: string;
+      latitude?: number | null;
+      longitude?: number | null;
+      allowedRadiusMeters?: number | null;
+      isHeadquarters?: boolean;
+      headEmployeeId?: string | null;
+    }
+  ): Promise<Branch> => {
+    const res = await api.patch(`/organization/branches/${id}`, data);
     return res.data;
   },
   deleteBranch: async (id: string): Promise<any> => {

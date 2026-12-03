@@ -3,7 +3,8 @@
 import React, { useState, useEffect } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import api, { employeesApi, API_BASE_URL } from "@/lib/api";
+import api, { employeesApi, organizationApi, API_BASE_URL } from "@/lib/api";
+import type { Branch } from "@/lib/api/organization";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import * as z from "zod";
@@ -22,15 +23,20 @@ import {
   User,
   Mail,
   Building,
+  MapPin,
   FileText,
   IdCard,
   Phone,
   ExternalLink,
   Send,
   Clock,
+  KeyRound,
+  Copy,
+  RefreshCw,
 } from "lucide-react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { useModulePermission } from "@/context/PermissionContext";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -56,18 +62,27 @@ import Link from "next/link";
 const employeeEditSchema = z.object({
   firstName: z.string().min(2, "First name is required"),
   lastName: z.string().min(2, "Last name is required"),
-  email: z.string().email("Invalid email address"),
+  // Email is optional now — some staff (e.g. security guards) have no email
+  // and log in with an admin-issued login username / employee code instead.
+  email: z.union([z.string().email("Invalid email address"), z.literal("")]),
   role: z.enum(["SUPER_ADMIN", "HR_HEAD", "OWNER", "MANAGER", "EMPLOYEE"]),
   reportingManagerId: z.string().optional().nullable(),
+  // "auto" means the branch is inherited from the department; an explicit
+  // branch id assigns it directly (branch is the root org unit).
+  branchId: z.string().optional().nullable(),
   departmentId: z.string().optional().nullable(),
   designationId: z.string().optional().nullable(),
   employeeCode: z.string().optional().nullable(),
   uanNumber: z.string().optional().nullable(),
   esicIpNumber: z.string().optional().nullable(),
   establishmentId: z.string().optional().nullable(),
+  isFieldStaff: z.boolean().optional(),
 });
 
 type EmployeeEditFormValues = z.infer<typeof employeeEditSchema>;
+
+// Sentinel for "inherit the branch from the department".
+const BRANCH_AUTO = "auto";
 
 export default function EmployeeDetailsPage() {
   const params = useParams();
@@ -76,6 +91,14 @@ export default function EmployeeDetailsPage() {
   const queryClient = useQueryClient();
 
   const [feedbackMessage, setFeedbackMessage] = useState<{ type: "success" | "error"; text: string } | null>(null);
+
+  // Login Access card state (admin-issued logins for staff without email)
+  const canManageEmployees = useModulePermission("employees", "edit");
+  const [loginUsernameDraft, setLoginUsernameDraft] = useState("");
+  const [passwordPanelOpen, setPasswordPanelOpen] = useState(false);
+  const [passwordDraft, setPasswordDraft] = useState("");
+  const [generatedPassword, setGeneratedPassword] = useState<string | null>(null);
+  const [loginAccessCopied, setLoginAccessCopied] = useState(false);
 
   // Form states for supplementary tabs
   const [skillForm, setSkillForm] = useState({ name: "", proficiencyLevel: "INTERMEDIATE" });
@@ -104,6 +127,7 @@ export default function EmployeeDetailsPage() {
 
   // State for dropdown options
   const [managers, setManagers] = useState<any[]>([]);
+  const [branches, setBranches] = useState<Branch[]>([]);
   const [departments, setDepartments] = useState<any[]>([]);
   const [designations, setDesignations] = useState<any[]>([]);
   const [establishments, setEstablishments] = useState<any[]>([]);
@@ -114,6 +138,11 @@ export default function EmployeeDetailsPage() {
       .get("/employees")
       .then((res) => setManagers(res.data))
       .catch((err) => console.error("Failed to load managers", err));
+
+    organizationApi
+      .getBranches()
+      .then((res) => setBranches(res || []))
+      .catch((err) => console.error("Failed to load branches", err));
 
     api
       .get("/organization/departments")
@@ -142,6 +171,54 @@ export default function EmployeeDetailsPage() {
     enabled: Boolean(employeeId),
   });
 
+  // Fetch login access (username / invite state) — admins/managers only
+  const {
+    data: loginAccess,
+    isLoading: isLoadingLoginAccess,
+    refetch: refetchLoginAccess,
+  } = useQuery({
+    queryKey: ["employeeLoginAccess", employeeId],
+    queryFn: () => employeesApi.getLoginAccess(employeeId),
+    enabled: Boolean(employeeId) && canManageEmployees,
+  });
+
+  // Prefill the login username input once login access data arrives
+  useEffect(() => {
+    if (loginAccess) {
+      setLoginUsernameDraft(loginAccess.loginUsername || "");
+    }
+  }, [loginAccess]);
+
+  // Save login access changes (username and/or password)
+  const updateLoginAccessMutation = useMutation({
+    mutationFn: async (input: { loginUsername?: string; password?: string; autoGenerate?: boolean }) => {
+      return employeesApi.updateLoginAccess(employeeId, input);
+    },
+    onSuccess: (data: any) => {
+      if (data?.generatedPassword) {
+        setGeneratedPassword(data.generatedPassword);
+      }
+      setPasswordDraft("");
+      setPasswordPanelOpen(false);
+      setFeedbackMessage({
+        type: "success",
+        text: data?.generatedPassword
+          ? "Login access updated — copy the generated password below, it is shown only once."
+          : "Login access updated successfully!",
+      });
+      setTimeout(() => setFeedbackMessage(null), 6000);
+      refetchLoginAccess();
+      queryClient.invalidateQueries({ queryKey: ["employeeDetails", employeeId] });
+    },
+    onError: (error: any) => {
+      setFeedbackMessage({
+        type: "error",
+        text: error.response?.data?.message || "Failed to update login access",
+      });
+      setTimeout(() => setFeedbackMessage(null), 5000);
+    },
+  });
+
   const form = useForm<EmployeeEditFormValues>({
     resolver: zodResolver(employeeEditSchema),
     defaultValues: {
@@ -150,12 +227,14 @@ export default function EmployeeDetailsPage() {
       email: "",
       role: "EMPLOYEE",
       reportingManagerId: "none",
+      branchId: "auto",
       departmentId: "none",
       designationId: "none",
       employeeCode: "",
       uanNumber: "",
       esicIpNumber: "",
       establishmentId: "none",
+      isFieldStaff: false,
     },
   });
 
@@ -169,21 +248,52 @@ export default function EmployeeDetailsPage() {
         email: employee.email || "",
         role: employee.role || "EMPLOYEE",
         reportingManagerId: employee.reportingManagerId || employee.reportingManager?.id || "none",
+        branchId: employee.branchId || "auto",
         departmentId: employee.departmentId || employee.department?.id || "none",
         designationId: employee.designationId || employee.designation?.id || "none",
         employeeCode: employee.employeeCode || "",
         uanNumber: employee.uanNumber || activeStatProfile?.epfoUan || "",
         esicIpNumber: activeStatProfile?.esicIpNumber || "",
         establishmentId: activeStatProfile?.establishmentId || "none",
+        isFieldStaff: (employee as any).isFieldStaff ?? false,
       });
     }
   }, [employee, form]);
 
+  // Watch the branch so Department options can react to it. "auto" means the
+  // branch is inherited from the department — show all departments then.
+  const selectedBranchId = form.watch("branchId") || "auto";
+  const visibleDepartments =
+    selectedBranchId && selectedBranchId !== "auto"
+      ? departments.filter((d) => d.branch?.id === selectedBranchId)
+      : departments;
+
+  // On branch change, drop a selected department that belongs to another branch.
+  function handleBranchChange(value: string | null) {
+    const branchId = value || "auto";
+    form.setValue("branchId", branchId);
+    if (branchId === "auto") return;
+    const currentDeptId = form.getValues("departmentId");
+    if (currentDeptId && currentDeptId !== "none") {
+      const dept = departments.find((d) => d.id === currentDeptId);
+      if (dept?.branch?.id && dept.branch.id !== branchId) {
+        form.setValue("departmentId", "none");
+      }
+    }
+  }
+
   // Mutation: Update Employee Details
   const updateDetailsMutation = useMutation({
     mutationFn: async (values: EmployeeEditFormValues) => {
+      const { email, ...restValues } = values;
       const payload = {
-        ...values,
+        ...restValues,
+        // Employees without an email keep email null — omit the key when blank
+        // instead of sending an invalid empty address.
+        ...(email && email.trim() ? { email: email.trim() } : {}),
+        // "auto" (or empty) sends '' which clears the direct branch — the
+        // employee's branch then comes from their department.
+        branchId: !values.branchId || values.branchId === "auto" ? "" : values.branchId,
         departmentId: values.departmentId === "none" || !values.departmentId ? null : values.departmentId,
         reportingManagerId: values.reportingManagerId === "none" || !values.reportingManagerId ? null : values.reportingManagerId,
         designationId: values.designationId === "none" || !values.designationId ? null : values.designationId,
@@ -478,12 +588,25 @@ export default function EmployeeDetailsPage() {
               <ExternalLink className="h-3 w-3 opacity-60" />
             </Button>
           </Link>
-          <a href={`mailto:${employee.email}`}>
-            <Button variant="secondary" size="sm" className="gap-2 cursor-pointer">
+          {employee.email ? (
+            <a href={`mailto:${employee.email}`}>
+              <Button variant="secondary" size="sm" className="gap-2 cursor-pointer">
+                <Mail className="h-4 w-4" />
+                Email Employee
+              </Button>
+            </a>
+          ) : (
+            <Button
+              variant="secondary"
+              size="sm"
+              className="gap-2 cursor-not-allowed opacity-60"
+              disabled
+              title="No email on file — the employee logs in with admin-issued credentials"
+            >
               <Mail className="h-4 w-4" />
-              Email Employee
+              No Email
             </Button>
-          </a>
+          )}
         </div>
       </div>
 
@@ -529,12 +652,30 @@ export default function EmployeeDetailsPage() {
               </div>
               <div className="flex items-center gap-1.5 truncate">
                 <Mail className="h-4 w-4 text-muted-foreground/70 shrink-0" />
-                <span className="truncate">{employee.email}</span>
+                {employee.email ? (
+                  <span className="truncate">{employee.email}</span>
+                ) : (
+                  <span className="truncate">
+                    {employee.loginUsername || employee.employeeCode || "—"}
+                    <span className="ml-1.5 italic text-muted-foreground/60">No email</span>
+                  </span>
+                )}
               </div>
               <div className="flex items-center gap-1.5">
                 <Building className="h-4 w-4 text-muted-foreground/70 shrink-0" />
                 <span>{employee.department?.name || "Unassigned Dept"}</span>
               </div>
+              {(employee.branch?.name || employee.department?.branch?.name) && (
+                <div className="flex items-center gap-1.5">
+                  <MapPin className="h-4 w-4 text-muted-foreground/70 shrink-0" />
+                  <span className="inline-flex items-center gap-1 bg-muted px-2 py-0.5 rounded-full border border-border text-foreground text-xs font-medium">
+                    {employee.branch?.name || employee.department?.branch?.name}
+                    {employee.branch?.isHeadquarters && (
+                      <span className="text-[10px] uppercase tracking-wider text-primary font-semibold">HQ</span>
+                    )}
+                  </span>
+                </div>
+              )}
               {employee.reportingManager && (
                 <div className="flex items-center gap-1.5">
                   <User className="h-4 w-4 text-muted-foreground/70 shrink-0" />
@@ -764,11 +905,67 @@ export default function EmployeeDetailsPage() {
 
                   <FormField
                     control={form.control}
+                    name="branchId"
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel className="text-xs font-semibold text-foreground">Branch</FormLabel>
+                        {branches.length === 0 ? (
+                          <p className="text-[11px] text-muted-foreground">
+                            Create branches under Organization settings
+                          </p>
+                        ) : (
+                          <Select
+                            key={`branch-${branches.length}`}
+                            value={field.value || "auto"}
+                            onValueChange={handleBranchChange}
+                          >
+                            <FormControl>
+                              <SelectTrigger className="h-10 rounded-lg bg-card border-border">
+                                <SelectValue placeholder="Select branch">
+                                  {(val) => {
+                                    if (val === "auto" || !val) return "Auto (from department)";
+                                    const b = branches.find((x) => x.id === val);
+                                    if (!b) return val;
+                                    return b.isHeadquarters ? `${b.name} (HQ)` : b.name;
+                                  }}
+                                </SelectValue>
+                              </SelectTrigger>
+                            </FormControl>
+                            <SelectContent>
+                              <SelectItem value="auto">Auto (from department)</SelectItem>
+                              {branches.map((b) => {
+                                const loc = [b.city, b.state].filter(Boolean).join(", ");
+                                return (
+                                  <SelectItem key={b.id} value={b.id} className="min-h-[44px]">
+                                    <span className="flex flex-col py-0.5">
+                                      <span className="text-[13px] font-medium leading-tight">
+                                        {b.name}
+                                        {b.isHeadquarters ? " (HQ)" : ""}
+                                      </span>
+                                      {loc && (
+                                        <span className="text-[11px] text-muted-foreground leading-tight mt-0.5 whitespace-normal">
+                                          {loc}
+                                        </span>
+                                      )}
+                                    </span>
+                                  </SelectItem>
+                                );
+                              })}
+                            </SelectContent>
+                          </Select>
+                        )}
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+
+                  <FormField
+                    control={form.control}
                     name="departmentId"
                     render={({ field }) => (
                       <FormItem>
                         <FormLabel className="text-xs font-semibold text-foreground">Department</FormLabel>
-                        <Select value={field.value || "none"} onValueChange={field.onChange}>
+                        <Select key={`dept-${departments.length}-${selectedBranchId}`} value={field.value || "none"} onValueChange={field.onChange}>
                           <FormControl>
                             <SelectTrigger className="h-10 rounded-lg bg-card border-border">
                               <SelectValue placeholder="Select department">
@@ -781,7 +978,7 @@ export default function EmployeeDetailsPage() {
                           </FormControl>
                           <SelectContent>
                             <SelectItem value="none">Unassigned / None</SelectItem>
-                            {departments.map((dept) => (
+                            {visibleDepartments.map((dept) => (
                               <SelectItem key={dept.id} value={dept.id}>
                                 {dept.name}
                               </SelectItem>
@@ -853,6 +1050,34 @@ export default function EmployeeDetailsPage() {
                               ))}
                           </SelectContent>
                         </Select>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+
+                  <FormField
+                    control={form.control}
+                    name="isFieldStaff"
+                    render={({ field }) => (
+                      <FormItem className="sm:col-span-2">
+                        <FormControl>
+                          <div className="flex items-start space-x-2.5 p-3 rounded-xl border border-border bg-muted/30">
+                            <input
+                              id="isFieldStaffCheckbox"
+                              type="checkbox"
+                              checked={field.value ?? false}
+                              onChange={(e) => field.onChange(e.target.checked)}
+                              className="w-4 h-4 mt-0.5 text-primary"
+                            />
+                            <label htmlFor="isFieldStaffCheckbox" className="text-xs font-semibold text-foreground cursor-pointer">
+                              Field staff — allowed to log in from any location
+                              <span className="block text-[11px] font-normal text-muted-foreground mt-0.5">
+                                Field staff are exempt from the GPS geofence / Wi-Fi restriction when clocking in
+                                (unless disabled company-wide in Settings → Attendance).
+                              </span>
+                            </label>
+                          </div>
+                        </FormControl>
                         <FormMessage />
                       </FormItem>
                     )}
@@ -969,6 +1194,210 @@ export default function EmployeeDetailsPage() {
               </div>
             </form>
           </Form>
+
+          {/* ========================================================================= */}
+          {/* LOGIN ACCESS CARD (admins/managers only — admin-issued logins)            */}
+          {/* ========================================================================= */}
+          {canManageEmployees && (
+            <Card className="border-border shadow-sm rounded-2xl">
+              <CardHeader className="border-b border-border bg-muted/20 pb-4">
+                <div className="flex flex-wrap items-center gap-2">
+                  <KeyRound className="h-5 w-5 text-primary" />
+                  <div>
+                    <CardTitle className="text-base font-bold text-foreground">Login Access</CardTitle>
+                    <CardDescription className="text-xs">
+                      The employee logs in with this username or their Employee ID.
+                    </CardDescription>
+                  </div>
+                  {loginAccess?.pendingInvite && (
+                    <Badge
+                      variant="outline"
+                      className="ml-auto bg-amber-50 text-amber-800 border-amber-300 text-[11px] font-semibold uppercase tracking-wide"
+                      title="Setting credentials will activate the account"
+                    >
+                      Pending invite
+                    </Badge>
+                  )}
+                </div>
+              </CardHeader>
+              <CardContent className="pt-6 space-y-5">
+                {isLoadingLoginAccess ? (
+                  <div className="flex items-center justify-center py-6 text-muted-foreground text-sm gap-2">
+                    <Loader2 className="h-4 w-4 animate-spin" /> Loading login access...
+                  </div>
+                ) : (
+                  <>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
+                      <div>
+                        <p className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider mb-1.5">Email</p>
+                        {employee.email ? (
+                          <p className="text-sm text-foreground font-medium break-all">{employee.email}</p>
+                        ) : (
+                          <p className="text-sm text-muted-foreground italic">No email — uses admin-issued credentials</p>
+                        )}
+                      </div>
+                      <div>
+                        <p className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider mb-1.5">Employee ID</p>
+                        <p className="text-sm font-mono font-semibold text-foreground bg-muted/60 px-2 py-1 rounded border border-border w-fit">
+                          {employee.employeeCode || "Not assigned"}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div>
+                      <p className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider mb-1.5">Login Username</p>
+                      <div className="flex flex-col sm:flex-row gap-2 sm:items-center">
+                        <Input
+                          value={loginUsernameDraft}
+                          onChange={(e) => setLoginUsernameDraft(e.target.value)}
+                          placeholder={loginAccess?.suggestedUsername || "e.g. ramesh.sec"}
+                          className="h-10 rounded-lg bg-card border-border font-mono sm:max-w-xs"
+                        />
+                        <Button
+                          type="button"
+                          variant="outline"
+                          className="h-10 shrink-0"
+                          disabled={
+                            updateLoginAccessMutation.isPending ||
+                            !loginUsernameDraft.trim() ||
+                            loginUsernameDraft.trim() === (loginAccess?.loginUsername || "")
+                          }
+                          onClick={() => updateLoginAccessMutation.mutate({ loginUsername: loginUsernameDraft.trim() })}
+                        >
+                          {updateLoginAccessMutation.isPending ? (
+                            <Loader2 className="h-4 w-4 animate-spin" />
+                          ) : (
+                            <Save className="h-4 w-4" />
+                          )}
+                          Save Username
+                        </Button>
+                      </div>
+                      {loginAccess?.suggestedUsername && !loginAccess?.loginUsername && (
+                        <p className="text-[11px] text-muted-foreground mt-1.5">
+                          Suggested: <span className="font-mono">{loginAccess.suggestedUsername}</span>
+                        </p>
+                      )}
+                    </div>
+
+                    {loginAccess?.pendingInvite && (
+                      <div className="flex items-center gap-2 text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-xl p-3">
+                        <Clock className="h-4 w-4 text-amber-600 shrink-0" />
+                        <span>
+                          An email invitation is still pending — setting credentials here will activate the account immediately.
+                        </span>
+                      </div>
+                    )}
+
+                    {/* Generated password — shown once after save */}
+                    {generatedPassword && (
+                      <div className="rounded-xl border border-emerald-300 bg-emerald-50/80 dark:bg-emerald-950/40 p-4 space-y-2">
+                        <p className="text-[11px] font-semibold uppercase tracking-wider text-emerald-800 dark:text-emerald-300">
+                          Generated password (shown once)
+                        </p>
+                        <div className="flex items-center justify-between gap-3">
+                          <span className="font-mono font-bold text-foreground text-lg break-all">{generatedPassword}</span>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="h-8 shrink-0 gap-1.5"
+                            onClick={async () => {
+                              try {
+                                await navigator.clipboard.writeText(generatedPassword);
+                                setLoginAccessCopied(true);
+                                setTimeout(() => setLoginAccessCopied(false), 2000);
+                              } catch {
+                                // Clipboard unavailable — ignore
+                              }
+                            }}
+                          >
+                            <Copy className="h-3.5 w-3.5" />
+                            {loginAccessCopied ? "Copied!" : "Copy"}
+                          </Button>
+                        </div>
+                        <p className="text-[11px] text-emerald-800/80 dark:text-emerald-300/80">
+                          Share this with the employee directly — they can log in with their username or Employee ID.
+                        </p>
+                      </div>
+                    )}
+
+                    {/* Set / Reset Password */}
+                    <div className="border-t border-border pt-4">
+                      {!passwordPanelOpen ? (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          className="gap-2"
+                          onClick={() => {
+                            setPasswordPanelOpen(true);
+                            setPasswordDraft("");
+                          }}
+                        >
+                          <KeyRound className="h-4 w-4" />
+                          Set / Reset Password
+                        </Button>
+                      ) : (
+                        <div className="space-y-3">
+                          <div className="flex flex-col sm:flex-row gap-2 sm:items-center">
+                            <Input
+                              type="text"
+                              value={passwordDraft}
+                              onChange={(e) => setPasswordDraft(e.target.value)}
+                              placeholder="New password (min 6 characters)"
+                              className="h-10 rounded-lg bg-card border-border font-mono sm:max-w-xs"
+                              autoComplete="new-password"
+                            />
+                            <Button
+                              type="button"
+                              variant="outline"
+                              className="h-10 shrink-0 gap-1.5"
+                              onClick={() => {
+                                const charset = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
+                                let out = "";
+                                const buf = new Uint32Array(8);
+                                window.crypto.getRandomValues(buf);
+                                for (let i = 0; i < 8; i++) out += charset[buf[i] % charset.length];
+                                setPasswordDraft(out);
+                              }}
+                            >
+                              <RefreshCw className="h-4 w-4" />
+                              Generate
+                            </Button>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <Button
+                              type="button"
+                              className="gap-2"
+                              disabled={updateLoginAccessMutation.isPending || passwordDraft.length < 6}
+                              onClick={() => updateLoginAccessMutation.mutate({ password: passwordDraft })}
+                            >
+                              {updateLoginAccessMutation.isPending ? (
+                                <Loader2 className="h-4 w-4 animate-spin" />
+                              ) : (
+                                <Save className="h-4 w-4" />
+                              )}
+                              Save Password
+                            </Button>
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              className="text-muted-foreground"
+                              onClick={() => {
+                                setPasswordPanelOpen(false);
+                                setPasswordDraft("");
+                              }}
+                            >
+                              Cancel
+                            </Button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  </>
+                )}
+              </CardContent>
+            </Card>
+          )}
         </TabsContent>
 
         {/* ========================================================================= */}

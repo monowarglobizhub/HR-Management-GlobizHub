@@ -32,6 +32,8 @@ import { ReportsModule } from './reports/reports.module';
 import { MessagingModule } from './messaging/messaging.module';
 import { AssetModule } from './asset/asset.module';
 import { AppraisalModule } from './appraisal/appraisal.module';
+import { OutsourceModule } from './outsource/outsource.module';
+import { ExpensesModule } from './expenses/expenses.module';
 
 import { APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
 import { ThrottlerModule, ThrottlerGuard } from '@nestjs/throttler';
@@ -108,6 +110,7 @@ import { UserModule } from './user/user.module';
     AuditModule,
     ShiftSwapModule,
     OnboardingModule,
+    OutsourceModule,
     NotificationModule,
     ResignationModule,
     RecruitmentModule,
@@ -120,6 +123,7 @@ import { UserModule } from './user/user.module';
     MessagingModule,
     AssetModule,
     AppraisalModule,
+    ExpensesModule,
   ],
   controllers: [AppController],
   providers: [

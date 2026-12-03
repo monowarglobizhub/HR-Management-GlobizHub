@@ -25,7 +25,9 @@ import StoreBadges from "@/components/brand/StoreBadges";
 import { useBranding } from "@/lib/use-branding";
 
 const loginSchema = z.object({
-  email: z.string().email("Please enter a valid email address"),
+  // Identifier: email OR admin-issued login username OR employee code.
+  // Required-only on purpose — do NOT validate as an email here.
+  email: z.string().min(1, "Email or Employee ID is required"),
   password: z.string().min(1, "Password is required"),
 });
 
@@ -75,7 +77,7 @@ export default function LoginPage() {
       }
     } catch (error: any) {
       setErrorMessage(
-        error.response?.data?.message || "Invalid email or password. Please try again."
+        error.response?.data?.message || "Invalid credentials. Please try again."
       );
     } finally {
       setIsLoading(false);
@@ -111,10 +113,18 @@ export default function LoginPage() {
               name="email"
               render={({ field }) => (
                 <FormItem>
-                  <FormLabel className="type-subhead text-label-secondary font-medium">Work Email</FormLabel>
+                  <FormLabel className="type-subhead text-label-secondary font-medium">Email or Employee ID</FormLabel>
                   <FormControl>
-                    <Input placeholder="admin@company.com" type="email" {...field} />
+                    <Input
+                      placeholder="admin@company.com or EMP-001"
+                      type="text"
+                      autoComplete="username"
+                      {...field}
+                    />
                   </FormControl>
+                  <p className="text-[12px] text-muted-foreground">
+                    Staff without an email can log in with the username or employee ID issued by the admin.
+                  </p>
                   <FormMessage className="text-[12px] text-destructive" />
                 </FormItem>
               )}

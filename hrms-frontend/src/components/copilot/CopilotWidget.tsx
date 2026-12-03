@@ -75,7 +75,7 @@ export function CopilotWidget() {
         {
           id: generateCopilotMessageId("welcome"),
           sender: "copilot",
-          text: data.reply,
+          text: data.reply || "Hi! I'm Gpilot — ask me anything about GlobizHR.",
           timestamp: new Date(),
           actions: data.suggestedActions,
           suggestedQuestions: data.suggestedQuestions,
@@ -119,7 +119,7 @@ export function CopilotWidget() {
       const botMessage: Message = {
         id: generateCopilotMessageId("copilot"),
         sender: "copilot",
-        text: data.reply,
+        text: data.reply || "Sorry, I couldn't process that. Please try again.",
         timestamp: new Date(),
         actions: data.suggestedActions,
         suggestedQuestions: data.suggestedQuestions,
@@ -336,10 +336,12 @@ export function CopilotWidget() {
 }
 
 /**
- * Basic markdown parser for bold, bullet points and numbers
+ * Basic markdown parser for bold, bullet points and numbers.
+ * Guards against undefined/null replies coming back from the API —
+ * an unguarded text.split() here crashed the widget on open (Gpilot).
  */
-function formatMessageText(text: string) {
-  const parts = text.split(/(\*\*.*?\*\*)/g);
+function formatMessageText(text?: string) {
+  const parts = (text || "").split(/(\*\*.*?\*\*)/g);
   return parts.map((part, i) => {
     if (part.startsWith("**") && part.endsWith("**")) {
       return (

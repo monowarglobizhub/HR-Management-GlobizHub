@@ -3,11 +3,36 @@ import { Cron } from '@nestjs/schedule';
 import { PrismaService } from '../prisma/prisma.service';
 import { OverrideSource } from '../../generated/prisma/client';
 
+// Fixed title so the shift-start reminder is deduped per employee per day
+const SHIFT_REMINDER_TITLE = 'Shift Reminder';
+
 @Injectable()
 export class AttendanceCronService {
   private readonly logger = new Logger(AttendanceCronService.name);
 
   constructor(private prisma: PrismaService) {}
+
+  /**
+   * Minutes-of-day (0..1439) of an instant as seen on the wall clock in the
+   * tenant timezone — shift-start comparisons work no matter which timezone
+   * the server itself runs in.
+   */
+  private getWallClockMinutes(date: Date, timeZone: string): number {
+    try {
+      const parts = new Intl.DateTimeFormat('en-GB', {
+        timeZone: timeZone || 'UTC',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+      }).formatToParts(date);
+      let h = Number(parts.find((p) => p.type === 'hour')?.value ?? 0);
+      const m = Number(parts.find((p) => p.type === 'minute')?.value ?? 0);
+      if (h === 24) h = 0; // some ICU versions render midnight as "24"
+      return h * 60 + m;
+    } catch {
+      return date.getUTCHours() * 60 + date.getUTCMinutes();
+    }
+  }
 
   // Helper to calculate shift duration in hours
   private getShiftDurationHours(
@@ -254,7 +279,8 @@ export class AttendanceCronService {
       shift = schedule?.shift || null;
     }
 
-    const shiftStartTimeStr = shift?.startTime || '09:00';
+    const shiftStartTimeStr =
+      shift?.startTime || employee.company.settings?.officeStartTime || '09:00';
     const shiftEndTimeStr = shift?.endTime || '18:00';
     const [startH, startM] = shiftStartTimeStr.split(':').map(Number);
     const [endH, endM] = shiftEndTimeStr.split(':').map(Number);
@@ -274,9 +300,7 @@ export class AttendanceCronService {
     let totalHours = 0;
     let overtimeHours = 0;
     let isLate = false;
-
-    const shiftStart = new Date(today);
-    shiftStart.setHours(startH, startM, 0, 0);
+    let lateMinutes: number | null = null;
 
     const defaultCheckOut = new Date(today);
     defaultCheckOut.setHours(endH, endM, 0, 0);
@@ -305,11 +329,21 @@ export class AttendanceCronService {
     let isHalfDay = false;
 
     if (record.checkInTime) {
-      const shiftStartWithGrace = new Date(shiftStart);
-      shiftStartWithGrace.setMinutes(shiftStartWithGrace.getMinutes() + grace);
-
-      if (record.checkInTime > shiftStartWithGrace) {
+      // Late determination on the WALL-CLOCK time of the check-in in the
+      // tenant timezone (same rule as the live clock-in and admin manual
+      // pipelines): check-in after shift/office start + grace is late.
+      // lateMinutes is measured from the start time itself.
+      const [lateStartH, lateStartM] = shiftStartTimeStr
+        .split(':')
+        .map(Number);
+      const shiftStartMinutes = lateStartH * 60 + lateStartM;
+      const checkInMinutes = this.getWallClockMinutes(
+        record.checkInTime,
+        timeZone,
+      );
+      if (checkInMinutes > shiftStartMinutes + grace) {
         isLate = true;
+        lateMinutes = Math.max(1, checkInMinutes - shiftStartMinutes);
       }
 
       if (record.shiftSwapRequestId) {
@@ -346,9 +380,108 @@ export class AttendanceCronService {
         workingHours: totalHours,
         overtimeHours,
         isLate,
+        lateMinutes,
         isHalfDay,
         checkOutTime: record.checkOutTime ? record.checkOutTime : checkOutTime,
       },
     });
+  }
+
+  // ==========================================
+  // SHIFT-START REMINDERS — every 10 minutes.
+  // For each employee with a shift assigned for "today" in their tenant
+  // timezone (Schedule row, adjusted by any active ShiftAssignmentOverride),
+  // fires an in-app reminder when the shift starts within the employee's
+  // configured reminder window (shiftReminderMinutes, default 15).
+  // Deduped: one reminder per employee per tenant day (fixed title).
+  // ==========================================
+  @Cron('*/10 * * * *')
+  async handleShiftStartReminders() {
+    try {
+      const companies = await this.prisma.company.findMany({
+        include: { settings: true },
+      });
+
+      for (const company of companies) {
+        const timeZone = company.settings?.timeZone || 'UTC';
+        const { today, endOfDay } = this.getTenantDayBounds(
+          timeZone,
+          new Date(),
+        );
+        const nowMinutes = this.getWallClockMinutes(new Date(), timeZone);
+
+        const schedules = await this.prisma.schedule.findMany({
+          where: {
+            companyId: company.id,
+            date: { gte: today, lte: endOfDay },
+            isDayOff: false,
+            shiftId: { not: null },
+            employee: { employmentStatus: { not: 'TERMINATED' } },
+          },
+          include: {
+            shift: true,
+            employee: { select: { id: true, shiftReminderMinutes: true } },
+          },
+        });
+        if (schedules.length === 0) continue;
+
+        // Active overrides can replace (or remove) the scheduled shift:
+        // overrideShiftId === null means the employee gave the shift away.
+        const overrides = await this.prisma.shiftAssignmentOverride.findMany({
+          where: { companyId: company.id, date: today, status: 'ACTIVE' },
+          select: { employeeId: true, overrideShiftId: true },
+        });
+        const overrideMap = new Map(
+          overrides.map((o) => [o.employeeId, o.overrideShiftId]),
+        );
+
+        for (const schedule of schedules) {
+          const employee = schedule.employee;
+          if (!employee) continue;
+
+          const overrideShiftId = overrideMap.get(employee.id);
+          if (overrideShiftId === null) continue;
+          const shiftId = overrideShiftId || schedule.shiftId;
+          if (!shiftId) continue;
+
+          const shift =
+            shiftId === schedule.shift?.id
+              ? schedule.shift
+              : await this.prisma.shift.findUnique({
+                  where: { id: shiftId },
+                });
+          if (!shift?.startTime) continue;
+
+          const reminderMinutes = employee.shiftReminderMinutes ?? 15;
+          const [startH, startM] = shift.startTime.split(':').map(Number);
+          const minutesUntil = startH * 60 + startM - nowMinutes;
+          if (minutesUntil <= 0 || minutesUntil > reminderMinutes) continue;
+
+          // Dedupe: skip if a reminder was already created for this employee
+          // today (same employee + same title, since tenant-day start).
+          const alreadySent = await this.prisma.notification.findFirst({
+            where: {
+              userId: employee.id,
+              title: SHIFT_REMINDER_TITLE,
+              createdAt: { gte: today },
+            },
+            select: { id: true },
+          });
+          if (alreadySent) continue;
+
+          await this.prisma.notification.create({
+            data: {
+              companyId: company.id,
+              userId: employee.id,
+              title: SHIFT_REMINDER_TITLE,
+              message: `⏰ Your shift ${shift.name} starts in ${minutesUntil} min (starts at ${shift.startTime}).`,
+              type: 'ATTENDANCE',
+            },
+          });
+        }
+      }
+    } catch (err: any) {
+      this.logger.error(`Shift-start reminder sweep failed: ${err?.message}`);
+    }
   }
 }

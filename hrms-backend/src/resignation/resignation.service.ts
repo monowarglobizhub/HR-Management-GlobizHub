@@ -494,6 +494,13 @@ export class ResignationService {
           employmentStatus: 'RESIGNED',
         },
       }),
+      // 2b. SOFT-DELETE the login user: deactivate the unified User hub row
+      // so the offboarded employee can no longer sign in. The record is kept
+      // (recoverable) — super admin can still see offboarded users.
+      this.prisma.user.updateMany({
+        where: { employeeId: resignation.employeeId },
+        data: { isActive: false },
+      }),
       // 3. Upsert legacy EmployeeExit for compatibility with profile pages
       this.prisma.employeeExit.upsert({
         where: { employeeId: resignation.employeeId },

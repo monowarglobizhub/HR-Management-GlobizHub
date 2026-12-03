@@ -1,6 +1,6 @@
 "use client";
 
-import api, { settingsApi, organizationApi } from "@/lib/api";
+import api, { settingsApi, organizationApi, employeesApi } from "@/lib/api";
 
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
@@ -14,6 +14,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useState, useEffect } from "react";
+import { COUNTRIES, INDIA_STATES, detectTimeFormat, formatClockLabel } from "@/lib/locations";
 import {
   Loader2,
   Save,
@@ -34,12 +35,15 @@ import {
   Calendar,
   CreditCard,
   Mail,
+  Database,
 } from "lucide-react";
 import Link from "next/link";
 import { Badge } from "@/components/ui/badge";
 import { SettingsSkeleton } from "@/components/skeletons";
 import EmailSettingsTab from "@/components/settings/EmailSettingsTab";
+import StateCitySelect from "@/components/common/StateCitySelect";
 import { useViewMode } from "@/context/ViewModeContext";
+import * as XLSX from "xlsx";
 
 const HOURS = Array.from({ length: 12 }, (_, i) => (i + 1).toString().padStart(2, "0"));
 const MINUTES = Array.from({ length: 60 }, (_, i) => i.toString().padStart(2, "0"));
@@ -76,6 +80,9 @@ function format12hTo24h(hour: number, minute: number, period: string) {
 export default function SettingsPage() {
   const { user: viewUser } = useViewMode();
   const canManageEmail = ["SUPER_ADMIN", "OWNER", "HR_HEAD", "MANAGER"].includes(
+    viewUser?.role || "",
+  );
+  const canManageDataImport = ["SUPER_ADMIN", "OWNER", "HR_HEAD"].includes(
     viewUser?.role || "",
   );
 
@@ -129,6 +136,19 @@ export default function SettingsPage() {
   // State for Add forms in settings
   const [isAddingBranch, setIsAddingBranch] = useState(false);
   const [newBranchName, setNewBranchName] = useState("");
+  // Branch-wise attendance + Branch Head configuration (new branch form)
+  const [newBranch, setNewBranch] = useState<any>({
+    name: "",
+    address: "",
+    latitude: "",
+    longitude: "",
+    allowedRadiusMeters: "",
+    isHeadquarters: false,
+    headEmployeeId: "",
+  });
+  // Inline per-branch editor state
+  const [editingBranchId, setEditingBranchId] = useState<string | null>(null);
+  const [editingBranch, setEditingBranch] = useState<any>(null);
 
   const [isAddingDept, setIsAddingDept] = useState(false);
   const [newDeptName, setNewDeptName] = useState("");
@@ -136,18 +156,74 @@ export default function SettingsPage() {
   const [isAddingRole, setIsAddingRole] = useState(false);
   const [newRoleName, setNewRoleName] = useState("");
 
+  // Employees list (for Branch Head assignment)
+  const { data: allEmployees = [] } = useQuery({
+    queryKey: ["employeesForBranchHead"],
+    queryFn: () => employeesApi.getAll(),
+    staleTime: 5 * 60 * 1000,
+  });
+
   // Branches mutations
   const addBranchMutation = useMutation({
-    mutationFn: (name: string) => organizationApi.createBranch({ name }),
+    mutationFn: (data: {
+      name: string;
+      address?: string;
+      latitude?: number | null;
+      longitude?: number | null;
+      allowedRadiusMeters?: number | null;
+      isHeadquarters?: boolean;
+      headEmployeeId?: string | null;
+    }) => organizationApi.createBranch(data),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["branches"] });
       setIsAddingBranch(false);
       setNewBranchName("");
+      setNewBranch({
+        name: "",
+        address: "",
+        latitude: "",
+        longitude: "",
+        allowedRadiusMeters: "",
+        isHeadquarters: false,
+        headEmployeeId: "",
+      });
     },
     onError: (err: any) => {
       alert(err.response?.data?.message || "Failed to add branch");
     },
   });
+
+  const updateBranchMutation = useMutation({
+    mutationFn: ({ id, data }: { id: string; data: any }) =>
+      organizationApi.updateBranch(id, data),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["branches"] });
+      setEditingBranchId(null);
+      setEditingBranch(null);
+    },
+    onError: (err: any) => {
+      alert(err.response?.data?.message || "Failed to update branch");
+    },
+  });
+
+  // Capture the browser's current GPS coordinates into a branch form
+  const captureCurrentLocation = (setter: (v: any) => void, current: any) => {
+    if (!navigator.geolocation) {
+      alert("Geolocation is not available in this browser.");
+      return;
+    }
+    navigator.geolocation.getCurrentPosition(
+      (position) => {
+        setter({
+          ...current,
+          latitude: Number(position.coords.latitude.toFixed(6)),
+          longitude: Number(position.coords.longitude.toFixed(6)),
+        });
+      },
+      () => alert("Could not capture your location. Enter it manually."),
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 },
+    );
+  };
 
   const deleteBranchMutation = useMutation({
     mutationFn: (id: string) => organizationApi.deleteBranch(id),
@@ -227,13 +303,35 @@ export default function SettingsPage() {
     },
   });
 
+  // Track explicit time-format overrides — when untouched, the backend
+  // re-derives 12h/24h from the company location automatically
+  const [timeFormatDirty, setTimeFormatDirty] = useState(false);
+
   const handleChange = (
     e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>,
   ) => {
     const { name, value, type } = e.target;
     const finalValue =
       type === "checkbox" ? (e.target as HTMLInputElement).checked : value;
+    if (name === "timeFormat") setTimeFormatDirty(true);
     setFormData((prev: any) => ({ ...prev, [name]: finalValue }));
+  };
+
+  // Location cascades (BRANCH IS THE ROOT — country → state → city)
+  const handleCountryChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
+    const country = e.target.value;
+    setTimeFormatDirty(false);
+    setFormData((prev: any) => ({
+      ...prev,
+      country,
+      state: country === "India" ? prev.state : "",
+      city: "",
+    }));
+  };
+
+  const handleStateChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
+    const state = e.target.value;
+    setFormData((prev: any) => ({ ...prev, state, city: "" }));
   };
 
   const handleSave = () => {
@@ -268,7 +366,221 @@ export default function SettingsPage() {
         ? formData.workingDays.map((d: string) => d.toUpperCase())
         : undefined,
     };
+    // Omit timeFormat when untouched so the backend re-derives 12h/24h
+    // from the company location automatically
+    if (!timeFormatDirty) {
+      delete dataToSave.timeFormat;
+    }
     saveMutation.mutate(dataToSave);
+  };
+
+  // ============================================================
+  // Data Import — Leave opening balances & Loans & Advances.
+  // Files (.xlsx / .csv) are parsed entirely client-side with the
+  // `xlsx` package, then POSTed as JSON to the import endpoints.
+  // ============================================================
+  const [importYear, setImportYear] = useState(new Date().getFullYear().toString());
+  const [importingKind, setImportingKind] = useState<"leaves" | "loans" | null>(null);
+  const [importResult, setImportResult] = useState<null | {
+    kind: "leaves" | "loans";
+    total: number;
+    applied: number;
+    errors: Array<{ row: number; message: string }>;
+  }>(null);
+  const [parseIssues, setParseIssues] = useState<Array<{ row: number; message: string }>>([]);
+
+  const normalizeHeader = (h: any) => String(h ?? "").replace(/[^a-z0-9]/gi, "").toLowerCase();
+
+  const toNumber = (v: any): number => {
+    if (typeof v === "number") return v;
+    if (v instanceof Date) return NaN;
+    const n = parseFloat(String(v ?? "").replace(/[^0-9.\-]/g, ""));
+    return Number.isFinite(n) ? n : NaN;
+  };
+
+  // Accepts ISO strings, native spreadsheet dates and dd-mm-yyyy / dd/mm/yyyy.
+  const toIsoDate = (v: any): string | undefined => {
+    if (!v) return undefined;
+    if (v instanceof Date) return v.toISOString();
+    const s = String(v).trim();
+    if (/^\d{4}-\d{2}-\d{2}/.test(s)) {
+      const d = new Date(s);
+      return isNaN(d.getTime()) ? undefined : d.toISOString();
+    }
+    const m = s.match(/^(\d{1,2})[-\/](\d{1,2})[-\/](\d{4})$/);
+    if (m) {
+      const d = new Date(parseInt(m[3], 10), parseInt(m[2], 10) - 1, parseInt(m[1], 10));
+      return isNaN(d.getTime()) ? undefined : d.toISOString();
+    }
+    const parsed = new Date(s);
+    return isNaN(parsed.getTime()) ? undefined : parsed.toISOString();
+  };
+
+  const readSheetRows = (file: File): Promise<Record<string, any>[]> =>
+    new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error("Could not read the file."));
+      reader.onload = (e) => {
+        try {
+          const wb = XLSX.read(new Uint8Array(e.target?.result as ArrayBuffer), {
+            type: "array",
+            cellDates: true,
+          });
+          const ws = wb.Sheets[wb.SheetNames[0]];
+          if (!ws) {
+            reject(new Error("The file does not contain any sheets."));
+            return;
+          }
+          resolve(XLSX.utils.sheet_to_json<Record<string, any>>(ws, { defval: "" }));
+        } catch (err: any) {
+          reject(new Error(err?.message || "Could not parse the spreadsheet."));
+        }
+      };
+      reader.readAsArrayBuffer(file);
+    });
+
+  // Case-insensitive header lookup with alias support
+  const pickHeader = (row: Record<string, any>, aliases: string[]): any => {
+    const normalized: Record<string, any> = {};
+    for (const key of Object.keys(row)) normalized[normalizeHeader(key)] = row[key];
+    for (const alias of aliases) {
+      const v = normalized[alias];
+      if (v !== undefined && v !== null && String(v).trim() !== "") return v;
+    }
+    return undefined;
+  };
+
+  const importLeavesMutation = useMutation({
+    mutationFn: async (rows: any[]) => {
+      const res = await api.post("/leaves/import-opening", {
+        year: parseInt(importYear, 10) || new Date().getFullYear(),
+        rows,
+      });
+      return res.data as { total: number; updated: number; errors: Array<{ row: number; message: string }> };
+    },
+    onSuccess: (data) => {
+      setImportResult({
+        kind: "leaves",
+        total: data.total ?? 0,
+        applied: data.updated ?? 0,
+        errors: data.errors || [],
+      });
+      setImportingKind(null);
+    },
+    onError: (err: any) => {
+      alert(err.response?.data?.message || "Failed to import leave opening balances.");
+      setImportingKind(null);
+    },
+  });
+
+  const importLoansMutation = useMutation({
+    mutationFn: async (rows: any[]) => {
+      const res = await api.post("/loans/import", { rows });
+      return res.data as { total: number; created: number; errors: Array<{ row: number; message: string }> };
+    },
+    onSuccess: (data) => {
+      setImportResult({
+        kind: "loans",
+        total: data.total ?? 0,
+        applied: data.created ?? 0,
+        errors: data.errors || [],
+      });
+      setImportingKind(null);
+    },
+    onError: (err: any) => {
+      alert(err.response?.data?.message || "Failed to import loans.");
+      setImportingKind(null);
+    },
+  });
+
+  const handleLeavesImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = ""; // allow re-selecting the same file
+    if (!file) return;
+    setImportingKind("leaves");
+    setImportResult(null);
+    setParseIssues([]);
+    try {
+      const raw = await readSheetRows(file);
+      const entries: any[] = [];
+      const issues: Array<{ row: number; message: string }> = [];
+      raw.forEach((r, i) => {
+        const code = pickHeader(r, ["employeecode", "code"]);
+        const employeeId = pickHeader(r, ["employeeid", "id"]);
+        const leaveType = pickHeader(r, ["leavetype", "type"]);
+        const availed = toNumber(pickHeader(r, ["availeddays", "availed"]));
+        const entitled = toNumber(pickHeader(r, ["entitleddays", "entitled"]));
+        if ((!code && !employeeId) || !leaveType || !Number.isFinite(availed)) {
+          issues.push({ row: i + 2, message: "Missing EmployeeCode / LeaveType / AvailedDays" });
+          return;
+        }
+        entries.push({
+          ...(code ? { employeeCode: String(code).trim() } : {}),
+          ...(employeeId ? { employeeId: String(employeeId).trim() } : {}),
+          leaveType: String(leaveType).trim(),
+          availedDays: availed,
+          ...(Number.isFinite(entitled) ? { entitledDays: entitled } : {}),
+        });
+      });
+      setParseIssues(issues);
+      if (entries.length === 0) {
+        alert("No valid rows found. Required headers: EmployeeCode (or Code), LeaveType (or Type), AvailedDays (or Availed).");
+        setImportingKind(null);
+        return;
+      }
+      importLeavesMutation.mutate(entries);
+    } catch (err: any) {
+      alert(err?.message || "Failed to read the file.");
+      setImportingKind(null);
+    }
+  };
+
+  const handleLoansImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    setImportingKind("loans");
+    setImportResult(null);
+    setParseIssues([]);
+    try {
+      const raw = await readSheetRows(file);
+      const entries: any[] = [];
+      const issues: Array<{ row: number; message: string }> = [];
+      raw.forEach((r, i) => {
+        const code = pickHeader(r, ["employeecode", "code"]);
+        const employeeId = pickHeader(r, ["employeeid", "id"]);
+        const loanType = pickHeader(r, ["loantype", "type"]);
+        const principal = toNumber(pickHeader(r, ["principal"]));
+        const emi = toNumber(pickHeader(r, ["emiamount", "emi"]));
+        const installments = toNumber(pickHeader(r, ["installmentsremaining", "installments"]));
+        const startDate = toIsoDate(pickHeader(r, ["startdate", "start"]));
+        const description = pickHeader(r, ["description"]);
+        if ((!code && !employeeId) || !Number.isFinite(principal) || !Number.isFinite(emi) || !Number.isFinite(installments)) {
+          issues.push({ row: i + 2, message: "Missing EmployeeCode / Principal / EmiAmount / InstallmentsRemaining" });
+          return;
+        }
+        entries.push({
+          ...(code ? { employeeCode: String(code).trim() } : {}),
+          ...(employeeId ? { employeeId: String(employeeId).trim() } : {}),
+          ...(loanType ? { loanType: String(loanType).trim() } : {}),
+          principal,
+          emiAmount: emi,
+          installmentsRemaining: installments,
+          ...(startDate ? { startDate } : {}),
+          ...(description ? { description: String(description).trim() } : {}),
+        });
+      });
+      setParseIssues(issues);
+      if (entries.length === 0) {
+        alert("No valid rows found. Required headers: EmployeeCode (or Code), Principal, EmiAmount (or EMI), InstallmentsRemaining (or Installments).");
+        setImportingKind(null);
+        return;
+      }
+      importLoansMutation.mutate(entries);
+    } catch (err: any) {
+      alert(err?.message || "Failed to read the file.");
+      setImportingKind(null);
+    }
   };
 
   const [localPreview, setLocalPreview] = useState<string | null>(null);
@@ -399,7 +711,7 @@ export default function SettingsPage() {
       </div>
 
       <Tabs defaultValue="general" className="w-full">
-        <TabsList className="flex flex-row overflow-x-auto max-w-full w-full justify-start gap-1 p-1.5 bg-card border-0 dark:border dark:border-hairline dark:border-separator rounded-[14px] apple-shadow-card lg:grid lg:grid-cols-9 lg:h-auto whitespace-nowrap scrollbar-none flex-nowrap h-auto shrink-0">
+        <TabsList className="flex flex-row overflow-x-auto max-w-full w-full justify-start gap-1 p-1.5 bg-card border-0 dark:border dark:border-hairline dark:border-separator rounded-[14px] apple-shadow-card lg:grid lg:grid-cols-10 lg:h-auto whitespace-nowrap scrollbar-none flex-nowrap h-auto shrink-0">
           <TabsTrigger value="general" className="flex-none flex-shrink-0 min-w-0 px-4 py-2.5 text-xs sm:text-sm">
             <Building className="mr-1.5 h-4 w-4 shrink-0" /> General
           </TabsTrigger>
@@ -424,6 +736,11 @@ export default function SettingsPage() {
           {canManageEmail && (
             <TabsTrigger value="email" className="flex-none flex-shrink-0 min-w-0 px-4 py-2.5 text-xs sm:text-sm">
               <Mail className="mr-1.5 h-4 w-4 shrink-0" /> Email
+            </TabsTrigger>
+          )}
+          {canManageDataImport && (
+            <TabsTrigger value="import" className="flex-none flex-shrink-0 min-w-0 px-4 py-2.5 text-xs sm:text-sm">
+              <Database className="mr-1.5 h-4 w-4 shrink-0" /> Data Import
             </TabsTrigger>
           )}
           <Link
@@ -605,6 +922,23 @@ export default function SettingsPage() {
                     <option value="UTC">UTC</option>
                   </select>
                 </div>
+                {/* ✅ Company-wide currency for payroll/payslips/billing (default INR) */}
+                <div className="space-y-2">
+                  <label className="text-sm font-medium">Currency</label>
+                  <select
+                    name="currency"
+                    value={formData.currency || "INR"}
+                    onChange={handleChange}
+                    className="w-full border rounded-md p-2 text-sm bg-white"
+                  >
+                    <option value="INR">INR — Indian Rupee (₹)</option>
+                    <option value="USD">USD — US Dollar ($)</option>
+                    <option value="EUR">EUR — Euro (€)</option>
+                    <option value="GBP">GBP — British Pound (£)</option>
+                    <option value="AED">AED — UAE Dirham (د.إ)</option>
+                    <option value="SGD">SGD — Singapore Dollar (S$)</option>
+                  </select>
+                </div>
               </div>
 
               <div className="border-t pt-6 grid grid-cols-1 md:grid-cols-4 gap-6">
@@ -617,30 +951,72 @@ export default function SettingsPage() {
                   />
                 </div>
                 <div className="space-y-2">
-                  <label className="text-sm font-medium">City</label>
-                  <Input
-                    name="city"
-                    value={formData.city || ""}
-                    onChange={handleChange}
-                  />
+                  <label className="text-sm font-medium">Country</label>
+                  <select
+                    name="country"
+                    value={formData.country || "India"}
+                    onChange={handleCountryChange}
+                    className="w-full border rounded-md p-2 text-sm bg-white"
+                  >
+                    {COUNTRIES.map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                  </select>
                 </div>
                 <div className="space-y-2">
                   <label className="text-sm font-medium">
                     State / Province
                   </label>
-                  <Input
-                    name="state"
-                    value={formData.state || ""}
-                    onChange={handleChange}
-                  />
+                  {formData.country && formData.country !== "India" ? (
+                    <Input
+                      name="state"
+                      value={formData.state || ""}
+                      onChange={handleChange}
+                    />
+                  ) : (
+                    <select
+                      name="state"
+                      value={formData.state || ""}
+                      onChange={handleStateChange}
+                      className="w-full border rounded-md p-2 text-sm bg-white"
+                    >
+                      <option value="">Select state</option>
+                      {INDIA_STATES.map((s) => (
+                        <option key={s.state} value={s.state}>
+                          {s.state}
+                        </option>
+                      ))}
+                    </select>
+                  )}
                 </div>
                 <div className="space-y-2">
-                  <label className="text-sm font-medium">Country</label>
-                  <Input
-                    name="country"
-                    value={formData.country || ""}
-                    onChange={handleChange}
-                  />
+                  <label className="text-sm font-medium">City</label>
+                  {formData.country && formData.country !== "India" ? (
+                    <Input
+                      name="city"
+                      value={formData.city || ""}
+                      onChange={handleChange}
+                    />
+                  ) : (
+                    <select
+                      name="city"
+                      value={formData.city || ""}
+                      onChange={handleChange}
+                      className="w-full border rounded-md p-2 text-sm bg-white"
+                    >
+                      <option value="">Select city</option>
+                      {(
+                        INDIA_STATES.find((s) => s.state === formData.state)
+                          ?.cities ?? []
+                      ).map((c) => (
+                        <option key={c} value={c}>
+                          {c}
+                        </option>
+                      ))}
+                    </select>
+                  )}
                 </div>
                 <div className="space-y-2">
                   <label className="text-sm font-medium">
@@ -651,6 +1027,26 @@ export default function SettingsPage() {
                     value={formData.zipCode || ""}
                     onChange={handleChange}
                   />
+                </div>
+                <div className="space-y-2">
+                  <label className="text-sm font-medium">Time Format</label>
+                  <select
+                    name="timeFormat"
+                    value={
+                      formData.timeFormat ||
+                      detectTimeFormat(formData.country)
+                    }
+                    onChange={handleChange}
+                    className="w-full border rounded-md p-2 text-sm bg-white"
+                  >
+                    <option value="12h">12-hour (09:30 PM)</option>
+                    <option value="24h">24-hour (21:30)</option>
+                  </select>
+                  <p className="text-[11px] text-muted-foreground">
+                    Auto-detected from your location —{" "}
+                    {formatClockLabel(detectTimeFormat(formData.country))}.
+                    Override if needed.
+                  </p>
                 </div>
               </div>
             </CardContent>
@@ -695,32 +1091,126 @@ export default function SettingsPage() {
               </CardHeader>
               <CardContent>
                 {isAddingBranch && (
-                  <div className="flex gap-2 items-center mb-4 mt-2 p-2 border rounded-lg bg-slate-50">
-                    <Input 
-                      placeholder="Branch Name" 
-                      value={newBranchName} 
-                      onChange={(e) => setNewBranchName(e.target.value)} 
+                  <div className="mb-4 mt-2 p-3 border rounded-lg bg-slate-50 space-y-2">
+                    <div className="flex gap-2 items-center">
+                      <Input
+                        placeholder="Branch Name"
+                        value={newBranchName}
+                        onChange={(e) => {
+                          setNewBranchName(e.target.value);
+                          setNewBranch((p: any) => ({ ...p, name: e.target.value }));
+                        }}
+                        className="h-8 text-sm"
+                      />
+                      <Button
+                        size="sm"
+                          onClick={() =>
+                            addBranchMutation.mutate({
+                              name: newBranchName,
+                              address:
+                                [newBranch.address, newBranch.city, newBranch.state]
+                                  .filter(Boolean)
+                                  .join(", ") || undefined,
+                            latitude:
+                              newBranch.latitude !== "" && newBranch.latitude != null
+                                ? Number(newBranch.latitude)
+                                : null,
+                            longitude:
+                              newBranch.longitude !== "" && newBranch.longitude != null
+                                ? Number(newBranch.longitude)
+                                : null,
+                            allowedRadiusMeters:
+                              newBranch.allowedRadiusMeters !== "" && newBranch.allowedRadiusMeters != null
+                                ? Number(newBranch.allowedRadiusMeters)
+                                : null,
+                            isHeadquarters: newBranch.isHeadquarters,
+                            headEmployeeId: newBranch.headEmployeeId || null,
+                          })
+                        }
+                        disabled={addBranchMutation.isPending || !newBranchName.trim()}
+                        className="h-8"
+                      >
+                        Save
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => {
+                          setIsAddingBranch(false);
+                          setNewBranchName("");
+                        }}
+                        className="h-8 px-2"
+                      >
+                        <X className="w-4 h-4" />
+                      </Button>
+                    </div>
+                    <Input
+                      placeholder="Address (optional)"
+                      value={newBranch.address}
+                      onChange={(e) => setNewBranch((p: any) => ({ ...p, address: e.target.value }))}
                       className="h-8 text-sm"
                     />
-                    <Button 
-                      size="sm" 
-                      onClick={() => addBranchMutation.mutate(newBranchName)} 
-                      disabled={addBranchMutation.isPending}
-                      className="h-8"
+                    <div className="grid grid-cols-3 gap-2">
+                      <Input
+                        placeholder="Latitude"
+                        type="number" step="any"
+                        value={newBranch.latitude}
+                        onChange={(e) => setNewBranch((p: any) => ({ ...p, latitude: e.target.value }))}
+                        className="h-8 text-sm"
+                      />
+                      <Input
+                        placeholder="Longitude"
+                        type="number" step="any"
+                        value={newBranch.longitude}
+                        onChange={(e) => setNewBranch((p: any) => ({ ...p, longitude: e.target.value }))}
+                        className="h-8 text-sm"
+                      />
+                      <Input
+                        placeholder="Radius (m)"
+                        type="number"
+                        value={newBranch.allowedRadiusMeters}
+                        onChange={(e) => setNewBranch((p: any) => ({ ...p, allowedRadiusMeters: e.target.value }))}
+                        className="h-8 text-sm"
+                      />
+                    </div>
+                    <div className="flex gap-2">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        type="button"
+                        onClick={() => captureCurrentLocation(setNewBranch, newBranch)}
+                        className="h-8 text-xs"
+                      >
+                        <MapPin className="w-3.5 h-3.5 mr-1" /> Use my location
+                      </Button>
+                      <label className="flex items-center gap-1.5 text-xs text-slate-600">
+                        <input
+                          type="checkbox"
+                          checked={newBranch.isHeadquarters}
+                          onChange={(e) => setNewBranch((p: any) => ({ ...p, isHeadquarters: e.target.checked }))}
+                        />
+                        Headquarters
+                      </label>
+                    </div>
+                    {/* State / City from the bundled geo dataset */}
+                    <StateCitySelect
+                      state={newBranch.state || ""}
+                      city={newBranch.city || ""}
+                      onStateChange={(v) => setNewBranch((p: any) => ({ ...p, state: v }))}
+                      onCityChange={(v) => setNewBranch((p: any) => ({ ...p, city: v }))}
+                    />
+                    <select
+                      value={newBranch.headEmployeeId}
+                      onChange={(e) => setNewBranch((p: any) => ({ ...p, headEmployeeId: e.target.value }))}
+                      className="w-full h-8 text-sm rounded-md border border-input bg-background px-2"
                     >
-                      Save
-                    </Button>
-                    <Button 
-                      size="sm" 
-                      variant="ghost" 
-                      onClick={() => {
-                        setIsAddingBranch(false);
-                        setNewBranchName("");
-                      }}
-                      className="h-8 px-2"
-                    >
-                      <X className="w-4 h-4" />
-                    </Button>
+                      <option value="">Branch Head (optional)</option>
+                      {allEmployees.map((emp: any) => (
+                        <option key={emp.id} value={emp.id}>
+                          {emp.firstName} {emp.lastName} {emp.role !== "EMPLOYEE" ? `(${emp.role})` : ""}
+                        </option>
+                      ))}
+                    </select>
                   </div>
                 )}
                 <div className="space-y-3 mt-4">
@@ -730,24 +1220,187 @@ export default function SettingsPage() {
                   {branches?.map((branch: any) => (
                     <div
                       key={branch.id}
-                      className="flex items-center justify-between gap-2 p-3 border rounded-lg bg-slate-50"
+                      className="p-3 border rounded-lg bg-slate-50"
                     >
-                      <span className="min-w-0 truncate text-sm font-medium">
-                        {branch.name}
-                      </span>
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        className="h-6 w-6 text-rose-500 hover:text-rose-700 hover:bg-rose-50"
-                        onClick={() => {
-                          if (confirm(`Are you sure you want to delete branch "${branch.name}"?`)) {
-                            deleteBranchMutation.mutate(branch.id);
-                          }
-                        }}
-                        disabled={deleteBranchMutation.isPending}
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </Button>
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <span className="block truncate text-sm font-medium">
+                            {branch.name}
+                            {branch.isHeadquarters ? (
+                              <span className="ml-1.5 text-[9px] font-bold uppercase px-1.5 py-0.5 rounded bg-primary/15 text-primary">
+                                HQ
+                              </span>
+                            ) : null}
+                          </span>
+                          <span className="block text-[10px] text-slate-500 truncate">
+                            {branch.headEmployee
+                              ? `Head: ${branch.headEmployee.firstName} ${branch.headEmployee.lastName}`
+                              : "No branch head assigned"}
+                            {branch.latitude != null && branch.longitude != null
+                              ? ` · 📍 ${branch.latitude}, ${branch.longitude}`
+                              : ""}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            className="h-6 w-6 text-slate-500 hover:text-slate-800"
+                            onClick={() => {
+                              setEditingBranchId(branch.id === editingBranchId ? null : branch.id);
+                              setEditingBranch({
+                                name: branch.name,
+                                address: branch.address || "",
+                                latitude: branch.latitude ?? "",
+                                longitude: branch.longitude ?? "",
+                                allowedRadiusMeters: branch.allowedRadiusMeters ?? "",
+                                isHeadquarters: branch.isHeadquarters ?? false,
+                                headEmployeeId: branch.headEmployeeId || "",
+                              });
+                            }}
+                            title="Edit branch / location / head"
+                          >
+                            <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            className="h-6 w-6 text-rose-500 hover:text-rose-700 hover:bg-rose-50"
+                            onClick={() => {
+                              if (confirm(`Are you sure you want to delete branch "${branch.name}"?`)) {
+                                deleteBranchMutation.mutate(branch.id);
+                              }
+                            }}
+                            disabled={deleteBranchMutation.isPending}
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </Button>
+                        </div>
+                      </div>
+
+                      {editingBranchId === branch.id && editingBranch && (
+                        <div className="mt-3 pt-3 border-t space-y-2">
+                          <Input
+                            placeholder="Branch Name"
+                            value={editingBranch.name}
+                            onChange={(e) => setEditingBranch((p: any) => ({ ...p, name: e.target.value }))}
+                            className="h-8 text-sm"
+                          />
+                          <Input
+                            placeholder="Address"
+                            value={editingBranch.address}
+                            onChange={(e) => setEditingBranch((p: any) => ({ ...p, address: e.target.value }))}
+                            className="h-8 text-sm"
+                          />
+                          <div className="grid grid-cols-3 gap-2">
+                            <Input
+                              placeholder="Latitude"
+                              type="number" step="any"
+                              value={editingBranch.latitude}
+                              onChange={(e) => setEditingBranch((p: any) => ({ ...p, latitude: e.target.value }))}
+                              className="h-8 text-sm"
+                            />
+                            <Input
+                              placeholder="Longitude"
+                              type="number" step="any"
+                              value={editingBranch.longitude}
+                              onChange={(e) => setEditingBranch((p: any) => ({ ...p, longitude: e.target.value }))}
+                              className="h-8 text-sm"
+                            />
+                            <Input
+                              placeholder="Radius (m)"
+                              type="number"
+                              value={editingBranch.allowedRadiusMeters}
+                              onChange={(e) => setEditingBranch((p: any) => ({ ...p, allowedRadiusMeters: e.target.value }))}
+                              className="h-8 text-sm"
+                            />
+                          </div>
+                          <div className="flex gap-2">
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              type="button"
+                              onClick={() => captureCurrentLocation(setEditingBranch, editingBranch)}
+                              className="h-8 text-xs"
+                            >
+                              <MapPin className="w-3.5 h-3.5 mr-1" /> Use my location
+                            </Button>
+                            <label className="flex items-center gap-1.5 text-xs text-slate-600">
+                              <input
+                                type="checkbox"
+                                checked={editingBranch.isHeadquarters}
+                                onChange={(e) => setEditingBranch((p: any) => ({ ...p, isHeadquarters: e.target.checked }))}
+                              />
+                              Headquarters
+                            </label>
+                          </div>
+                          {/* State / City from the bundled geo dataset */}
+                          <StateCitySelect
+                            state={editingBranch.state || ""}
+                            city={editingBranch.city || ""}
+                            onStateChange={(v) => setEditingBranch((p: any) => ({ ...p, state: v }))}
+                            onCityChange={(v) => setEditingBranch((p: any) => ({ ...p, city: v }))}
+                          />
+                          <select
+                            value={editingBranch.headEmployeeId}
+                            onChange={(e) => setEditingBranch((p: any) => ({ ...p, headEmployeeId: e.target.value }))}
+                            className="w-full h-8 text-sm rounded-md border border-input bg-background px-2"
+                          >
+                            <option value="">Branch Head (none)</option>
+                            {allEmployees.map((emp: any) => (
+                              <option key={emp.id} value={emp.id}>
+                                {emp.firstName} {emp.lastName} {emp.role !== "EMPLOYEE" ? `(${emp.role})` : ""}
+                              </option>
+                            ))}
+                          </select>
+                          <div className="flex justify-end gap-2">
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              className="h-8"
+                              onClick={() => {
+                                setEditingBranchId(null);
+                                setEditingBranch(null);
+                              }}
+                            >
+                              Cancel
+                            </Button>
+                            <Button
+                              size="sm"
+                              className="h-8"
+                              disabled={updateBranchMutation.isPending}
+                              onClick={() =>
+                                updateBranchMutation.mutate({
+                                  id: branch.id,
+                                  data: {
+                                    name: editingBranch.name,
+                                    address:
+                                      [editingBranch.address, editingBranch.city, editingBranch.state]
+                                        .filter(Boolean)
+                                        .join(", ") || undefined,
+                                    latitude:
+                                      editingBranch.latitude !== "" && editingBranch.latitude != null
+                                        ? Number(editingBranch.latitude)
+                                        : null,
+                                    longitude:
+                                      editingBranch.longitude !== "" && editingBranch.longitude != null
+                                        ? Number(editingBranch.longitude)
+                                        : null,
+                                    allowedRadiusMeters:
+                                      editingBranch.allowedRadiusMeters !== "" && editingBranch.allowedRadiusMeters != null
+                                        ? Number(editingBranch.allowedRadiusMeters)
+                                        : null,
+                                    isHeadquarters: editingBranch.isHeadquarters,
+                                    headEmployeeId: editingBranch.headEmployeeId || null,
+                                  },
+                                })
+                              }
+                            >
+                              Save Changes
+                            </Button>
+                          </div>
+                        </div>
+                      )}
                     </div>
                   ))}
                 </div>
@@ -1207,6 +1860,32 @@ export default function SettingsPage() {
                   </p>
                 </div>
               </div>
+            </CardContent>
+          </Card>
+          <Card>
+            <CardHeader>
+              <CardTitle>Field Staff Access</CardTitle>
+              <CardDescription>
+                Exempt field employees from GPS / Wi-Fi clock-in restrictions.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-2">
+              <div className="flex items-center space-x-2">
+                <input
+                  type="checkbox"
+                  name="fieldStaffUnrestricted"
+                  checked={formData.fieldStaffUnrestricted ?? true}
+                  onChange={handleChange}
+                  className="w-4 h-4 text-emerald-600"
+                />
+                <label className="text-sm font-medium">
+                  Field staff can clock in / log in from any location
+                </label>
+              </div>
+              <p className="text-xs text-slate-500">
+                When enabled, employees marked as field staff (set per employee on their profile page) are not
+                blocked by the GPS geofence or IP restriction above. Defaults to on.
+              </p>
             </CardContent>
           </Card>
         </TabsContent>
@@ -1682,6 +2361,149 @@ export default function SettingsPage() {
             </CardContent>
           </Card>
         </TabsContent>
+
+        {/* ... TAB 8: DATA IMPORT (Owner / HR only) ... */}
+        {canManageDataImport && (
+          <TabsContent value="import" className="mt-6 space-y-6">
+            <div className="p-4 rounded-xl border border-border bg-gradient-to-r from-emerald-500/5 via-emerald-500/10 to-transparent">
+              <h3 className="text-base font-semibold text-foreground flex items-center gap-2">
+                <Database className="w-5 h-5 text-primary" />
+                Bulk Data Import
+              </h3>
+              <p className="text-sm text-muted-foreground mt-0.5">
+                Upload .xlsx or .csv files to seed leave opening balances and existing loans &amp; advances.
+                Files are parsed in your browser — headers are matched case-insensitively.
+              </p>
+            </div>
+
+            {/* Leave opening balances */}
+            <Card>
+              <CardHeader>
+                <CardTitle>Leave Opening Balances</CardTitle>
+                <CardDescription>
+                  Seed per-employee leave entitlements for a year. Expected columns:{" "}
+                  <span className="font-mono text-xs">EmployeeCode</span> (or <span className="font-mono text-xs">Code</span>),{" "}
+                  <span className="font-mono text-xs">LeaveType</span> (or <span className="font-mono text-xs">Type</span>),{" "}
+                  <span className="font-mono text-xs">AvailedDays</span> (or <span className="font-mono text-xs">Availed</span>),{" "}
+                  <span className="font-mono text-xs">EntitledDays</span> (or <span className="font-mono text-xs">Entitled</span>, optional).
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                  <div className="space-y-2">
+                    <label className="text-sm font-medium">Year</label>
+                    <Input
+                      type="number"
+                      value={importYear}
+                      onChange={(e) => setImportYear(e.target.value)}
+                      placeholder={String(new Date().getFullYear())}
+                    />
+                  </div>
+                  <div className="space-y-2 sm:col-span-2">
+                    <label className="text-sm font-medium">Spreadsheet (.xlsx or .csv)</label>
+                    <Input
+                      type="file"
+                      accept=".xlsx,.xls,.csv"
+                      onChange={handleLeavesImport}
+                      disabled={importingKind !== null}
+                    />
+                  </div>
+                </div>
+                {importingKind === "leaves" && (
+                  <p className="text-sm text-muted-foreground flex items-center gap-2">
+                    <Loader2 className="w-4 h-4 animate-spin" /> Parsing file and importing opening balances…
+                  </p>
+                )}
+              </CardContent>
+            </Card>
+
+            {/* Loans & advances */}
+            <Card>
+              <CardHeader>
+                <CardTitle>Loans &amp; Advances</CardTitle>
+                <CardDescription>
+                  Import existing loans with their remaining EMI schedule. Expected columns:{" "}
+                  <span className="font-mono text-xs">EmployeeCode</span> (or <span className="font-mono text-xs">Code</span>),{" "}
+                  <span className="font-mono text-xs">LoanType</span> (or <span className="font-mono text-xs">Type</span>, optional),{" "}
+                  <span className="font-mono text-xs">Principal</span>,{" "}
+                  <span className="font-mono text-xs">EmiAmount</span> (or <span className="font-mono text-xs">EMI</span>),{" "}
+                  <span className="font-mono text-xs">InstallmentsRemaining</span> (or <span className="font-mono text-xs">Installments</span>),{" "}
+                  <span className="font-mono text-xs">StartDate</span> (optional),{" "}
+                  <span className="font-mono text-xs">Description</span> (optional).
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                <div className="space-y-2">
+                  <label className="text-sm font-medium">Spreadsheet (.xlsx or .csv)</label>
+                  <Input
+                    type="file"
+                    accept=".xlsx,.xls,.csv"
+                    onChange={handleLoansImport}
+                    disabled={importingKind !== null}
+                  />
+                </div>
+                {importingKind === "loans" && (
+                  <p className="text-sm text-muted-foreground flex items-center gap-2">
+                    <Loader2 className="w-4 h-4 animate-spin" /> Parsing file and importing loans…
+                  </p>
+                )}
+              </CardContent>
+            </Card>
+
+            {/* Result panel */}
+            {importResult && (
+              <Card>
+                <CardHeader className="pb-2">
+                  <CardTitle className="flex items-center gap-2">
+                    {importResult.errors.length === 0 && parseIssues.length === 0 ? (
+                      <Check className="w-5 h-5 text-emerald-600" />
+                    ) : (
+                      <X className="w-5 h-5 text-amber-600" />
+                    )}
+                    Import Result — {importResult.kind === "leaves" ? "Leave Opening Balances" : "Loans & Advances"}
+                  </CardTitle>
+                </CardHeader>
+                <CardContent className="space-y-4">
+                  <div className="flex flex-wrap gap-3">
+                    <Badge variant="outline" className="bg-slate-50 text-slate-700 border-slate-200 font-semibold px-3 py-1">
+                      Rows received: {importResult.total}
+                    </Badge>
+                    <Badge className="bg-emerald-100 text-emerald-800 border border-emerald-200 font-semibold px-3 py-1">
+                      {importResult.kind === "leaves" ? "Updated" : "Created"}: {importResult.applied}
+                    </Badge>
+                    {(importResult.errors.length > 0 || parseIssues.length > 0) && (
+                      <Badge className="bg-red-100 text-red-800 border border-red-200 font-semibold px-3 py-1">
+                        Failed rows: {importResult.errors.length + parseIssues.length}
+                      </Badge>
+                    )}
+                  </div>
+
+                  {(parseIssues.length > 0 || importResult.errors.length > 0) && (
+                    <div className="border border-red-200 rounded-xl overflow-hidden">
+                      <div className="bg-red-50 px-4 py-2 text-xs font-bold uppercase tracking-wider text-red-700">
+                        Per-row errors
+                      </div>
+                      <ul className="divide-y divide-red-100 max-h-64 overflow-y-auto">
+                        {parseIssues.map((iss, i) => (
+                          <li key={`p${i}`} className="px-4 py-2 text-xs text-slate-700">
+                            <span className="font-mono font-bold text-red-600 mr-2">Row {iss.row}</span>
+                            {iss.message} <span className="text-slate-400">(file could not be parsed)</span>
+                          </li>
+                        ))}
+                        {importResult.errors.map((err, i) => (
+                          <li key={`e${i}`} className="px-4 py-2 text-xs text-slate-700">
+                            <span className="font-mono font-bold text-red-600 mr-2">Row {err.row}</span>
+                            {err.message}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </CardContent>
+              </Card>
+            )}
+          </TabsContent>
+        )}
 
         {/* ... TAB 9: EMAIL & TEMPLATES (Admin/HR only) ... */}
         {canManageEmail && (

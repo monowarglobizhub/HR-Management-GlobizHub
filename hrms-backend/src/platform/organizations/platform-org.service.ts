@@ -194,6 +194,28 @@ export class PlatformOrgService {
       orderBy: { createdAt: 'asc' },
     });
 
+    // Offboarded (soft-deleted) users — hidden from the tenant's admin list
+    // but always visible to the platform super admin for audits.
+    const offboardedEmployees = await this.prisma.employee.findMany({
+      where: {
+        companyId: id,
+        employmentStatus: { in: ['RESIGNED', 'TERMINATED'] },
+      },
+      select: {
+        id: true,
+        firstName: true,
+        lastName: true,
+        email: true,
+        role: true,
+        employmentStatus: true,
+        employeeCode: true,
+        createdAt: true,
+        exitRecord: { select: { exitDate: true, reason: true, status: true } },
+      },
+      take: 100,
+      orderBy: { createdAt: 'desc' },
+    });
+
     // Load recent platform audit logs for this organization
     const platformAuditHistory = await this.prisma.platformAuditLog.findMany({
       where: { companyId: id },
@@ -261,6 +283,9 @@ export class PlatformOrgService {
       employees: {
         totalCount: company._count.employees,
         keyStaff: keyEmployees,
+        // Soft-deleted (offboarded) users — super admin visibility
+        offboarded: offboardedEmployees,
+        offboardedCount: offboardedEmployees.length,
       },
 
       // 5. Usage & Storage Metrics

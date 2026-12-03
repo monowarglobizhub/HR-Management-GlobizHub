@@ -97,6 +97,38 @@ export default function InvoicesPage() {
       console.error("Failed to load invoice details", err);
     }
   };
+
+  // Real PDF download — hits the server-rendered tax invoice PDF
+  // (GET /platform/billing/invoices/:id/pdf) and saves it as a blob.
+  const handleDownloadInvoicePdf = async (invoice: InvoiceItem) => {
+    try {
+      setDownloadingId(invoice.id);
+      const res = await platformApi.get(
+        `/platform/billing/invoices/${invoice.id}/pdf`,
+        { responseType: "blob" }
+      );
+      const url = window.URL.createObjectURL(new Blob([res.data as BlobPart], { type: "application/pdf" }));
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `tax-invoice-${invoice.invoiceNumber || invoice.id}.pdf`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.URL.revokeObjectURL(url);
+    } catch (err: any) {
+      console.error("Failed to download invoice PDF", err);
+      // Fall back to the printable receipt modal if the PDF endpoint fails
+      alert(
+        "Could not download the PDF: " +
+          (err.response?.data?.message || err.message) +
+          " — opening the printable receipt instead."
+      );
+      handleViewInvoice(invoice.id);
+    } finally {
+      setDownloadingId(null);
+    }
+  };
+  const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const [form, setForm] = useState(() => ({
     companyId: "",
     amountDue: 4999,
@@ -155,6 +187,18 @@ export default function InvoicesPage() {
     } catch (err: any) {
       alert("Failed to update status: " + (err.response?.data?.message || err.message));
     }
+  };
+
+  // Direct pay action: marks the pending invoice PAID (backend auto-records
+  // the shortfall as a MANUAL_BANK settlement) after confirmation.
+  const handlePayNow = async (inv: InvoiceItem) => {
+    if (
+      !confirm(
+        `Record payment and mark invoice ${inv.invoiceNumber} (${inv.currency} ${Number(inv.amountDue).toLocaleString()}) as PAID for ${inv.companyName}?`
+      )
+    )
+      return;
+    await handleUpdateStatus(inv.id, "PAID");
   };
 
   const handleCreateInvoice = async (e: React.FormEvent) => {
@@ -376,12 +420,13 @@ export default function InvoicesPage() {
                       </td>
                       <td className="py-3.5 px-4 text-right">
                         <div className="flex items-center justify-end gap-1.5">
+                          {/* ✅ Direct Pay button on pending invoices */}
                           {isIssued && (
                             <button
-                              onClick={() => handleUpdateStatus(inv.id, "PAID")}
-                              className="px-2.5 py-1 rounded bg-status-green/15 text-status-green border border-status-green/25 hover:bg-status-green/25 transition-colors text-[11px] font-medium"
+                              onClick={() => handlePayNow(inv)}
+                              className="px-3 py-1 rounded bg-primary text-primary-foreground border border-primary hover:bg-primary/90 transition-colors text-[11px] font-bold shadow-sm"
                             >
-                              Mark Paid
+                              Pay Now
                             </button>
                           )}
                           {isIssued && (
@@ -393,11 +438,19 @@ export default function InvoicesPage() {
                             </button>
                           )}
                           <button
+                            onClick={() => handleDownloadInvoicePdf(inv)}
+                            disabled={downloadingId === inv.id}
+                            className="p-1.5 rounded bg-primary/10 border border-primary/30 text-primary hover:bg-primary/20 transition-colors disabled:opacity-50"
+                            title="Download Tax Invoice PDF"
+                          >
+                            <Download className={`h-3.5 w-3.5 ${downloadingId === inv.id ? "animate-pulse" : ""}`} />
+                          </button>
+                          <button
                             onClick={() => handleViewInvoice(inv.id)}
                             className="p-1.5 rounded bg-card border border-border text-muted-foreground hover:text-foreground transition-colors hover:border-primary/40"
                             title="View / Print Tax Invoice"
                           >
-                            <Download className="h-3.5 w-3.5" />
+                            <Receipt className="h-3.5 w-3.5" />
                           </button>
                         </div>
                       </td>

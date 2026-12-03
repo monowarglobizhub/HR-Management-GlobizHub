@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useRef } from "react";
+import { generateInvoicePdf, downloadPdf } from "@/lib/pdf";
 import {
   Printer,
   X,
@@ -90,8 +91,43 @@ export default function InvoiceReceiptModal({ invoice, isOpen, onClose }: Props)
 
   if (!isOpen || !invoice) return null;
 
+  // ✅ PDF via jsPDF (real vector PDF — replaces the window.print flow)
   const handlePrint = () => {
-    window.print();
+    const doc = generateInvoicePdf({
+      invoiceNumber: invoice.invoiceNumber,
+      status: invoice.status,
+      createdAt: invoice.createdAt,
+      dueDate: invoice.dueDate,
+      currency: invoice.currency,
+      amountDue: invoice.amountDue,
+      amountPaid: invoice.amountPaid,
+      taxableAmount: invoice.taxableAmount,
+      taxRate: invoice.taxRate,
+      taxAmount: invoice.taxAmount,
+      cgstAmount: invoice.cgstAmount,
+      sgstAmount: invoice.sgstAmount,
+      igstAmount: invoice.igstAmount,
+      kind: invoice.kind ?? undefined,
+      userCount: invoice.userCount ?? undefined,
+      perUserPrice: invoice.perUserPrice ?? undefined,
+      periodStart: (invoice as any).periodStart ?? undefined,
+      periodEnd: (invoice as any).periodEnd ?? undefined,
+      sellerName: invoice.sellerName,
+      sellerAddress: invoice.sellerAddress,
+      sellerGstin: invoice.sellerGstin,
+      sacCode: invoice.sacCode,
+      notes: invoice.notes ?? undefined,
+      buyer: {
+        name: invoice.company?.name,
+        email: invoice.company?.email,
+        address: invoice.company?.address,
+        gstin: invoice.company?.gstin,
+        city: invoice.company?.city,
+        state: invoice.company?.state,
+      },
+      payments: invoice.payments as any,
+    });
+    downloadPdf(doc, `tax-invoice-${invoice.invoiceNumber || (invoice as any).id}.pdf`);
   };
 
   const isPaid = invoice.status === "PAID";
@@ -370,7 +406,8 @@ export default function InvoiceReceiptModal({ invoice, isOpen, onClose }: Props)
                       </div>
                     </div>
                     <div className="text-right">
-                      <p className="font-mono font-bold text-status-green">₹{p.amount.toFixed(2)}</p>
+                      {/* Prisma Decimal serializes as string over JSON — always coerce before formatting */}
+                      <p className="font-mono font-bold text-status-green">₹{Number(p.amount ?? 0).toFixed(2)}</p>
                       <span className="text-[10px] font-semibold text-status-green uppercase">{p.status}</span>
                     </div>
                   </div>

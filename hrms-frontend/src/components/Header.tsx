@@ -27,6 +27,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
+import HeaderBranchControl from "@/components/HeaderBranchControl";
 
 import {
   DropdownMenu,
@@ -135,8 +136,16 @@ export default function Header() {
           {formatBreadcrumb()}
         </div>
 
-        {/* Desktop Breadcrumb */}
+        {/* Desktop Breadcrumb — organization name always visible in the navbar */}
         <div className="hidden lg:flex items-center text-[13px] font-medium text-label-secondary">
+          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-primary/10 text-primary font-semibold border border-primary/20">
+            {user?.company?.name || (user as any)?.companyName || "Workspace"}
+          </span>
+          {/* Branch chip (employees) / branch selector (admins) */}
+          <span className="ml-2">
+            <HeaderBranchControl />
+          </span>
+          <span className="mx-2 text-label-tertiary">/</span>
           <span className="text-label-tertiary">Workspace</span>
           <span className="mx-2 text-label-tertiary">/</span>
           <span className="text-foreground font-semibold">{formatBreadcrumb()}</span>

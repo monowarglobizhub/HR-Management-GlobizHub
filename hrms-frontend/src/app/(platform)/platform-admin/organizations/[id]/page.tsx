@@ -497,6 +497,57 @@ export default function OrganizationDetailsPage({
               </tbody>
             </table>
           </div>
+
+          {/* Offboarded (soft-deleted) users — super admin audit view */}
+          {employees.offboarded?.length > 0 && (
+            <div className="rounded-2xl border border-border bg-card overflow-hidden">
+              <div className="flex items-center justify-between px-4 py-3 border-b border-border bg-muted/30">
+                <h4 className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
+                  Offboarded Users (Soft-Deleted)
+                </h4>
+                <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-destructive/15 text-destructive border border-destructive/25">
+                  {employees.offboardedCount} record{employees.offboardedCount !== 1 ? "s" : ""}
+                </span>
+              </div>
+              <table className="w-full text-left text-xs">
+                <thead className="bg-muted/50 border-b border-border text-muted-foreground uppercase text-[10px] font-semibold">
+                  <tr>
+                    <th className="py-3 px-4">Employee</th>
+                    <th className="py-3 px-4">Role</th>
+                    <th className="py-3 px-4">Status</th>
+                    <th className="py-3 px-4">Exit Date</th>
+                    <th className="py-3 px-4">Exit Reason</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border">
+                  {employees.offboarded.map((emp: any) => (
+                    <tr key={emp.id} className="hover:bg-muted/30">
+                      <td className="py-3 px-4">
+                        <div className="font-semibold text-foreground">{emp.firstName} {emp.lastName}</div>
+                        <div className="text-[10px] text-muted-foreground">{emp.email}</div>
+                      </td>
+                      <td className="py-3 px-4">
+                        <span className="px-2 py-0.5 rounded font-mono text-[10px] bg-muted text-foreground">
+                          {emp.role}
+                        </span>
+                      </td>
+                      <td className="py-3 px-4">
+                        <span className="text-destructive font-medium">{emp.employmentStatus}</span>
+                      </td>
+                      <td className="py-3 px-4 text-muted-foreground">
+                        {emp.exitRecord?.exitDate
+                          ? new Date(emp.exitRecord.exitDate).toLocaleDateString()
+                          : "—"}
+                      </td>
+                      <td className="py-3 px-4 text-muted-foreground">
+                        {emp.exitRecord?.reason || "—"}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
       )}
 

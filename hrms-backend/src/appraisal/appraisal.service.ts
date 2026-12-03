@@ -481,7 +481,7 @@ export class AppraisalService {
         where: { id: review.managerId },
         select: { email: true, firstName: true, lastName: true },
       });
-      if (manager) {
+      if (manager && manager.email) {
         await this.emailReviewer({
           companyId: req.user.companyId,
           to: manager.email,
@@ -537,7 +537,7 @@ export class AppraisalService {
       where: { id: review.employeeId },
       select: { email: true, firstName: true, lastName: true },
     });
-    if (reviewedEmployee) {
+    if (reviewedEmployee && reviewedEmployee.email) {
       await this.emailReviewer({
         companyId: req.user.companyId,
         to: reviewedEmployee.email,
@@ -576,7 +576,7 @@ export class AppraisalService {
         where: { id: review.employeeId },
         select: { email: true, firstName: true, lastName: true },
       });
-      if (emp) {
+      if (emp && emp.email) {
         await this.email.sendCompanyTemplate({
           companyId: req.user.companyId,
           key: 'APPRAISAL_COMPLETED',

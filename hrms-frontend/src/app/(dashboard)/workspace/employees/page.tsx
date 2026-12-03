@@ -16,6 +16,7 @@ import {
   User, 
   Mail, 
   Building, 
+  MapPin,
   IdCard, 
   MoreHorizontal,
   Pencil,
@@ -53,10 +54,13 @@ interface Employee {
   employeeCode?: string;
   firstName: string;
   lastName: string;
-  email: string;
+  email: string | null;
+  loginUsername?: string | null;
   role: "SUPER_ADMIN" | "HR_HEAD" | "OWNER" | "MANAGER" | "EMPLOYEE";
   employmentStatus?: "INVITED" | "ONBOARDING" | "ACTIVE" | "NOTICE_PERIOD" | "TERMINATED" | "RESIGNED";
-  department?: { id: string; name: string };
+  branchId?: string | null;
+  branch?: { id: string; name: string; isHeadquarters: boolean } | null;
+  department?: { id: string; name: string; branch?: { id: string; name: string } | null };
   designation?: { id: string; name: string; color?: string };
   reportingManager?: { id: string; firstName: string; lastName: string };
   reportingManagerId?: string;
@@ -69,11 +73,13 @@ interface Employee {
 export default function EmployeeDirectoryPage() {
   const searchParams = useSearchParams();
   const [employees, setEmployees] = useState<Employee[]>([]);
+  const [branches, setBranches] = useState<Array<{ id: string; name: string; isHeadquarters?: boolean }>>([]);
   const [departments, setDepartments] = useState<Array<{ id: string; name: string }>>([]);
   const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState("");
   const [selectedRole, setSelectedRole] = useState("");
   const [selectedDepartment, setSelectedDepartment] = useState("");
+  const [selectedBranch, setSelectedBranch] = useState("");
   const [selectedStatus, setSelectedStatus] = useState<string>("ALL");
   const [viewMode, setViewMode] = useState<"card" | "list">("card");
   const [resendingId, setResendingId] = useState<string | null>(null);
@@ -93,6 +99,13 @@ export default function EmployeeDirectoryPage() {
       .catch(() => {});
   }, []);
 
+  // Fetch branch list for the Branch filter (branch is the root org unit)
+  useEffect(() => {
+    api.get("/organization/branches")
+      .then((res) => setBranches(res.data || []))
+      .catch(() => {});
+  }, []);
+
   // Fetch employees with server-side query filters
   const fetchEmployees = useCallback(async () => {
     try {
@@ -105,6 +118,10 @@ export default function EmployeeDirectoryPage() {
       }
       if (searchTerm.trim()) {
         params.search = searchTerm.trim();
+      }
+      if (selectedBranch) {
+        // Backend matches direct branch OR department branch
+        params.branchId = selectedBranch;
       }
       if (selectedDepartment) {
         params.departmentId = selectedDepartment;
@@ -120,7 +137,7 @@ export default function EmployeeDirectoryPage() {
     } finally {
       setLoading(false);
     }
-  }, [selectedStatus, searchTerm, selectedDepartment, selectedRole]);
+  }, [selectedStatus, searchTerm, selectedDepartment, selectedRole, selectedBranch]);
 
   useEffect(() => {
     const handler = setTimeout(() => {
@@ -142,7 +159,7 @@ export default function EmployeeDirectoryPage() {
     }
   }
 
-  async function handleResendInvite(employeeId: string, email: string) {
+  async function handleResendInvite(employeeId: string, email: string | null) {
     try {
       setResendingId(employeeId);
       await employeesApi.resendInvite(employeeId);
@@ -237,11 +254,15 @@ export default function EmployeeDirectoryPage() {
     }
   };
 
+  // Branch display: direct branch, else the department's branch
+  const getBranchName = (emp: Employee) =>
+    emp.branch?.name ?? emp.department?.branch?.name ?? null;
+
   // Instant client-side matching fallback
   const filteredEmployees = employees.filter(emp => {
     const matchesSearch = 
       `${emp.firstName} ${emp.lastName}`.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      emp.email.toLowerCase().includes(searchTerm.toLowerCase()) ||
+      (emp.email || "").toLowerCase().includes(searchTerm.toLowerCase()) ||
       (emp.employeeCode && emp.employeeCode.toLowerCase().includes(searchTerm.toLowerCase()));
       
     const matchesRole = selectedRole ? emp.role === selectedRole : true;
@@ -250,12 +271,16 @@ export default function EmployeeDirectoryPage() {
       ? emp.departmentId === selectedDepartment || emp.department?.name === selectedDepartment
       : true;
 
+    const matchesBranch = selectedBranch
+      ? emp.branchId === selectedBranch || emp.branch?.id === selectedBranch || emp.department?.branch?.id === selectedBranch
+      : true;
+
     const matchesStatus =
       selectedStatus === "ALL"
         ? true
         : emp.employmentStatus === selectedStatus;
       
-    return matchesSearch && matchesRole && matchesDept && matchesStatus;
+    return matchesSearch && matchesRole && matchesDept && matchesBranch && matchesStatus;
   });
 
   // Calculate statistics across current pool
@@ -406,6 +431,21 @@ export default function EmployeeDirectoryPage() {
               onChange={(e) => setSearchTerm(e.target.value)}
             />
           </div>
+
+          {/* Select Branch */}
+          <select
+            value={selectedBranch}
+            onChange={(e) => setSelectedBranch(e.target.value)}
+            className="h-10 px-3 py-1.5 rounded-[10px] border-0 bg-fill text-foreground text-[13px] focus:outline-none focus:ring-1 focus:ring-primary w-full sm:w-44 cursor-pointer"
+          >
+            <option value="">All Branches</option>
+            {branches.map((b) => (
+              <option key={b.id} value={b.id}>
+                {b.name}
+                {b.isHeadquarters ? " (HQ)" : ""}
+              </option>
+            ))}
+          </select>
 
           {/* Select Department */}
           <select
@@ -563,6 +603,14 @@ export default function EmployeeDirectoryPage() {
                           {designationName}
                         </span>
 
+                        {/* Branch badge (direct branch, else department branch) */}
+                        {getBranchName(emp) && (
+                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-muted/70 text-muted-foreground border border-border -mt-2 mb-3">
+                            <MapPin className="h-3 w-3" />
+                            {getBranchName(emp)}
+                          </span>
+                        )}
+
                         {/* Employee Details (ID, Email, Dept) */}
                         <div className="w-full space-y-2 text-left text-xs border-t border-border/80 pt-3 mt-auto">
                           {/* ID */}
@@ -574,13 +622,20 @@ export default function EmployeeDirectoryPage() {
                             </span>
                           </div>
                           
-                          {/* Email */}
+                          {/* Email (or admin-issued login when the employee has no email) */}
                           <div className="flex items-center text-muted-foreground gap-2">
                             <Mail className="h-3.5 w-3.5 shrink-0 text-muted-foreground/60" />
                             <span className="font-semibold uppercase tracking-wider text-muted-foreground/50 w-10">Email</span>
-                            <span className="text-foreground font-medium truncate flex-1" title={emp.email}>
-                              {emp.email}
-                            </span>
+                            {emp.email ? (
+                              <span className="text-foreground font-medium truncate flex-1" title={emp.email}>
+                                {emp.email}
+                              </span>
+                            ) : (
+                              <span className="text-foreground font-medium truncate flex-1" title="No email — logs in with admin-issued credentials">
+                                {emp.loginUsername || emp.employeeCode || "—"}
+                                <span className="ml-1.5 text-[10px] italic text-muted-foreground/60 font-normal">No email</span>
+                              </span>
+                            )}
                           </div>
 
                           {/* Department */}
@@ -608,13 +663,22 @@ export default function EmployeeDirectoryPage() {
                             </Button>
                           ) : (
                             <>
-                              <a 
-                                href={`mailto:${emp.email}`} 
-                                className="flex items-center justify-center h-8 w-8 rounded-full bg-orange-100 hover:bg-orange-200 text-orange-600 transition-colors shadow-xs cursor-pointer"
-                                title={`Email ${emp.firstName}`}
-                              >
-                                <Mail className="h-3.5 w-3.5" />
-                              </a>
+                              {emp.email ? (
+                                <a
+                                  href={`mailto:${emp.email}`}
+                                  className="flex items-center justify-center h-8 w-8 rounded-full bg-orange-100 hover:bg-orange-200 text-orange-600 transition-colors shadow-xs cursor-pointer"
+                                  title={`Email ${emp.firstName}`}
+                                >
+                                  <Mail className="h-3.5 w-3.5" />
+                                </a>
+                              ) : (
+                                <span
+                                  className="flex items-center justify-center h-8 w-8 rounded-full bg-muted text-muted-foreground/40 cursor-not-allowed"
+                                  title="No email on file"
+                                >
+                                  <Mail className="h-3.5 w-3.5" />
+                                </span>
+                              )}
                               <Link 
                                 href={`/workspace/employees/${emp.id}`} 
                                 className="flex items-center justify-center h-8 w-8 rounded-full bg-blue-100 hover:bg-blue-200 text-blue-600 transition-colors shadow-xs cursor-pointer"
@@ -644,6 +708,7 @@ export default function EmployeeDirectoryPage() {
                     <TableHead>Status</TableHead>
                     <TableHead>Email</TableHead>
                     <TableHead>Role</TableHead>
+                    <TableHead>Branch</TableHead>
                     <TableHead>Department</TableHead>
                     <TableHead>Designation</TableHead>
                     <TableHead className="text-right">Actions</TableHead>
@@ -652,7 +717,7 @@ export default function EmployeeDirectoryPage() {
                 <TableBody>
                   {filteredEmployees.length === 0 ? (
                     <TableRow>
-                      <TableCell colSpan={8} className="h-24 text-center text-muted-foreground">
+                      <TableCell colSpan={9} className="h-24 text-center text-muted-foreground">
                         No employees found matching the selected filters.
                       </TableCell>
                     </TableRow>
@@ -691,12 +756,32 @@ export default function EmployeeDirectoryPage() {
                             {getStatusBadge(emp.employmentStatus)}
                           </TableCell>
 
-                          <TableCell className="text-muted-foreground text-xs">{emp.email}</TableCell>
+                          <TableCell className="text-muted-foreground text-xs">
+                            {emp.email ? (
+                              emp.email
+                            ) : (
+                              <>
+                                <span className="font-medium text-foreground/80">{emp.loginUsername || emp.employeeCode || "—"}</span>
+                                <span className="ml-1.5 italic text-muted-foreground/60">No email</span>
+                              </>
+                            )}
+                          </TableCell>
                           
                           <TableCell>
                             <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-primary/20 text-secondary border border-primary/10 capitalize">
                               {emp.role.replace('_', ' ').toLowerCase()}
                             </span>
+                          </TableCell>
+
+                          <TableCell>
+                            {getBranchName(emp) ? (
+                              <span className="inline-flex items-center gap-1 text-xs text-foreground font-medium">
+                                <MapPin className="h-3 w-3 text-muted-foreground/60 shrink-0" />
+                                {getBranchName(emp)}
+                              </span>
+                            ) : (
+                              <span className="text-muted-foreground/60 italic text-xs">—</span>
+                            )}
                           </TableCell>
                           
                           <TableCell className="text-muted-foreground text-xs">

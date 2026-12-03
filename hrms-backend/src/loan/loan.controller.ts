@@ -21,6 +21,7 @@ import {
   LoanRequestDto,
   LoanSettingsDto,
   LoanUpdateDto,
+  ImportLoansDto,
 } from './dto/loan.dto';
 
 /**
@@ -78,6 +79,16 @@ export class LoanController {
   @Post('request')
   request(@Request() req, @Body() dto: LoanRequestDto) {
     return this.loans.requestLoan(req.user.companyId, dto, this.actor(req));
+  }
+
+  // Bulk import (frontend parses Excel, posts JSON) — OWNER / HR_HEAD only,
+  // enforced in the service.
+  @Post('import')
+  import(@Request() req, @Body() dto: ImportLoansDto) {
+    return this.loans.importLoans(req.user.companyId, dto, {
+      id: req.user.sub,
+      role: req.user.role,
+    });
   }
 
   @Post(':id/approve')

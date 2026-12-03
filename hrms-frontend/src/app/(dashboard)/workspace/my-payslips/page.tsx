@@ -36,15 +36,81 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { CardGridSkeleton } from "@/components/skeletons";
 import { EmptyState } from "@/components/ui/empty-state";
 import { payrollApi } from "@/lib/api/payroll";
+import { generatePayslipPdf, downloadPdf } from "@/lib/pdf";
+import { getCompanyCurrency } from "@/lib/currency";
 
 export default function EmployeePayslipPage() {
   const queryClient = useQueryClient();
   const [activeTab, setActiveTab] = useState<"payslips" | "tax" | "form16" | "loans">("payslips");
   const [selectedPayslip, setSelectedPayslip] = useState<any>(null);
+  const [payslipDownloading, setPayslipDownloading] = useState(false);
   const [selectedFy, setSelectedFy] = useState("2026-2027");
   const [form16ModalOpen, setForm16ModalOpen] = useState(false);
   const [form16Data, setForm16Data] = useState<any>(null);
   const [isForm16Loading, setIsForm16Loading] = useState(false);
+
+  // ✅ Payslip PDF via jsPDF (real text PDF — no canvas capture). When
+  // printView is true the generated PDF opens in a new tab instead.
+  const handleDownloadPayslip = async (payslip: any, printView = false) => {
+    try {
+      setPayslipDownloading(true);
+      const bd = payslip.breakdown || {};
+      const currency =
+        payslip.company?.settings?.currency ||
+        getCompanyCurrency(
+          JSON.parse(localStorage.getItem("user") || "{}")
+        );
+      const earnings = Array.isArray(bd.earnings) && bd.earnings.length > 0
+        ? bd.earnings.map((e: any) => ({ label: e.label || e.name || "Earning", amount: Number(e.amount ?? 0) }))
+        : [
+            { label: "Basic Pay", amount: Number(payslip.basicPay ?? 0) },
+            { label: "Allowances", amount: Number(payslip.allowances ?? 0) },
+            ...(Number(payslip.arrearsPay ?? 0) > 0 ? [{ label: "Arrears", amount: Number(payslip.arrearsPay) }] : []),
+          ];
+      const deductions = Array.isArray(bd.deductions) && bd.deductions.length > 0
+        ? bd.deductions.map((e: any) => ({ label: e.label || e.name || "Deduction", amount: Number(e.amount ?? 0) }))
+        : [{ label: "Total Deductions", amount: Number(payslip.deductions ?? 0) }];
+      const emp = payslip.employee || {};
+      const doc = generatePayslipPdf({
+        month: payslip.month,
+        year: payslip.year,
+        employeeName: `${emp.firstName || ""} ${emp.lastName || ""}`.trim() || "Employee",
+        employeeCode: emp.employeeCode,
+        designation: emp.designation?.name || emp.designation,
+        department: emp.department?.name || emp.department,
+        branchName: emp.department?.branch?.name || bd.meta?.branchName,
+        joiningDate: emp.joiningDate,
+        uanNumber: emp.uanNumber,
+        bankName: emp.bankName,
+        accountNumber: emp.accountNumber,
+        totalWorkingDays: payslip.totalWorkingDays ?? bd.meta?.totalWorkingDays,
+        presentDays: payslip.presentDays ?? bd.meta?.paidDays,
+        paidDays: payslip.presentDays ?? bd.meta?.paidDays,
+        currency,
+        company: {
+          name: bd.meta?.companyName || payslip.company?.name,
+          address: bd.meta?.companyAddress || payslip.company?.address,
+          logo: undefined,
+        },
+        earnings,
+        deductions,
+        grossEarnings: Number(payslip.grossEarnings ?? (Number(payslip.basicPay ?? 0) + Number(payslip.allowances ?? 0))),
+        totalDeductions: Number(payslip.deductions ?? 0),
+        netSalary: Number(payslip.netSalary ?? 0),
+        payslipNumber: payslip.id?.slice(0, 8)?.toUpperCase(),
+      });
+      if (printView) {
+        const blobUrl = doc.output("bloburl");
+        window.open(String(blobUrl), "_blank");
+      } else {
+        downloadPdf(doc, `payslip_${String(payslip.month).padStart(2, "0")}_${payslip.year}.pdf`);
+        // Audit-log the download (same as HR-side flow; best-effort)
+        api.post(`/payroll/${payslip.id}/log-download`, {}).catch(() => undefined);
+      }
+    } finally {
+      setPayslipDownloading(false);
+    }
+  };
 
   // Tax declaration state
   const [taxForm, setTaxForm] = useState({
@@ -722,6 +788,22 @@ export default function EmployeePayslipPage() {
           <DialogHeader className="print:hidden">
             <DialogTitle>Monthly Payslip Breakdown</DialogTitle>
             <DialogDescription className="hidden">Official payslip breakdown</DialogDescription>
+            <div className="flex items-center gap-2 pt-2">
+              <button
+                onClick={() => selectedPayslip && handleDownloadPayslip(selectedPayslip)}
+                disabled={payslipDownloading}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-primary text-primary-foreground text-xs font-semibold hover:bg-primary/90 transition-colors disabled:opacity-60"
+              >
+                {payslipDownloading ? "Generating…" : "Download PDF"}
+              </button>
+              <button
+                onClick={() => selectedPayslip && handleDownloadPayslip(selectedPayslip, true)}
+                disabled={payslipDownloading}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-border text-foreground text-xs font-semibold hover:bg-muted transition-colors disabled:opacity-60"
+              >
+                Print View
+              </button>
+            </div>
           </DialogHeader>
 
           {selectedPayslip && (

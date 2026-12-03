@@ -57,6 +57,7 @@ export interface CompanySettings {
   payCycleStartDay?: number;
   payCycleEndDay?: number;
   nightShiftAllowanceRate?: number;
+  fieldStaffUnrestricted?: boolean;
 }
 
 export const settingsApi = {

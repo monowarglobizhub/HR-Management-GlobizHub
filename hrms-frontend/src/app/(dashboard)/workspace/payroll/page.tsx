@@ -10,6 +10,7 @@ import { Input } from "@/components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { TableSkeleton } from "@/components/skeletons";
+import { useCurrency } from "@/lib/currency";
 
 export default function PayrollDashboard() {
   const queryClient = useQueryClient();
@@ -30,6 +31,9 @@ export default function PayrollDashboard() {
       return res.data;
     }
   });
+
+  // Company-configured currency (defaults to INR)
+  const { format: fmt } = useCurrency();
 
   // 2. Mutation: Process Payroll
   const processMutation = useMutation({
@@ -175,12 +179,12 @@ export default function PayrollDashboard() {
                     <div className="flex-1 flex space-x-8 text-sm">
                       <div>
                         <p className="text-slate-500">Basic Pay</p>
-                        <p className="font-medium">${emp.salaryStructure?.basicSalary || 0}</p>
+                        <p className="font-medium">{fmt(emp.salaryStructure?.basicSalary || 0)}</p>
                       </div>
                       <div>
                         <p className="text-slate-500">Total Deductions</p>
                         <p className="font-medium text-rose-600">
-                          ${(emp.salaryStructure?.pfContribution || 0) + (emp.salaryStructure?.taxDeduction || 0)}
+                          {fmt((emp.salaryStructure?.pfContribution || 0) + (emp.salaryStructure?.taxDeduction || 0))}
                         </p>
                       </div>
                     </div>

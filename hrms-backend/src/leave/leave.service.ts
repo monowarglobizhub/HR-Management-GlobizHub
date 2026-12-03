@@ -5,7 +5,11 @@ import {
   ForbiddenException,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
-import { LeaveStatus, TransactionType } from '../../generated/prisma/client';
+import {
+  LeaveStatus,
+  LeaveType,
+  TransactionType,
+} from '../../generated/prisma/client';
 import { CreateLeaveDto } from './dto/create-leave.dto';
 import { CreateLeavePolicyDto } from './dto/create-leave-policy.dto';
 import { UpdateLeavePolicyDto } from './dto/update-leave-policy.dto';
@@ -71,28 +75,64 @@ export class LeaveService {
       const msg = `${commonVars.leaveType} · ${commonVars.startDate} to ${commonVars.endDate} (${commonVars.totalDays} days)`;
 
       if (key === 'LEAVE_REQUEST_APPROVER') {
-        // notify every admin/HR/manager of the company except the requester
-        const approvers = await this.prisma.employee.findMany({
-          where: {
-            companyId,
-            role: { in: ['SUPER_ADMIN', 'OWNER', 'HR_HEAD', 'MANAGER'] },
-            employmentStatus: 'ACTIVE',
-            id: { not: employeeId },
-          },
-          select: { id: true, email: true, firstName: true, lastName: true },
+        // Notify every admin/HR/manager of the company except the requester,
+        // PLUS the Branch Head(s) of the applicant's branch (a branch head
+        // may hold the plain EMPLOYEE role and would otherwise be missed).
+        const [approvers, applicant] = await Promise.all([
+          this.prisma.employee.findMany({
+            where: {
+              companyId,
+              role: { in: ['SUPER_ADMIN', 'OWNER', 'HR_HEAD', 'MANAGER'] },
+              employmentStatus: 'ACTIVE',
+              id: { not: employeeId },
+            },
+            select: { id: true, email: true, firstName: true, lastName: true },
+          }),
+          this.prisma.employee.findUnique({
+            where: { id: employeeId },
+            select: { department: { select: { branchId: true } } },
+          }),
+        ]);
+
+        const branchApprovers: Array<{
+          id: string;
+          email: string | null;
+          firstName: string;
+          lastName: string;
+        }> = [];
+        const branchId = applicant?.department?.branchId;
+        if (branchId) {
+          const branch = await this.prisma.branch.findUnique({
+            where: { id: branchId },
+            select: { headEmployee: { select: { id: true, email: true, firstName: true, lastName: true } } },
+          });
+          if (branch?.headEmployee && branch.headEmployee.id !== employeeId) {
+            branchApprovers.push(branch.headEmployee);
+          }
+        }
+
+        // Merge (dedupe by id)
+        const seen = new Set<string>();
+        const allApprovers = [...branchApprovers, ...approvers].filter((a) => {
+          if (seen.has(a.id)) return false;
+          seen.add(a.id);
+          return true;
         });
-        for (const a of approvers) {
+
+        for (const a of allApprovers) {
           await this.notifications
             .sendInternalNotification(companyId, a.id, titleBy[key], msg, 'LEAVE')
             .catch(() => undefined);
-          await this.email
-            .sendCompanyTemplate({
-              companyId,
-              key,
-              to: a.email,
-              vars: { ...commonVars, approverName: `${a.firstName} ${a.lastName}`.trim() },
-            })
-            .catch(() => undefined);
+          if (a.email) {
+            await this.email
+              .sendCompanyTemplate({
+                companyId,
+                key,
+                to: a.email,
+                vars: { ...commonVars, approverName: `${a.firstName} ${a.lastName}`.trim() },
+              })
+              .catch(() => undefined);
+          }
         }
         return;
       }
@@ -100,9 +140,11 @@ export class LeaveService {
       await this.notifications
         .sendInternalNotification(companyId, employeeId, titleBy[key], msg, 'LEAVE')
         .catch(() => undefined);
-      await this.email
-        .sendCompanyTemplate({ companyId, key, to: employee.email, vars: commonVars })
-        .catch(() => undefined);
+      if (employee.email) {
+        await this.email
+          .sendCompanyTemplate({ companyId, key, to: employee.email, vars: commonVars })
+          .catch(() => undefined);
+      }
     } catch {
       // notification/email is best-effort
     }
@@ -128,6 +170,22 @@ export class LeaveService {
 
     const dateStr =
       typeof dateValue === 'string' ? dateValue.trim() : String(dateValue);
+
+    // TIMEZONE SAFETY: `new Date("YYYY-MM-DD")` parses as UTC midnight, which
+    // on servers east of UTC lands on the PREVIOUS local calendar day — this
+    // made same-day leave requests fail with "start date cannot be in the
+    // past". Parse the calendar parts and build LOCAL midnight instead so
+    // every date in the leave engine is a consistent local midnight.
+    const isoMatch = dateStr.match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (isoMatch) {
+      const localDate = new Date(
+        Number(isoMatch[1]),
+        Number(isoMatch[2]) - 1,
+        Number(isoMatch[3]),
+      );
+      if (!Number.isNaN(localDate.getTime())) return localDate;
+    }
+
     let parsed = new Date(dateStr);
 
     // If standard parsing fails (returns NaN) or is incorrect, check for DD-MM-YYYY, DD/MM/YYYY, or DD.MM.YYYY
@@ -176,7 +234,14 @@ export class LeaveService {
       select: { date: true },
     });
 
-    const holidayDates = holidays.map((h) => h.date.getTime());
+    const holidayDates = holidays.map((h) => {
+      // Normalize holiday rows to LOCAL midnight — holiday.date is commonly
+      // stored as UTC midnight (ISO string), which never equals a local
+      // midnight timestamp on non-UTC servers.
+      const hd = new Date(h.date);
+      hd.setHours(0, 0, 0, 0);
+      return hd.getTime();
+    });
 
     // Fetch company working days setting (default: Mon-Fri if not configured)
     const settings = await this.prisma.companySettings.findUnique({
@@ -192,12 +257,21 @@ export class LeaveService {
       'FRIDAY',
       'SATURDAY',
     ];
+    // Accept any stored variant ("Monday", "MON", "mon", "Monday,") and map
+    // it to the canonical UPPERCASE day name.
+    const canonicalDay = (raw: string): string | null => {
+      const v = String(raw).trim().toUpperCase().replace(/[^A-Z]/g, '');
+      if (!v) return null;
+      const full = dayNames.find((d) => d === v);
+      if (full) return full;
+      const short = dayNames.find((d) => d.startsWith(v) && v.length >= 3);
+      return short || null;
+    };
     const workingDaysList = settings?.workingDays;
-    // Normalize stored values to uppercase — legacy rows may hold Title-case
-    // ("Monday") while the engine compares UPPERCASE day names. Case-insensitive
-    // matching prevents valid leave requests being rejected as "weekends".
     const normalizedWorkingDays = Array.isArray(workingDaysList)
-      ? workingDaysList.map((d) => String(d).toUpperCase())
+      ? workingDaysList
+          .map((d) => canonicalDay(String(d)))
+          .filter((d): d is string => Boolean(d))
       : [];
     const hasConfiguredWorkingDays = normalizedWorkingDays.length > 0;
 
@@ -291,13 +365,31 @@ export class LeaveService {
 
   async ensureAllocations(employeeId: string, companyId: string) {
     const currentYear = new Date().getFullYear();
-    const startDate = new Date(currentYear, 0, 1);
-    const endDate = new Date(currentYear, 11, 31);
+    // FULL-DAY bounds in LOCAL time: endDate used to be Dec 31 00:00, so a
+    // leave ending Dec 31 (local midnight) failed the `endDate >= end` match
+    // on any timezone. End-of-day 23:59:59.999 fixes the boundary.
+    const startDate = new Date(currentYear, 0, 1, 0, 0, 0, 0);
+    const endDate = new Date(currentYear, 11, 31, 23, 59, 59, 999);
 
-    // 1. Get all leave policies of the company
-    const policies = await this.prisma.leavePolicy.findMany({
+    // 1. Get all leave policies of the company. Companies created without
+    // configured policies used to make EVERY paid leave application fail with
+    // "No active allocation found" — seed sensible defaults once instead.
+    let policies = await this.prisma.leavePolicy.findMany({
       where: { companyId },
     });
+
+    if (policies.length === 0) {
+      await this.prisma.leavePolicy.createMany({
+        data: [
+          { companyId, name: 'Casual Leave', type: 'CASUAL', daysPerYear: 12 },
+          { companyId, name: 'Medical Leave', type: 'MEDICAL', daysPerYear: 10 },
+          { companyId, name: 'Earned Leave', type: 'EARNED', daysPerYear: 15 },
+        ],
+      }).catch(() => {});
+      policies = await this.prisma.leavePolicy.findMany({
+        where: { companyId },
+      });
+    }
 
     // 2. For each policy, ensure there is an allocation for the current year
     for (const policy of policies) {
@@ -451,6 +543,28 @@ export class LeaveService {
     // Ensure allocations exist
     await this.ensureAllocations(employeeId, companyId);
 
+    // Resolve the designated approver: Reporting Manager → Branch Head →
+    // (fallback: broad admin/HR/manager routing in notifyLeaveEvent).
+    // Every branch has a Branch Head who approves leaves & administrative
+    // requests for its members.
+    let approverId: string | null = null;
+    const applicant = await this.prisma.employee.findUnique({
+      where: { id: employeeId },
+      select: {
+        reportingManagerId: true,
+        department: { select: { branchId: true } },
+      },
+    });
+    if (applicant?.reportingManagerId) {
+      approverId = applicant.reportingManagerId;
+    } else if (applicant?.department?.branchId) {
+      const branch = await this.prisma.branch.findUnique({
+        where: { id: applicant.department.branchId },
+        select: { headEmployeeId: true },
+      });
+      approverId = branch?.headEmployeeId || null;
+    }
+
     // Transaction to prevent creation race-conditions (Double spending via rapid pending requests)
     const request = await this.prisma.$transaction(async (tx) => {
       const activeAllocation = await tx.leaveAllocation.findFirst({
@@ -502,6 +616,7 @@ export class LeaveService {
           totalDays,
           reason: formattedReason,
           status: LeaveStatus.PENDING,
+          managerId: approverId || undefined,
         },
       });
     });
@@ -542,6 +657,69 @@ export class LeaveService {
   // HR/MANAGER: Process Request (The Ledger Transaction)
   // ==========================================
 
+  /**
+   * Branch Head / Reporting Manager decisions are automatically brought to
+   * the notice of Management (OWNER / SUPER_ADMIN / HR_HEAD — the Management
+   * cadre listed among the employees). Best-effort: never blocks the action.
+   */
+  private async notifyManagementOfLeaveDecision(
+    companyId: string,
+    approverId: string,
+    request: any,
+    status: LeaveStatus,
+    rejectionReason?: string,
+  ) {
+    try {
+      const approver = await this.prisma.employee.findUnique({
+        where: { id: approverId },
+        select: { firstName: true, lastName: true, role: true },
+      });
+      if (!approver) return;
+
+      // If the approver is themselves Management, the decision is already at
+      // the management level — nothing to escalate.
+      if (['OWNER', 'SUPER_ADMIN', 'HR_HEAD'].includes(approver.role)) return;
+
+      const applicant = await this.prisma.employee.findUnique({
+        where: { id: request.employeeId },
+        select: { firstName: true, lastName: true },
+      });
+      const management = await this.prisma.employee.findMany({
+        where: {
+          companyId,
+          role: { in: ['OWNER', 'SUPER_ADMIN', 'HR_HEAD'] },
+          employmentStatus: 'ACTIVE',
+          id: { not: request.employeeId },
+        },
+        select: { id: true, email: true, firstName: true, lastName: true },
+      });
+      if (management.length === 0) return;
+
+      const approverName = `${approver.firstName} ${approver.lastName}`.trim();
+      const applicantName = applicant
+        ? `${applicant.firstName} ${applicant.lastName}`.trim()
+        : 'An employee';
+      const action =
+        status === LeaveStatus.APPROVED ? 'approved' : 'rejected';
+      const title = `Leave ${action} by ${approverName}`;
+      const msg = `${applicantName}'s ${String(request.type).replace(/_/g, ' ')} leave (${new Date(
+        request.startDate,
+      ).toLocaleDateString('en-IN')} → ${new Date(request.endDate).toLocaleDateString(
+        'en-IN',
+      )}, ${request.totalDays} day(s)) was ${action}${
+        rejectionReason ? ` — reason: ${rejectionReason}` : ''
+      }. Brought to Management notice automatically.`;
+
+      for (const m of management) {
+        await this.notifications
+          .sendInternalNotification(companyId, m.id, title, msg, 'LEAVE')
+          .catch(() => undefined);
+      }
+    } catch {
+      // best-effort — never break the approval action
+    }
+  }
+
   async updateLeaveStatus(
     companyId: string,
     requestId: string,
@@ -551,7 +729,18 @@ export class LeaveService {
     rejectionReason?: string,
   ) {
     if (!['SUPER_ADMIN', 'HR_HEAD', 'MANAGER', 'OWNER'].includes(role)) {
-      throw new ForbiddenException('Access denied');
+      // Branch Heads and explicitly designated approvers may also act.
+      const [isBranchHead, isDesignated] = await Promise.all([
+        this.prisma.branch.count({
+          where: { companyId, headEmployeeId: managerId },
+        }),
+        this.prisma.leaveRequest.count({
+          where: { id: requestId, managerId },
+        }),
+      ]);
+      if (isBranchHead === 0 && isDesignated === 0) {
+        throw new ForbiddenException('Access denied');
+      }
     }
 
     const request = await this.prisma.leaveRequest.findUnique({
@@ -645,6 +834,16 @@ export class LeaveService {
         approverName: approver ? `${approver.firstName} ${approver.lastName}`.trim() : undefined,
         rejectionReason,
       });
+
+      // Branch Head / Reporting Manager approvals & rejections are
+      // automatically brought to the notice of Management (employee cadre).
+      await this.notifyManagementOfLeaveDecision(
+        companyId,
+        managerId,
+        result,
+        status,
+        rejectionReason,
+      );
     }
 
     return result;
@@ -766,13 +965,36 @@ export class LeaveService {
     const isAdminOrHR = ['SUPER_ADMIN', 'OWNER', 'HR_HEAD'].includes(user.role);
     const isManager = user.role === 'MANAGER';
 
+    // Branch Head: any branch whose headEmployeeId is this user. A branch
+    // head may hold the plain EMPLOYEE role but still approves leaves for
+    // the branch.
+    const headBranches = await this.prisma.branch.findMany({
+      where: { companyId, headEmployeeId: user.sub },
+      select: { id: true },
+    });
+    const headBranchIds = headBranches.map((b) => b.id);
+    let branchEmployeeIds: string[] = [];
+    if (headBranchIds.length > 0) {
+      const branchMembers = await this.prisma.employee.findMany({
+        where: { companyId, department: { branchId: { in: headBranchIds } } },
+        select: { id: true },
+      });
+      branchEmployeeIds = branchMembers.map((e) => e.id);
+    }
+
     // SECURITY: plain employees have no approvals desk — never expose
     // colleagues' pending requests (they contain private reasons)
-    if (!isAdminOrHR && !isManager) return [];
+    if (!isAdminOrHR && !isManager && branchEmployeeIds.length === 0) {
+      // Still allow requests explicitly routed to this user as approver.
+      const routed = await this.prisma.leaveRequest.count({
+        where: { companyId, status: LeaveStatus.PENDING, managerId: user.sub },
+      });
+      if (routed === 0) return [];
+    }
 
     let filter: any = { companyId, status: LeaveStatus.PENDING };
 
-    if (isManager && !isAdminOrHR) {
+    if (!isAdminOrHR) {
       // Find employees reporting to this manager
       const directReports = await this.prisma.employee.findMany({
         where: { companyId, reportingManagerId: user.sub },
@@ -780,11 +1002,23 @@ export class LeaveService {
       });
       const reportIds = directReports.map((e) => e.id);
 
-      if (reportIds.length > 0) {
+      const scopedIds = Array.from(
+        new Set([...reportIds, ...branchEmployeeIds]),
+      );
+      if (scopedIds.length > 0) {
         filter = {
           companyId,
           status: LeaveStatus.PENDING,
-          employeeId: { in: reportIds },
+          OR: [
+            { employeeId: { in: scopedIds } },
+            { managerId: user.sub }, // requests routed to this approver
+          ],
+        };
+      } else {
+        filter = {
+          companyId,
+          status: LeaveStatus.PENDING,
+          managerId: user.sub,
         };
       }
     }
@@ -1171,5 +1405,492 @@ export class LeaveService {
       carriedForwardCount,
       lapsedCount,
     };
+  }
+
+  // ==========================================
+  // LEAVE REPORT (monthly / yearly, JSON + CSV)
+  // ==========================================
+
+  /** Canonical LeaveType values, used to validate bulk-import rows. */
+  private static readonly LEAVE_TYPES: LeaveType[] = [
+    'CASUAL',
+    'MEDICAL',
+    'EARNED',
+    'MATERNITY',
+    'PATERNITY',
+    'COMP_OFF',
+    'UNPAID',
+  ];
+
+  /**
+   * Normalize a free-text leave type from an Excel import ("Casual Leave",
+   * "comp off", "CASUAL-LEAVE") to a LeaveType enum value. Throws when it
+   * cannot be mapped.
+   */
+  private normalizeLeaveType(raw: string): LeaveType {
+    const normalized = String(raw ?? '')
+      .trim()
+      .toUpperCase()
+      .replace(/[\s-]+/g, '_');
+    const candidates = [
+      normalized,
+      normalized.replace(/_LEAVE$/, ''),
+      normalized === 'COMP_OFF' || normalized === 'COMP'
+        ? 'COMP_OFF'
+        : normalized,
+    ];
+    for (const candidate of candidates) {
+      const match = LeaveService.LEAVE_TYPES.find((t) => t === candidate);
+      if (match) return match;
+    }
+    throw new BadRequestException(
+      `Unknown leaveType "${raw}". Valid types: ${LeaveService.LEAVE_TYPES.join(', ')}`,
+    );
+  }
+
+  /** Resolve an employee for bulk imports: employeeCode first, then employeeId. */
+  private async resolveImportEmployee(
+    companyId: string,
+    row: { employeeCode?: string; employeeId?: string },
+  ) {
+    const code = row.employeeCode?.trim();
+    const id = row.employeeId?.trim();
+    if (!code && !id) {
+      throw new BadRequestException(
+        'Row is missing both employeeCode and employeeId',
+      );
+    }
+    if (code) {
+      const byCode = await this.prisma.employee.findFirst({
+        where: { employeeCode: code, companyId },
+      });
+      if (byCode) return byCode;
+    }
+    if (id) {
+      const byId = await this.prisma.employee.findFirst({
+        where: { id, companyId },
+      });
+      if (byId) return byId;
+    }
+    throw new BadRequestException(
+      `Employee not found in your company (employeeCode: ${code || '—'}, employeeId: ${id || '—'})`,
+    );
+  }
+
+  /** Guard shared with the other company-wide leave endpoints. */
+  private assertCompanyLeaveViewer(user: { sub: string; role: string }) {
+    const isAdminOrHR = ['SUPER_ADMIN', 'OWNER', 'HR_HEAD'].includes(user.role);
+    const isManager = user.role === 'MANAGER';
+    if (!isAdminOrHR && !isManager) {
+      throw new ForbiddenException(
+        'You are not allowed to view company-wide leave reports',
+      );
+    }
+    return { isAdminOrHR, isManager };
+  }
+
+  /**
+   * Company-wide leave report.
+   *
+   * - entitled: sum of the employee's LeaveAllocation.allocatedDays for the
+   *   year (per leave type) — the module's entitlement store.
+   * - availed / pending: APPROVED / PENDING LeaveRequest totalDays scoped by
+   *   the date range (month of `startDate`; local-time months, same pattern
+   *   as the rest of the module). Without a month the whole year is used.
+   * - balance: the module's balance formula
+   *   (entitled - usedDays - expiredDays - pendingDays of the year, floored
+   *   at 0) — i.e. the live balance, not month arithmetic.
+   */
+  async getCompanyLeaveReport(
+    companyId: string,
+    user: { sub: string; role: string },
+    query: { month?: number; year?: number; branchId?: string },
+  ) {
+    const { isAdminOrHR, isManager } = this.assertCompanyLeaveViewer(user);
+
+    const year = query.year ?? new Date().getFullYear();
+    const month = query.month;
+    const yearStart = new Date(year, 0, 1, 0, 0, 0, 0);
+    const yearEnd = new Date(year, 11, 31, 23, 59, 59, 999);
+    const rangeStart = month
+      ? new Date(year, month - 1, 1, 0, 0, 0, 0)
+      : yearStart;
+    const rangeEnd = month
+      ? new Date(year, month, 0, 23, 59, 59, 999)
+      : yearEnd;
+
+    const employees = await this.prisma.employee.findMany({
+      where: {
+        companyId,
+        ...(isManager && !isAdminOrHR ? { reportingManagerId: user.sub } : {}),
+        ...(query.branchId ? { department: { branchId: query.branchId } } : {}),
+      },
+      select: {
+        id: true,
+        firstName: true,
+        lastName: true,
+        employeeCode: true,
+        department: {
+          select: { name: true, branch: { select: { name: true } } },
+        },
+      },
+    });
+
+    const employeeIds = employees.map((e) => e.id);
+    if (employeeIds.length === 0) {
+      return {
+        month: month ?? null,
+        year,
+        rows: [],
+        summary: { totalEmployees: 0, totalAvailed: 0, totalPending: 0 },
+      };
+    }
+
+    const [allocations, requests] = await Promise.all([
+      this.prisma.leaveAllocation.findMany({
+        where: {
+          companyId,
+          year,
+          employeeId: { in: employeeIds },
+          isExpired: false,
+        },
+        select: {
+          employeeId: true,
+          allocatedDays: true,
+          usedDays: true,
+          expiredDays: true,
+          leavePolicy: { select: { type: true } },
+        },
+      }),
+      this.prisma.leaveRequest.findMany({
+        where: {
+          companyId,
+          employeeId: { in: employeeIds },
+          status: { in: [LeaveStatus.APPROVED, LeaveStatus.PENDING] },
+          startDate: { gte: rangeStart, lte: rangeEnd },
+        },
+        select: {
+          employeeId: true,
+          type: true,
+          totalDays: true,
+          status: true,
+          startDate: true,
+        },
+      }),
+    ]);
+
+    // Per employee|type accumulators
+    const allocAgg = new Map<
+      string,
+      { entitled: number; used: number; expired: number }
+    >();
+    for (const a of allocations) {
+      const key = `${a.employeeId}|${a.leavePolicy.type}`;
+      const agg = allocAgg.get(key) ?? { entitled: 0, used: 0, expired: 0 };
+      agg.entitled += a.allocatedDays;
+      agg.used += a.usedDays;
+      agg.expired += a.expiredDays;
+      allocAgg.set(key, agg);
+    }
+
+    const rangeAgg = new Map<string, { availed: number; pending: number }>();
+    const yearAgg = new Map<string, { availed: number; pending: number }>();
+    for (const r of requests) {
+      const rangeKey = `${r.employeeId}|${r.type}`;
+      const inRange = rangeAgg.get(rangeKey) ?? { availed: 0, pending: 0 };
+      if (r.status === LeaveStatus.APPROVED) inRange.availed += r.totalDays;
+      else inRange.pending += r.totalDays;
+      rangeAgg.set(rangeKey, inRange);
+
+      const inYear = yearAgg.get(rangeKey) ?? { availed: 0, pending: 0 };
+      if (r.status === LeaveStatus.APPROVED) inYear.availed += r.totalDays;
+      else inYear.pending += r.totalDays;
+      yearAgg.set(rangeKey, inYear);
+    }
+
+    const round1 = (n: number) => Math.round(n * 100) / 100;
+
+    const rows = employees
+      .map((emp) => {
+        const empTypes = new Set<LeaveType>();
+        for (const key of allocAgg.keys()) {
+          if (key.startsWith(`${emp.id}|`)) {
+            empTypes.add(key.split('|')[1] as LeaveType);
+          }
+        }
+        for (const key of yearAgg.keys()) {
+          if (key.startsWith(`${emp.id}|`)) {
+            empTypes.add(key.split('|')[1] as LeaveType);
+          }
+        }
+        if (empTypes.size === 0) return null;
+
+        const byType = [...empTypes].map((type) => {
+          const alloc = allocAgg.get(`${emp.id}|${type}`) ?? {
+            entitled: 0,
+            used: 0,
+            expired: 0,
+          };
+          const range = rangeAgg.get(`${emp.id}|${type}`) ?? {
+            availed: 0,
+            pending: 0,
+          };
+          const yearlyPending = yearAgg.get(`${emp.id}|${type}`)?.pending ?? 0;
+          const balance = Math.max(
+            0,
+            alloc.entitled - alloc.used - alloc.expired - yearlyPending,
+          );
+          return {
+            leaveType: type,
+            entitled: round1(alloc.entitled),
+            availed: round1(range.availed),
+            pending: round1(range.pending),
+            balance: round1(balance),
+          };
+        });
+
+        return {
+          employeeId: emp.id,
+          employeeCode: emp.employeeCode,
+          name: `${emp.firstName} ${emp.lastName}`.trim(),
+          department: emp.department?.name ?? null,
+          branch: emp.department?.branch?.name ?? null,
+          byType,
+          totalAvailed: round1(byType.reduce((s, t) => s + t.availed, 0)),
+          totalBalance: round1(byType.reduce((s, t) => s + t.balance, 0)),
+        };
+      })
+      .filter((row): row is NonNullable<typeof row> => row !== null)
+      .sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+
+    const summary = {
+      totalEmployees: rows.length,
+      totalAvailed: round1(rows.reduce((s, r) => s + r.totalAvailed, 0)),
+      totalPending: round1(
+        rows.reduce(
+          (s, r) => s + r.byType.reduce((ps, t) => ps + t.pending, 0),
+          0,
+        ),
+      ),
+    };
+
+    return { month: month ?? null, year, rows, summary };
+  }
+
+  /** CSV columns for every type that appears in company policies or data. */
+  private async reportLeaveTypes(companyId: string): Promise<LeaveType[]> {
+    const policies = await this.prisma.leavePolicy.findMany({
+      where: { companyId },
+      select: { type: true },
+    });
+    return LeaveService.LEAVE_TYPES.filter((t) =>
+      policies.some((p) => p.type === t),
+    );
+  }
+
+  async getCompanyLeaveReportCsv(
+    companyId: string,
+    user: { sub: string; role: string },
+    query: { month?: number; year?: number; branchId?: string },
+  ): Promise<string> {
+    const { rows } = await this.getCompanyLeaveReport(companyId, user, query);
+    const types = await this.reportLeaveTypes(companyId);
+
+    const escapeCsv = (val: unknown): string => {
+      if (val === null || val === undefined) return '""';
+      return `"${String(val).replace(/"/g, '""')}"`;
+    };
+    const headers = [
+      'Employee Code',
+      'Name',
+      'Department',
+      'Branch',
+      ...types.flatMap((t) => [
+        `${t} Entitled`,
+        `${t} Availed`,
+        `${t} Balance`,
+      ]),
+      'Total Availed',
+      'Total Balance',
+    ];
+    const lines = [headers.map(escapeCsv).join(',')];
+    for (const row of rows) {
+      const typeCells = types.flatMap((t) => {
+        const entry = row.byType.find((x) => x.leaveType === t);
+        return [entry?.entitled ?? 0, entry?.availed ?? 0, entry?.balance ?? 0];
+      });
+      lines.push(
+        [
+          row.employeeCode ?? '',
+          row.name,
+          row.department ?? '',
+          row.branch ?? '',
+          ...typeCells,
+          row.totalAvailed,
+          row.totalBalance,
+        ]
+          .map(escapeCsv)
+          .join(','),
+      );
+    }
+    return lines.join('\n');
+  }
+
+  // ==========================================
+  // BULK IMPORT: OPENING LEAVE BALANCES
+  // ==========================================
+
+  /**
+   * Import opening leave balances (Excel parsed by the frontend, posted as
+   * JSON). Storage mapping:
+   *   - {year, leaveType} row -> the employee's LeaveAllocation for the
+   *     company's LeavePolicy of that type, `periodNumber` 1 (yearly bucket).
+   *   - entitledDays -> LeaveAllocation.allocatedDays (when provided; missing
+   *     values keep the existing allocation, or fall back to the policy's
+   *     daysPerYear on create).
+   *   - availedDays -> LeaveAllocation.usedDays — the uploaded value is
+   *     authoritative (overwrites, not additive).
+   *   - A LeaveTransaction (ADJUSTMENT) row records the used-days delta for
+   *     the ledger/audit trail.
+   */
+  async importOpeningBalances(
+    companyId: string,
+    dto: {
+      year: number;
+      rows: Array<{
+        employeeCode?: string;
+        employeeId?: string;
+        leaveType: string;
+        availedDays: number;
+        entitledDays?: number;
+      }>;
+    },
+    actor: { id: string; role: string },
+  ) {
+    if (!['OWNER', 'HR_HEAD'].includes(actor.role)) {
+      throw new ForbiddenException(
+        'Only OWNER / HR_HEAD can import opening leave balances',
+      );
+    }
+    if (!Number.isInteger(dto.year) || dto.year < 2000 || dto.year > 2100) {
+      throw new BadRequestException('year must be a valid year');
+    }
+    if (!Array.isArray(dto.rows) || dto.rows.length === 0) {
+      throw new BadRequestException('rows must be a non-empty array');
+    }
+
+    const year = dto.year;
+    const startDate = new Date(year, 0, 1, 0, 0, 0, 0);
+    const endDate = new Date(year, 11, 31, 23, 59, 59, 999);
+    const errors: Array<{ row: number; message: string }> = [];
+    let updated = 0;
+
+    for (let i = 0; i < dto.rows.length; i++) {
+      const row = dto.rows[i];
+      try {
+        const employee = await this.resolveImportEmployee(companyId, row);
+        const leaveType = this.normalizeLeaveType(row.leaveType);
+        if (!Number.isFinite(row.availedDays) || row.availedDays < 0) {
+          throw new BadRequestException('availedDays must be a number >= 0');
+        }
+        if (
+          row.entitledDays !== undefined &&
+          (!Number.isFinite(row.entitledDays) || row.entitledDays < 0)
+        ) {
+          throw new BadRequestException('entitledDays must be a number >= 0');
+        }
+
+        // Company policy for this type (seeded on demand, like ensureAllocations)
+        let policy = await this.prisma.leavePolicy.findFirst({
+          where: { companyId, type: leaveType },
+        });
+        if (!policy) {
+          const titleCase = leaveType
+            .toLowerCase()
+            .split('_')
+            .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+            .join(' ');
+          policy = await this.prisma.leavePolicy.create({
+            data: {
+              companyId,
+              name: `${titleCase} Leave`,
+              type: leaveType,
+              daysPerYear: row.entitledDays ?? 0,
+            },
+          });
+        }
+
+        const allocation = await this.prisma.leaveAllocation.findFirst({
+          where: {
+            employeeId: employee.id,
+            companyId,
+            leavePolicyId: policy.id,
+            year,
+          },
+        });
+
+        const entitled =
+          row.entitledDays ?? allocation?.allocatedDays ?? policy.daysPerYear;
+        const previousUsed = allocation?.usedDays ?? 0;
+        let allocationId = allocation?.id;
+
+        if (allocation) {
+          await this.prisma.leaveAllocation.update({
+            where: { id: allocation.id },
+            data: {
+              allocatedDays: entitled,
+              usedDays: row.availedDays,
+            },
+          });
+        } else {
+          const created = await this.prisma.leaveAllocation.create({
+            data: {
+              employeeId: employee.id,
+              companyId,
+              leavePolicyId: policy.id,
+              year,
+              periodNumber: 1,
+              allocatedDays: entitled,
+              usedDays: row.availedDays,
+              expiredDays: 0,
+              startDate,
+              endDate,
+              isExpired: false,
+            },
+          });
+          allocationId = created.id;
+        }
+
+        await this.prisma.leaveTransaction.create({
+          data: {
+            employeeId: employee.id,
+            companyId,
+            allocationId: allocationId!,
+            type: TransactionType.ADJUSTMENT,
+            amount: Math.round((row.availedDays - previousUsed) * 100) / 100,
+            description: `Opening balance import (${year}): availed ${row.availedDays} day(s), entitled ${entitled} day(s)`,
+          },
+        });
+
+        updated += 1;
+      } catch (err: any) {
+        errors.push({
+          row: i,
+          message: err?.message ?? 'Failed to import row',
+        });
+      }
+    }
+
+    await this.auditService.logAction(
+      companyId,
+      actor.id,
+      'UPDATE',
+      'LeaveAllocation',
+      `opening-balance-import-${year}`,
+      null,
+      { total: dto.rows.length, updated, errors: errors.length },
+    );
+
+    return { total: dto.rows.length, updated, errors };
   }
 }

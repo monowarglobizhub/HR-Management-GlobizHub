@@ -2,12 +2,14 @@ import { Injectable, ForbiddenException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
 import { UpdateCompanySettingsDto } from './dto/update-company-settings.dto';
+import { detectTimeFormat } from '../common/utils/time-format.util';
 
 const ALLOWED_SETTINGS_FIELDS = new Set([
   'companyName',
   'companyLogo',
   'officeAddress',
   'timeZone',
+  'timeFormat',
   'workingDays',
   'fiscalYear',
   'attendanceMethod',
@@ -101,7 +103,20 @@ export class SettingsService {
       });
     }
 
-    return settings;
+    // Include the Company location (BRANCH IS THE ROOT — state/city live on
+    // the company record) so the settings UI can display and save them.
+    const company = await this.prisma.company.findUnique({
+      where: { id: companyId },
+      select: { country: true, state: true, city: true, pincode: true },
+    });
+
+    return {
+      ...settings,
+      country: company?.country ?? null,
+      state: company?.state ?? null,
+      city: company?.city ?? null,
+      zipCode: company?.pincode ?? null,
+    };
   }
 
   // Update company settings (restricted to Admin/HR/Owner)
@@ -154,6 +169,39 @@ export class SettingsService {
       }
 
       sanitizedData[key] = value;
+    }
+
+    // Location fields live on the Company record (BRANCH IS THE ROOT — the
+    // company HQ location drives branch-wise org + billing), not on settings
+    const companyLocation: Record<string, any> = {};
+    for (const key of ['city', 'state', 'country', 'zipCode']) {
+      if (sanitizedData[key] !== undefined) {
+        companyLocation[key] = sanitizedData[key];
+        delete sanitizedData[key];
+      }
+    }
+    if (Object.keys(companyLocation).length > 0) {
+      await this.prisma.company
+        .update({ where: { id: companyId }, data: companyLocation })
+        .catch(() => {});
+    }
+
+    // Auto-detect the company-wide 12h/24h clock format from the location
+    // when the admin did not explicitly choose one
+    if (
+      sanitizedData.timeFormat === undefined &&
+      (companyLocation.state || companyLocation.city || companyLocation.country)
+    ) {
+      const company = await this.prisma.company
+        .findUnique({
+          where: { id: companyId },
+          select: { country: true, state: true },
+        })
+        .catch(() => null);
+      sanitizedData.timeFormat = detectTimeFormat(
+        companyLocation.country ?? company?.country ?? undefined,
+        companyLocation.state ?? company?.state ?? undefined,
+      );
     }
 
     // Use UPSERT for safety: Update if it exists, create if missing

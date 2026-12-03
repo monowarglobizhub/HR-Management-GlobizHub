@@ -15,5 +15,9 @@ export class QueryEmployeesDto {
 
   @IsOptional()
   @IsString()
+  branchId?: string; // 'all' or Branch id — branch-wise employee filtering
+
+  @IsOptional()
+  @IsString()
   role?: string;
 }

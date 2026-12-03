@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Controller,
   Get,
   Post,
@@ -10,7 +11,9 @@ import {
   Delete,
   ParseIntPipe,
   Query,
+  Res,
 } from '@nestjs/common';
+import type { Response as ExpressResponse } from 'express';
 import { LeaveService } from './leave.service';
 import { AuthGuard } from '../auth/auth.guard';
 import { PermissionsGuard } from '../auth/guards/permissions.guard';
@@ -19,6 +22,7 @@ import { CreateLeavePolicyDto } from './dto/create-leave-policy.dto';
 import { UpdateLeavePolicyDto } from './dto/update-leave-policy.dto';
 import { UpdateLeaveStatusDto } from './dto/update-leave-status.dto';
 import { AdjustLeaveBalanceDto } from './dto/adjust-leave-balance.dto';
+import { ImportOpeningBalancesDto } from './dto/import-opening-balances.dto';
 import { LeaveStatus } from '../../generated/prisma/client';
 import { RequirePermissions } from '../auth/decorators/require-permissions.decorator';
 
@@ -84,6 +88,92 @@ export class LeaveController {
       req.user.companyId,
       req.user,
     );
+  }
+
+  // ==========================================
+  // COMPANY LEAVE REPORT (JSON + CSV)
+  // ==========================================
+
+  /** Parse optional month/year query strings with validation. */
+  private parseMonthYear(
+    month?: string,
+    year?: string,
+  ): { month?: number; year?: number } {
+    const parsed: { month?: number; year?: number } = {};
+    if (month !== undefined && month !== '') {
+      const m = Number(month);
+      if (!Number.isInteger(m) || m < 1 || m > 12) {
+        throw new BadRequestException(
+          'month must be an integer between 1 and 12',
+        );
+      }
+      parsed.month = m;
+    }
+    if (year !== undefined && year !== '') {
+      const y = Number(year);
+      if (!Number.isInteger(y) || y < 2000 || y > 2100) {
+        throw new BadRequestException('year must be a valid year');
+      }
+      parsed.year = y;
+    }
+    return parsed;
+  }
+
+  @Get('report')
+  async getCompanyLeaveReport(
+    @Request() req,
+    @Query('month') month?: string,
+    @Query('year') year?: string,
+    @Query('branchId') branchId?: string,
+  ) {
+    return this.leaveService.getCompanyLeaveReport(
+      req.user.companyId,
+      { sub: req.user.sub, role: req.user.role },
+      {
+        ...this.parseMonthYear(month, year),
+        ...(branchId ? { branchId } : {}),
+      },
+    );
+  }
+
+  @Get('report/csv')
+  async getCompanyLeaveReportCsv(
+    @Request() req,
+    @Res() res: ExpressResponse,
+    @Query('month') month?: string,
+    @Query('year') year?: string,
+    @Query('branchId') branchId?: string,
+  ) {
+    const csvContent = await this.leaveService.getCompanyLeaveReportCsv(
+      req.user.companyId,
+      { sub: req.user.sub, role: req.user.role },
+      {
+        ...this.parseMonthYear(month, year),
+        ...(branchId ? { branchId } : {}),
+      },
+    );
+    const y = year && year !== '' ? year : String(new Date().getFullYear());
+    const filename = `leave_report_${month ? month.padStart(2, '0') : 'all'}_${y}.csv`;
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    return res.status(200).send(csvContent);
+  }
+
+  // ==========================================
+  // BULK IMPORT: OPENING LEAVE BALANCES
+  // ==========================================
+
+  // Frontend parses the Excel file and posts JSON here (no server-side
+  // Excel parsing). Guard: OWNER / HR_HEAD (enforced in the service).
+  @Post('import-opening')
+  async importOpeningBalances(
+    @Request() req,
+    @Body() dto: ImportOpeningBalancesDto,
+  ) {
+    return this.leaveService.importOpeningBalances(req.user.companyId, dto, {
+      id: req.user.sub,
+      role: req.user.role,
+    });
   }
 
   @Get('balance')

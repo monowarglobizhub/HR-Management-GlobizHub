@@ -2,6 +2,7 @@
 import {
   Injectable,
   ConflictException,
+  NotFoundException,
   UnauthorizedException,
   BadRequestException,
   ForbiddenException,
@@ -13,7 +14,9 @@ import { PrismaService } from '../prisma/prisma.service';
 import { JwtService } from '@nestjs/jwt';
 import * as bcrypt from 'bcrypt';
 import { RegisterWizardDto } from './dto/register-wizard.dto';
+import { RegisterBasicDto, CompleteOnboardingDto } from './dto/register-basic.dto';
 import { SetPasswordDto } from './dto/set-password.dto';
+import { detectTimeFormat } from '../common/utils/time-format.util';
 import { ChangePasswordDto } from './dto/change-password.dto';
 import * as crypto from 'crypto';
 import { EmailService } from '../email/email.service';
@@ -127,15 +130,29 @@ export class AuthService {
 
     // 5. Send Email via Resend
     await this.emailService.sendRegistrationOtpEmail(normalizedEmail, otp);
-    this.logger.log(
-      `[Registration OTP] Generated verification code for ${normalizedEmail}: ${otp}`,
-    );
+    // Never print the OTP in production logs — dev environments only.
+    if (process.env.NODE_ENV === 'development') {
+      this.logger.log(
+        `[Registration OTP] Generated verification code for ${normalizedEmail}: ${otp}`,
+      );
+    } else {
+      this.logger.log(
+        `[Registration OTP] Verification code generated and emailed to ${normalizedEmail}`,
+      );
+    }
 
     return {
       success: true,
       message: 'Verification code sent to your email address',
       expiresInSeconds: 600,
-      ...(process.env.NODE_ENV !== 'production' ? { debugOtp: otp } : {}),
+      // SECURITY: the OTP is NEVER exposed through the API in production.
+      // It is only returned when the backend is explicitly running in
+      // development mode (NODE_ENV=development). Deployments that do not set
+      // NODE_ENV (bare `node dist/main`) are treated as production here.
+      ...(process.env.NODE_ENV === 'development' &&
+      process.env.EXPOSE_DEBUG_OTP !== 'false'
+        ? { debugOtp: otp }
+        : {}),
     };
   }
 
@@ -222,7 +239,11 @@ export class AuthService {
       },
     });
 
-    if (!verifiedOtp && process.env.NODE_ENV === 'production') {
+    // OTP verification is ALWAYS required except in an explicit local
+    // development environment. Previously the gate was `NODE_ENV ===
+    // 'production'`, so deployments that never set NODE_ENV silently
+    // allowed unverified registrations.
+    if (!verifiedOtp && process.env.NODE_ENV !== 'development') {
       throw new BadRequestException(
         'Admin email must be verified with OTP before completing registration.',
       );
@@ -268,6 +289,53 @@ export class AuthService {
       generatedEmployeeCode = `${generatedEmployeeCode}-${seq}`;
     }
 
+    // BRANCH IS THE ROOT: resolve the HQ branch, the company location and the
+    // 12h/24h clock format it implies (state-city auto-detection)
+    const branchDetails =
+      dto.branchDetails && dto.branchDetails.length > 0
+        ? dto.branchDetails
+        : null;
+    const hasExplicitHq = branchDetails?.some((b) => b.isHeadquarters) ?? false;
+    const hqDetail =
+      branchDetails?.find((b) => b.isHeadquarters) ?? branchDetails?.[0] ?? null;
+    const companyLocation = {
+      country: dto.country || hqDetail?.country || null,
+      state: dto.state || hqDetail?.state || null,
+      city: dto.city || hqDetail?.city || null,
+    };
+    const timeFormat =
+      dto.timeFormat ||
+      detectTimeFormat(companyLocation.country, companyLocation.state);
+    const branchCreateInput = branchDetails
+      ? branchDetails.map((b, i) => ({
+          name:
+            b.name?.trim() || (b.isHeadquarters ? 'Headquarters' : 'Branch'),
+          address:
+            [b.address, b.city, b.state, b.country]
+              .filter(Boolean)
+              .map((s) => String(s).trim())
+              .filter((s) => s.length > 0)
+              .join(', ') || null,
+          country: b.country || null,
+          state: b.state || null,
+          city: b.city || null,
+          latitude: b.latitude ?? null,
+          longitude: b.longitude ?? null,
+          allowedRadiusMeters: b.allowedRadiusMeters ?? null,
+          isHeadquarters: !!b.isHeadquarters || (!hasExplicitHq && i === 0),
+        }))
+      : dto.branches && dto.branches.length > 0
+        ? dto.branches.map((name) => ({ name }))
+        : [
+            {
+              name: 'Headquarters',
+              isHeadquarters: true,
+              country: companyLocation.country,
+              state: companyLocation.state,
+              city: companyLocation.city,
+            },
+          ];
+
     const company = await this.prisma.company.create({
       data: {
         name: dto.companyName,
@@ -279,10 +347,16 @@ export class AuthService {
         gstin: dto.gstin,
         pan: dto.pan,
         cin: dto.cin,
+        country: companyLocation.country,
+        state: companyLocation.state,
+        city: companyLocation.city,
         subscription: 'FREE_TRIAL',
         // Self-serve signup with OTP-verified admin email is auto-approved;
         // PENDING_VERIFICATION is reserved for manual platform onboarding.
         status: 'VERIFIED',
+        // The legacy single-shot wizard completes onboarding in the same call.
+        onboardingCompleted: true,
+        onboardingStep: 10,
 
         employees: {
           create: {
@@ -303,6 +377,7 @@ export class AuthService {
             officialEmail: dto.email,
             officialPhone: dto.phone,
             timeZone: dto.timeZone || 'Asia/Kolkata',
+            timeFormat,
             themeColor: dto.themeColor || '#10b981',
             attendanceMethod: dto.attendanceMethod || 'GPS_OR_WIFI',
             employeeIdFormat: format,
@@ -341,20 +416,7 @@ export class AuthService {
             })) || [],
         },
         branches: {
-          create:
-            dto.branchDetails && dto.branchDetails.length > 0
-              ? dto.branchDetails.map((b) => ({
-                  name:
-                    b.name?.trim() ||
-                    (b.isHeadquarters ? 'Headquarters' : 'Branch'),
-                  address:
-                    [b.address, b.city, b.state, b.country]
-                      .filter(Boolean)
-                      .map((s) => String(s).trim())
-                      .filter((s) => s.length > 0)
-                      .join(', ') || null,
-                }))
-              : dto.branches?.map((name) => ({ name })) || [],
+          create: branchCreateInput,
         },
         leavePolicies: {
           create:
@@ -425,45 +487,23 @@ export class AuthService {
 
     const newAdmin = company.employees[0];
 
-    // 4b. Auto-provision the Freemium subscription (5 users, N months — all
-    // from SystemConfig; there is no separate trial). New companies start on
-    // the FREE plan immediately and upgrade to the paid annual contract when
-    // they are ready.
-    try {
-      const config = await this.settings.getConfig();
-      let freePlan = await this.prisma.platformPlan.findFirst({
-        where: { code: 'PLAN_FREE', isActive: true },
-      });
-      if (!freePlan) {
-        freePlan = await this.prisma.platformPlan.findFirst({
-          where: { isActive: true },
-          orderBy: { monthlyPrice: 'asc' },
-        });
-      }
-      if (freePlan) {
-        const freemiumMonths = config.freemiumMonths || 3;
-        const now = new Date();
-        const freemiumEndsAt = addMonths(now, freemiumMonths);
-        await this.prisma.subscription.create({
-          data: {
-            companyId: company.id,
-            planId: freePlan.id,
-            billingCycle: 'ANNUAL',
-            status: 'ACTIVE',
-            startDate: now,
-            freemiumEndsAt,
-            currentPeriodEnd: freemiumEndsAt,
-          },
-        });
-        this.logger.log(
-          `Auto-provisioned freemium subscription (${config.freemiumMaxUsers} users, ${freemiumMonths} months) for company: ${company.name} (${company.id})`,
-        );
-      }
-    } catch (subErr: any) {
-      this.logger.error(
-        `Failed to auto-provision freemium subscription for company ${company.id}: ${subErr?.message}`,
-      );
+    // BRANCH IS THE ROOT — link every wizard-created department to the HQ
+    // branch so the org tree hangs off branches everywhere
+    const hqBranch = await this.prisma.branch.findFirst({
+      where: { companyId: company.id, isHeadquarters: true },
+      select: { id: true },
+    });
+    if (hqBranch) {
+      await this.prisma.department
+        .updateMany({
+          where: { companyId: company.id, branchId: null },
+          data: { branchId: hqBranch.id },
+        })
+        .catch(() => {});
     }
+
+    // 4b. Auto-provision the Freemium subscription (shared with registerBasic)
+    await this.provisionFreemiumSubscription(company.id);
 
     // 5. Process and Invite Additional Employees (from Bulk Excel/CSV upload or comma-separated emails)
     const employeesToInvite: Array<{
@@ -562,6 +602,498 @@ export class AuthService {
       access_token: await this.jwtService.signAsync(payload),
       message: 'Workspace successfully configured!',
       invitedCount: uniqueInvites.length,
+    };
+  }
+
+  /**
+   * Auto-provision the Freemium subscription (5 users, N months — all from
+   * SystemConfig; there is no separate trial). New companies start on the
+   * FREE plan immediately and upgrade when ready. Idempotent.
+   */
+  private async provisionFreemiumSubscription(companyId: string) {
+    try {
+      const config = await this.settings.getConfig();
+      let freePlan = await this.prisma.platformPlan.findFirst({
+        where: { code: 'PLAN_FREE', isActive: true },
+      });
+      if (!freePlan) {
+        freePlan = await this.prisma.platformPlan.findFirst({
+          where: { isActive: true },
+          orderBy: { monthlyPrice: 'asc' },
+        });
+      }
+      if (!freePlan) return;
+      const existing = await this.prisma.subscription.findFirst({
+        where: { companyId, status: 'ACTIVE' },
+        select: { id: true },
+      });
+      if (existing) return;
+      const freemiumMonths = config.freemiumMonths || 3;
+      const now = new Date();
+      const freemiumEndsAt = addMonths(now, freemiumMonths);
+      await this.prisma.subscription.create({
+        data: {
+          companyId,
+          planId: freePlan.id,
+          billingCycle: 'ANNUAL',
+          status: 'ACTIVE',
+          startDate: now,
+          freemiumEndsAt,
+          currentPeriodEnd: freemiumEndsAt,
+        },
+      });
+      this.logger.log(
+        `Auto-provisioned freemium subscription (${config.freemiumMaxUsers} users, ${freemiumMonths} months) for company: ${companyId}`,
+      );
+    } catch (subErr: any) {
+      this.logger.error(
+        `Failed to auto-provision freemium subscription for company ${companyId}: ${subErr?.message}`,
+      );
+    }
+  }
+
+  /**
+   * PHASE 1 — Basic self-serve registration.
+   * Creates the Company + OWNER admin with a verified email OTP and basic
+   * details only. The company is created with onboardingCompleted=false so
+   * every login redirects to the org onboarding wizard until phase 2
+   * (completeOrganizationOnboarding) is finished.
+   */
+  async registerBasic(dto: RegisterBasicDto) {
+    const adminEmail = dto.adminEmail.trim().toLowerCase();
+    const companyEmail = (dto.email || adminEmail).trim().toLowerCase();
+
+    // 1. Check if the admin email is already registered
+    const existingUser = await this.prisma.employee.findUnique({
+      where: { email: adminEmail },
+      select: { id: true },
+    });
+    if (existingUser) {
+      throw new ConflictException('Admin email already exists');
+    }
+
+    // 2. Company email (unique) — defaults to the admin email
+    const existingCompany = await this.prisma.company.findUnique({
+      where: { email: companyEmail },
+      select: { id: true },
+    });
+    if (existingCompany) {
+      throw new ConflictException(
+        'A company is already registered with this email address',
+      );
+    }
+
+    // 3. The admin email MUST have been verified via OTP (strict in every
+    // environment except explicit local development).
+    const verifiedOtp = await this.prisma.emailOtp.findFirst({
+      where: { email: adminEmail, verified: true },
+    });
+    if (!verifiedOtp && process.env.NODE_ENV !== 'development') {
+      throw new BadRequestException(
+        'Your email must be verified with OTP before creating an account.',
+      );
+    }
+
+    // 4. Hash password (no silent defaults — random when unset)
+    const passwordToHash =
+      dto.adminPassword || crypto.randomBytes(24).toString('base64url');
+    const hashedPassword = await bcrypt.hash(passwordToHash, 10);
+
+    // 5. Default employee code pieces (onboarding wizard may refine later)
+    const compPrefix =
+      dto.companyName.replace(/[^a-zA-Z0-9]/g, '').substring(0, 3).toUpperCase() ||
+      'EMP';
+    const generatedEmployeeCode = `${compPrefix}-GEN-001`;
+
+    const company = await this.prisma.company.create({
+      data: {
+        name: dto.companyName,
+        email: companyEmail,
+        phone: dto.phone || dto.adminPhone || null,
+        website: dto.website || null,
+        country: dto.country || null,
+        state: dto.state || null,
+        city: dto.city || null,
+        subscription: 'FREE_TRIAL',
+        status: 'VERIFIED',
+        // Two-phase registration: onboarding NOT yet complete.
+        onboardingCompleted: false,
+        onboardingStep: 1,
+        employees: {
+          create: {
+            firstName: dto.adminFirstName,
+            lastName: dto.adminLastName,
+            email: adminEmail,
+            phone: dto.adminPhone || null,
+            password: hashedPassword,
+            role: 'OWNER',
+            employeeCode: generatedEmployeeCode,
+          },
+        },
+        settings: {
+          create: {
+            companyName: dto.companyName,
+            officialEmail: companyEmail,
+            officialPhone: dto.phone || dto.adminPhone || null,
+            website: dto.website || null,
+            timeZone: 'Asia/Kolkata',
+            timeFormat: dto.timeFormat || detectTimeFormat(dto.country, dto.state),
+            themeColor: '#10b981',
+            attendanceMethod: 'GPS_OR_WIFI',
+            employeeIdFormat: '{PREFIX}-{DEPT}-{NUMBER}',
+            employeeIdPrefix: compPrefix,
+            employeeIdDigits: 3,
+            workingDays: [
+              'Monday',
+              'Tuesday',
+              'Wednesday',
+              'Thursday',
+              'Friday',
+            ],
+            officeStartTime: '09:00',
+            officeEndTime: '18:00',
+            enableGps: true,
+          },
+        },
+      },
+      include: { employees: true },
+    });
+
+    const newAdmin = company.employees[0];
+    await this.provisionFreemiumSubscription(company.id);
+
+    // Register the workspace owner in the unified User hub
+    await this.userHub.syncForEmployee(adminEmail).catch(() => {});
+
+    // Consume the verified OTP
+    await this.prisma.emailOtp
+      .deleteMany({ where: { email: adminEmail } })
+      .catch(() => {});
+
+    const payload = {
+      sub: newAdmin.id,
+      email: newAdmin.email,
+      companyId: company.id,
+      role: newAdmin.role,
+    };
+
+    return {
+      access_token: await this.jwtService.signAsync(payload),
+      onboardingRequired: true,
+      targetUrl: '/register/wizard?phase=onboarding',
+      company: { id: company.id, name: company.name },
+      message: 'Account created successfully. Continue with organization onboarding.',
+    };
+  }
+
+  /**
+   * PHASE 2 — Organization onboarding completion.
+   * Applies the wizard payload (departments, branches, leave policies,
+   * shifts, settings, invites…) to the already-created company and unlocks
+   * the HRMS by flipping onboardingCompleted=true.
+   */
+  async completeOrganizationOnboarding(
+    employeeId: string,
+    companyId: string,
+    dto: CompleteOnboardingDto,
+  ) {
+    const company = await this.prisma.company.findUnique({
+      where: { id: companyId },
+      include: { employees: { where: { id: employeeId }, select: { id: true, role: true } } },
+    });
+    if (!company) throw new NotFoundException('Company not found');
+    if (!company.employees.length) {
+      throw new ForbiddenException('You are not part of this organization');
+    }
+    if (company.onboardingCompleted) {
+      throw new BadRequestException(
+        'Organization onboarding is already completed.',
+      );
+    }
+    const actorRole = company.employees[0].role;
+    if (!['OWNER', 'SUPER_ADMIN', 'HR_HEAD'].includes(actorRole)) {
+      throw new ForbiddenException(
+        'Only the organization owner/admin can complete onboarding.',
+      );
+    }
+
+    // BRANCH IS THE ROOT — company location falls back to the HQ branch
+    const onboardingBranchDetails =
+      dto.branchDetails && dto.branchDetails.length > 0
+        ? dto.branchDetails
+        : null;
+    const hasExplicitHq =
+      onboardingBranchDetails?.some((b) => b.isHeadquarters) ?? false;
+    const hqDetail =
+      onboardingBranchDetails?.find((b) => b.isHeadquarters) ??
+      onboardingBranchDetails?.[0] ??
+      null;
+
+    // 1. Company profile fields captured across the wizard steps
+    await this.prisma.company.update({
+      where: { id: companyId },
+      data: {
+        industry: dto.industry || undefined,
+        size: dto.companySize || undefined,
+        phone: dto.phone || undefined,
+        website: dto.website || undefined,
+        gstin: dto.gstin || undefined,
+        pan: dto.pan || undefined,
+        cin: dto.cin || undefined,
+        country: dto.country || hqDetail?.country || undefined,
+        state: dto.state || hqDetail?.state || undefined,
+        city: dto.city || hqDetail?.city || undefined,
+        onboardingCompleted: true,
+        onboardingStep: 10,
+      },
+    });
+
+    // 2. Settings refinement (employee-ID format, work days, shift, theme…)
+    const compPrefix =
+      dto.employeeIdPrefix ||
+      dto.companyName?.replace(/[^a-zA-Z0-9]/g, '').substring(0, 3).toUpperCase() ||
+      'EMP';
+    const digits = dto.employeeIdDigits ? Number(dto.employeeIdDigits) : 3;
+    const format = dto.employeeIdFormat || '{PREFIX}-{DEPT}-{NUMBER}';
+    await this.prisma.companySettings.update({
+      where: { companyId },
+      data: {
+        industry: dto.industry || undefined,
+        timeZone: dto.timeZone || undefined,
+        timeFormat:
+          dto.timeFormat ||
+          (dto.country || dto.state || hqDetail
+            ? detectTimeFormat(
+                dto.country || hqDetail?.country,
+                dto.state || hqDetail?.state,
+              )
+            : undefined),
+        themeColor: dto.themeColor || undefined,
+        attendanceMethod: dto.attendanceMethod || undefined,
+        employeeIdFormat: format,
+        employeeIdPrefix: compPrefix,
+        employeeIdDigits: digits,
+        workingDays:
+          dto.workDays && dto.workDays.length > 0
+            ? dto.workDays
+            : undefined,
+        officeStartTime: dto.shiftStartTime || undefined,
+        officeEndTime: dto.shiftEndTime || undefined,
+        enableGps: dto.attendanceMethod
+          ? dto.attendanceMethod === 'GPS' ||
+            dto.attendanceMethod === 'GPS_OR_WIFI'
+          : undefined,
+      },
+    });
+
+    // 3. Departments / Roles / Designations / Branches / Leave policies / Shifts
+    await this.prisma.department.createMany({
+      data:
+        dto.departments?.map((name) => ({ companyId, name: name.trim() })) || [],
+      skipDuplicates: true,
+    }).catch(() => {});
+    await this.prisma.role.createMany({
+      data: dto.roles?.map((name) => ({ companyId, name: name.trim() })) || [],
+      skipDuplicates: true,
+    }).catch(() => {});
+    await this.prisma.designation.createMany({
+      data:
+        dto.roles?.map((name) => ({
+          companyId,
+          name: name.trim(),
+          baseRole: 'EMPLOYEE',
+        })) || [],
+      skipDuplicates: true,
+    }).catch(() => {});
+    await this.prisma.branch.createMany({
+      data:
+        dto.branchDetails && dto.branchDetails.length > 0
+          ? dto.branchDetails.map((b, i) => ({
+              companyId,
+              name:
+                b.name?.trim() ||
+                (b.isHeadquarters ? 'Headquarters' : 'Branch'),
+              address:
+                [b.address, b.city, b.state, b.country]
+                  .filter(Boolean)
+                  .map((s) => String(s).trim())
+                  .filter((s) => s.length > 0)
+                  .join(', ') || null,
+              country: b.country || null,
+              state: b.state || null,
+              city: b.city || null,
+              latitude: b.latitude ?? null,
+              longitude: b.longitude ?? null,
+              allowedRadiusMeters: b.allowedRadiusMeters ?? null,
+              isHeadquarters: !!b.isHeadquarters || (!hasExplicitHq && i === 0),
+            }))
+          : dto.branches && dto.branches.length > 0
+            ? dto.branches.map((name) => ({ companyId, name }))
+            : [
+                {
+                  companyId,
+                  name: 'Headquarters',
+                  isHeadquarters: true,
+                  country: dto.country || hqDetail?.country || null,
+                  state: dto.state || hqDetail?.state || null,
+                  city: dto.city || hqDetail?.city || null,
+                },
+              ],
+    }).catch(() => {});
+
+    // Link the wizard-created departments to the HQ branch (branch is root)
+    const hqBranch = await this.prisma.branch.findFirst({
+      where: { companyId, isHeadquarters: true },
+      select: { id: true },
+    });
+    if (hqBranch) {
+      await this.prisma.department
+        .updateMany({
+          where: { companyId, branchId: null },
+          data: { branchId: hqBranch.id },
+        })
+        .catch(() => {});
+    }
+    await this.prisma.leavePolicy.createMany({
+      data:
+        dto.leavePolicies && dto.leavePolicies.length > 0
+          ? dto.leavePolicies.map((name) =>
+              this.mapLeavePolicyName(companyId, name),
+            )
+          : [
+              { companyId, name: 'Casual Leave', type: 'CASUAL', daysPerYear: 12 },
+              { companyId, name: 'Medical Leave', type: 'MEDICAL', daysPerYear: 10 },
+              { companyId, name: 'Earned Leave', type: 'EARNED', daysPerYear: 15 },
+            ],
+    }).catch(() => {});
+    await this.prisma.shift.createMany({
+      data:
+        dto.shifts?.map((name) => ({
+          companyId,
+          name,
+          startTime: dto.shiftStartTime || '09:00',
+          endTime: dto.shiftEndTime || '18:00',
+        })) || [],
+    }).catch(() => {});
+
+    // 4. Freemium subscription (idempotent — covers failures in phase 1)
+    await this.provisionFreemiumSubscription(companyId);
+
+    // 5. Process employee invites (same as the legacy wizard)
+    const employeesToInvite: Array<{
+      firstName?: string;
+      lastName?: string;
+      email: string;
+      phone?: string;
+      department?: string;
+      designation?: string;
+      role?: string;
+    }> = [];
+
+    if (dto.invitedEmployees && Array.isArray(dto.invitedEmployees)) {
+      for (const emp of dto.invitedEmployees) {
+        if (emp.email && emp.email.trim()) {
+          employeesToInvite.push({
+            firstName: emp.firstName?.trim() || '',
+            lastName: emp.lastName?.trim() || '',
+            email: emp.email.trim().toLowerCase(),
+            phone: emp.phone?.trim(),
+            department: emp.department?.trim(),
+            designation: emp.designation?.trim(),
+            role: emp.role?.trim(),
+          });
+        }
+      }
+    }
+    if (dto.inviteEmails && typeof dto.inviteEmails === 'string') {
+      const parsedEmails = dto.inviteEmails
+        .split(/[,;\n]+/)
+        .map((e) => e.trim().toLowerCase())
+        .filter((e) => e && e.includes('@'));
+      for (const email of parsedEmails) {
+        if (!employeesToInvite.some((e) => e.email === email)) {
+          employeesToInvite.push({ firstName: 'Team', lastName: 'Member', email });
+        }
+      }
+    }
+
+    const adminEmployee = await this.prisma.employee.findUnique({
+      where: { id: employeeId },
+      select: { email: true },
+    });
+    const adminEmailNorm = (adminEmployee?.email || '').toLowerCase();
+    const uniqueInvites = employeesToInvite.filter(
+      (item, index, self) =>
+        item.email !== adminEmailNorm &&
+        index === self.findIndex((t) => t.email === item.email),
+    );
+
+    if (uniqueInvites.length > 0) {
+      await this.limits.assertCanAddUsers(companyId, uniqueInvites.length);
+      setImmediate(() => {
+        this.processBulkInvitesBackground(
+          companyId,
+          employeeId,
+          uniqueInvites,
+        ).catch((err) => {
+          this.logger.error(
+            `Failed background bulk invites for company ${companyId}: ${err?.message}`,
+            err?.stack,
+          );
+        });
+      });
+    }
+
+    // 6. Refresh the token (role/company unchanged, but keeps UX consistent)
+    const payload = {
+      sub: employeeId,
+      email: adminEmailNorm,
+      companyId,
+      role: actorRole,
+    };
+
+    return {
+      access_token: await this.jwtService.signAsync(payload),
+      onboardingCompleted: true,
+      targetUrl: '/workspace/dashboard',
+      message: 'Organization onboarding completed successfully!',
+      invitedCount: uniqueInvites.length,
+    };
+  }
+
+  /** Map a wizard leave-policy name to a LeavePolicy row payload. */
+  private mapLeavePolicyName(companyId: string, name: string) {
+    let type = 'UNPAID';
+    let days = 0;
+    const upperName = name.toUpperCase();
+    if (upperName.includes('CASUAL')) {
+      type = 'CASUAL';
+      days = 12;
+    } else if (upperName.includes('MEDICAL') || upperName.includes('SICK')) {
+      type = 'MEDICAL';
+      days = 10;
+    } else if (upperName.includes('EARNED') || upperName.includes('ANNUAL')) {
+      type = 'EARNED';
+      days = 15;
+    } else if (upperName.includes('MATERNITY')) {
+      type = 'MATERNITY';
+      days = 84;
+    } else if (upperName.includes('PATERNITY')) {
+      type = 'PATERNITY';
+      days = 14;
+    } else if (upperName.includes('COMP')) {
+      type = 'COMP_OFF';
+      days = 0;
+    } else if (upperName.includes('UNPAID')) {
+      type = 'UNPAID';
+      days = 365;
+    }
+    return {
+      companyId,
+      name:
+        name.endsWith('Leave') || name.endsWith('Off') ? name : `${name} Leave`,
+      type: type as any,
+      daysPerYear: days,
     };
   }
 
@@ -836,9 +1368,20 @@ export class AuthService {
       }
     }
 
-    // 2. Check if credentials belong to Tenant / Company Employee
-    const user = await this.prisma.employee.findUnique({
-      where: { email: normalizedEmail },
+    // 2. Check if credentials belong to Tenant / Company Employee.
+    //    The identifier may be an email, an admin-issued login username, or
+    //    an employee code — this is what lets staff WITHOUT an email
+    //    (security guards, field workers) log in with credentials issued by
+    //    the admin (#11).
+    const identifier = email.trim();
+    const user = await this.prisma.employee.findFirst({
+      where: {
+        OR: [
+          { email: { equals: normalizedEmail, mode: 'insensitive' } },
+          { loginUsername: { equals: identifier, mode: 'insensitive' } },
+          { employeeCode: { equals: identifier, mode: 'insensitive' } },
+        ],
+      },
       include: {
         company: {
           select: {
@@ -846,23 +1389,25 @@ export class AuthService {
             name: true,
             status: true,
             subscription: true,
+            onboardingCompleted: true,
           },
         },
       },
     });
     if (!user) throw new UnauthorizedException('Invalid credentials');
     let isMatch = await bcrypt.compare(pass, user.password);
-    if (!isMatch) {
+    if (!isMatch && user.email) {
       // Unified-User-hub drift self-heal: a password write path outside the
       // instrumented ones may have changed Employee.password only. Re-sync
-      // the hub and retry once before rejecting.
+      // the hub and retry once before rejecting. (Email-backed accounts only —
+      // no-email staff have no hub entry.)
       const hubUser = await this.prisma.user
-        .findUnique({ where: { email: normalizedEmail }, select: { id: true, password: true } })
+        .findUnique({ where: { email: user.email }, select: { id: true, password: true } })
         .catch(() => null);
       if (hubUser && hubUser.password && hubUser.password !== user.password) {
         isMatch = await bcrypt.compare(pass, hubUser.password);
         if (isMatch) {
-          await this.userHub.healPasswordDrift(normalizedEmail);
+          await this.userHub.healPasswordDrift(user.email);
           await this.prisma.employee
             .update({ where: { id: user.id }, data: { password: hubUser.password } })
             .catch(() => {});
@@ -871,10 +1416,12 @@ export class AuthService {
     }
     if (!isMatch) throw new UnauthorizedException('Invalid credentials');
 
-    // Record hub login timestamp (fire-and-forget)
-    await this.prisma.user
-      .updateMany({ where: { email: normalizedEmail }, data: { lastLoginAt: new Date() } })
-      .catch(() => {});
+    // Record hub login timestamp (fire-and-forget; email-backed accounts only)
+    if (user.email) {
+      await this.prisma.user
+        .updateMany({ where: { email: user.email }, data: { lastLoginAt: new Date() } })
+        .catch(() => {});
+    }
 
     // SaaS Multi-tenancy Isolation: Enforce company operational status
     if (user.company) {
@@ -887,6 +1434,36 @@ export class AuthService {
         throw new ForbiddenException(
           'Your organization is currently awaiting platform verification and approval.',
         );
+      }
+      // Two-phase registration gate: until the org onboarding wizard is
+      // completed, logins go to the onboarding steps — HRMS stays locked.
+      if (user.company.onboardingCompleted === false) {
+        if (!['OWNER', 'SUPER_ADMIN', 'HR_HEAD'].includes(user.role)) {
+          throw new ForbiddenException(
+            'Your organization is still completing setup. Please wait until the administrator finishes onboarding.',
+          );
+        }
+        const onboardingPayload = {
+          sub: user.id,
+          email: user.email,
+          companyId: user.companyId,
+          role: user.role,
+        };
+        return {
+          access_token: await this.jwtService.signAsync(onboardingPayload),
+          portal: 'WORKSPACE',
+          onboardingRequired: true,
+          targetUrl: '/register/wizard?phase=onboarding',
+          user: {
+            id: user.id,
+            email: user.email,
+            firstName: user.firstName,
+            lastName: user.lastName,
+            role: user.role,
+            companyId: user.companyId,
+            companyName: user.company?.name,
+          },
+        };
       }
     }
 
@@ -971,13 +1548,20 @@ export class AuthService {
         bloodGroup: true,
         profilePhoto: true,
         employeeCode: true,
+        loginUsername: true,
         joiningDate: true,
         themePreference: true,
         timeFormat: true,
+        // Field-staff flag (drives the clock-in geofence exemption in the UI)
+        isFieldStaff: true,
+        // BRANCH IS THE ROOT — direct branch assignment on the profile
+        branch: { select: { id: true, name: true, isHeadquarters: true } },
         department: {
           select: {
             id: true,
             name: true,
+            // Branch of the employee (navbar shows the branch name)
+            branch: { select: { id: true, name: true, isHeadquarters: true } },
           },
         },
         designation: true,

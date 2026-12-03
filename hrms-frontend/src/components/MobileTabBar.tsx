@@ -11,6 +11,7 @@ import {
   CheckSquare,
   FolderOpen,
   Banknote,
+  Receipt,
   type LucideIcon,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -35,6 +36,7 @@ const TAB_CANDIDATES: TabDef[] = [
   { name: "Tasks", href: "/workspace/tasks", icon: CheckSquare, moduleKey: "tasks" },
   { name: "Documents", href: "/workspace/documents", icon: FolderOpen, moduleKey: "documents" },
   { name: "Payslips", href: "/workspace/my-payslips", icon: Banknote, moduleKey: "payslips" },
+  { name: "Expenses", href: "/workspace/expenses", icon: Receipt, moduleKey: "expenses" },
   { name: "Settings", href: "/workspace/settings", icon: Settings, moduleKey: "settings" },
 ];
 

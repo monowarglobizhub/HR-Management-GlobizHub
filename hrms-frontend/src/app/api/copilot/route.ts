@@ -113,7 +113,7 @@ Return your answer as a JSON object with:
 
   const parsed = JSON.parse(rawText);
   return {
-    reply: parsed.reply,
+    reply: typeof parsed.reply === "string" && parsed.reply.trim() ? parsed.reply : "I'm here to help with GlobizHR. What would you like to do?",
     suggestedActions: parsed.suggestedActions || [],
     suggestedQuestions: parsed.suggestedQuestions || [],
     source: "llm",
@@ -159,7 +159,7 @@ Respond in JSON format:
 
   const parsed = JSON.parse(rawContent);
   return {
-    reply: parsed.reply,
+    reply: typeof parsed.reply === "string" && parsed.reply.trim() ? parsed.reply : "I'm here to help with GlobizHR. What would you like to do?",
     suggestedActions: parsed.suggestedActions || [],
     suggestedQuestions: parsed.suggestedQuestions || [],
     source: "llm",

@@ -11,20 +11,51 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { BroadcastNotificationModal } from "@/components/notifications/BroadcastNotificationModal";
+import { useBranchStore } from "@/store/useBranchStore";
+import MiniCalendar from "@/components/dashboard/MiniCalendar";
+import WorkingIntensity from "@/components/dashboard/WorkingIntensity";
 
 export function AdminDashboardView() {
     const getToken = () => localStorage.getItem("hrms_token");
+    // BRANCH-WISE dashboard: selected branch (or company-wide) from the navbar
+    const { selectedBranchId, selectedBranchName } = useBranchStore();
 
-  // 1. Fetch Admin Stats
+  // 1. Fetch Admin Stats (branch-scoped when a branch is selected)
   const { data: stats, isLoading: statsLoading } = useQuery({
-    queryKey: ["adminDashboardStats"],
+    queryKey: ["adminDashboardStats", selectedBranchId],
     queryFn: async () => {
-      const response = await api.get(`/attendance/admin-stats`, {
+      const qs = selectedBranchId && selectedBranchId !== "all" ? `?branchId=${selectedBranchId}` : "";
+      const response = await api.get(`/attendance/admin-stats${qs}`, {
         headers: { Authorization: `Bearer ${getToken()}` }
       });
       return response.data;
     },
     refetchInterval: 60000,
+  });
+
+  // 1b. Company holidays for the dashboard calendar
+  const { data: holidays } = useQuery({
+    queryKey: ["adminDashboardHolidays"],
+    queryFn: async () => {
+      const response = await api.get(`/leaves/holidays`, {
+        headers: { Authorization: `Bearer ${getToken()}` }
+      });
+      return response.data;
+    },
+  });
+
+  // 1c. Working intensity across the company / selected branch
+  const { data: intensity } = useQuery({
+    queryKey: ["companyWorkingIntensity", selectedBranchId],
+    queryFn: async () => {
+      const params = new URLSearchParams({ scope: "company", days: "30" });
+      if (selectedBranchId && selectedBranchId !== "all") params.append("branchId", selectedBranchId);
+      const response = await api.get(`/attendance/intensity?${params.toString()}`, {
+        headers: { Authorization: `Bearer ${getToken()}` }
+      });
+      return response.data;
+    },
+    staleTime: 2 * 60 * 1000,
   });
 
   // 2. Fetch company announcements
@@ -90,7 +121,13 @@ export function AdminDashboardView() {
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h1 className="type-large-title text-foreground tracking-tight">Admin Dashboard</h1>
-          <p className="type-subhead text-label-secondary mt-1">Here is what is happening across your workspace today.</p>
+          <p className="type-subhead text-label-secondary mt-1">
+            {selectedBranchId && selectedBranchId !== "all" ? (
+              <>Branch-wise view: <span className="font-semibold text-foreground">{selectedBranchName}</span> — here is what is happening today.</>
+            ) : (
+              <>Here is what is happening across your workspace today.</>
+            )}
+          </p>
         </div>
         <BroadcastNotificationModal
           trigger={
@@ -198,6 +235,16 @@ export function AdminDashboardView() {
             </CardContent>
           </Card>
         </Link>
+      </div>
+
+      {/* CALENDAR + WORKING INTENSITY ROW */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 sm:gap-6">
+        <MiniCalendar holidays={holidays || []} />
+        <WorkingIntensity
+          series={intensity?.series || []}
+          avgHours={intensity?.avgHours}
+          title={selectedBranchId && selectedBranchId !== "all" ? `Working Intensity — ${selectedBranchName}` : "Working Intensity — Company"}
+        />
       </div>
 
       {/* DUAL SECTION LAYOUT */}

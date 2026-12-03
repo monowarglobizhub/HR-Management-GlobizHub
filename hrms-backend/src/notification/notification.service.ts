@@ -63,7 +63,7 @@ export class NotificationService {
     userId: string,
     title: string,
     message: string,
-    type: 'LEAVE' | 'ATTENDANCE' | 'SYSTEM' = 'SYSTEM',
+    type: 'LEAVE' | 'ATTENDANCE' | 'EXPENSE' | 'SYSTEM' = 'SYSTEM',
   ) {
     return this.prisma.notification.create({
       data: { companyId, userId, title, message, type },

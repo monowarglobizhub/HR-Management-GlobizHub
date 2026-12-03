@@ -1,12 +1,41 @@
 #!/usr/bin/env node
 /**
- * GlobizHR — one-command idempotent seed.
+ * GlobizHR — one-command idempotent DEMO seed (branch-rooted org model).
  *
- *   node scripts/seed.js              # platform data (super admin, plans, config, coupons)
- *   node scripts/seed.js --with-demo  # + demo tenant "Globiz Demo Co" (paid annual, 5 users)
+ *   node scripts/seed.js               # platform data + demo company (default)
+ *   node scripts/seed.js --with-demo   # same (kept for backward compatibility)
+ *   node scripts/seed.js --platform-only  # platform data only, skip demo tenant
  *
- * Safe to re-run: everything is an upsert. Existing data is never overwritten
- * unless it is missing. Prints the resulting credentials at the end.
+ * PLATFORM (SaaS) SIDE:
+ *   - SUPER_ADMIN platform user = the SaaS OWNER ("SaaS Owner",
+ *     superadmin@globizhr.com) — our company's owner-level console account.
+ *   - One demo account for each other PlatformRoleType (PLATFORM_ADMIN,
+ *     BILLING_ADMIN, SUPPORT_ADMIN, PLATFORM_ANALYST).
+ *   - SystemConfig, plans + entitlement matrix, coupons, feature flags.
+ *
+ * DEMO COMPANY ("Globiz Demo Co" — the business owner / tenant):
+ *   - 3 branches; BRANCH IS THE ROOT ORG UNIT. Every employee carries a
+ *     DIRECT branchId (departments also belong to branches).
+ *       • Head Office – Pune   (isHeadquarters, Maharashtra/Pune, geofence)
+ *       • Mumbai Branch        (Maharashtra/Mumbai, geofence)
+ *       • Bengaluru Branch     (Karnataka/Bengaluru, geofence)
+ *   - Company state/city copied from the HQ; CompanySettings with
+ *     timeFormat "12h", timeZone "Asia/Kolkata", currency INR.
+ *   - Per-branch departments, one Branch Head (MANAGER) per branch
+ *     (branch.headEmployeeId), one Main HR Head (HR_HEAD), branch-wise HR
+ *     and Accounts staff via custom Role records named "HR" / "ACCOUNTS"
+ *     (linked through Employee.roleId), regular employees with BOTH
+ *     branchId and departmentId.
+ *   - Hierarchy: Owner → Branch Heads → HR Head → department heads.
+ *   - NO-EMAIL STAFF DEMO: security guard with email=null who logs in with
+ *     loginUsername "guard001" (or employee code GZ-007) — see
+ *     GUARD_DEMO_PASSWORD below.
+ *   - Paid annual subscription, GST-style tax invoice (INV-2026-*),
+ *     payment, branch-tagged expense claims, leave balances, attendance.
+ *
+ * Safe to re-run: everything is an upsert / find-or-create. Employee
+ * passwords are only written on CREATE, so password changes made in the app
+ * survive re-seeding. Prints the resulting credentials at the end.
  *
  * Environment: reads hrms-backend/.env (or env vars already exported).
  * Requires `prisma generate` (or dist/generated) to exist.
@@ -28,14 +57,25 @@ try {
   ({ PrismaPg } = require('@prisma/adapter-pg'));
 }
 const bcrypt = require('bcrypt');
-const crypto = require('crypto');
 
 const prisma = new PrismaClient({
   adapter: new PrismaPg({ connectionString: process.env.DATABASE_URL }),
 });
 
+// ── Platform (SaaS) credentials ────────────────────────────────────────────
+// SUPER_ADMIN is the SaaS OWNER account (our company owns the platform).
 const SUPER_ADMIN_EMAIL = (process.env.PLATFORM_SUPER_ADMIN_EMAIL || 'superadmin@globizhr.com').toLowerCase();
 const SUPER_ADMIN_PASSWORD = process.env.PLATFORM_SUPER_ADMIN_PASSWORD || 'SuperAdmin@GlobizHR2026!';
+const PLATFORM_STAFF_PASSWORD = process.env.PLATFORM_STAFF_PASSWORD || 'PlatformStaff@GlobizHR2026!';
+
+// ── Demo tenant credentials ────────────────────────────────────────────────
+const DEMO_PASSWORD = 'Test@12345';
+// NO-EMAIL GUARD DEMO (documented password): this employee has email=null
+// and logs in with loginUsername "guard001" or employee code "GZ-007";
+// the bcrypt hash lives on the Employee record itself.
+const GUARD_DEMO_USERNAME = 'guard001';
+const GUARD_DEMO_CODE = 'GZ-007';
+const GUARD_DEMO_PASSWORD = 'Guard@123';
 
 // Every plan-configurable module (must match src/platform/subscriptions/module-registry.ts)
 const ALL_HRMS_MODULES = [
@@ -60,6 +100,28 @@ function addMonths(date, months) {
   if (d.getDate() < day) d.setDate(0);
   return d;
 }
+
+function daysAgo(n) {
+  const d = new Date();
+  d.setDate(d.getDate() - n);
+  return d;
+}
+
+/** The last n weekdays (Mon–Fri) as local midnights, oldest first. */
+function lastWeekdays(n) {
+  const days = [];
+  const d = new Date();
+  while (days.length < n) {
+    const dow = d.getDay();
+    if (dow !== 0 && dow !== 6) days.push(new Date(d.getFullYear(), d.getMonth(), d.getDate()));
+    d.setDate(d.getDate() - 1);
+  }
+  return days.reverse();
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// PLATFORM (SaaS) SIDE
+// ═══════════════════════════════════════════════════════════════════════════
 
 async function seedSystemConfig() {
   const existing = await prisma.systemConfig.findUnique({ where: { singletonKey: 'GLOBAL' } });
@@ -92,27 +154,62 @@ async function seedSystemConfig() {
 async function seedSuperAdmin() {
   const existing = await prisma.platformUser.findUnique({ where: { email: SUPER_ADMIN_EMAIL } });
   if (existing) {
-    // ensure role + active state even if re-seeded with different env password
+    // ensure role + owner-grade display name + active state even if re-seeded
     await prisma.platformUser.update({
       where: { id: existing.id },
-      data: { role: 'SUPER_ADMIN', isActive: true },
+      data: {
+        firstName: 'SaaS',
+        lastName: 'Owner',
+        role: 'SUPER_ADMIN',
+        isActive: true,
+      },
     });
-    console.log(`  Super admin ......... exists (${SUPER_ADMIN_EMAIL})`);
+    console.log(`  SaaS Owner (SUPER_ADMIN) . exists (${SUPER_ADMIN_EMAIL})`);
     return existing;
   }
   const hashed = await bcrypt.hash(SUPER_ADMIN_PASSWORD, 10);
   const created = await prisma.platformUser.create({
     data: {
       email: SUPER_ADMIN_EMAIL,
-      firstName: 'Platform',
-      lastName: 'Super Admin',
+      firstName: 'SaaS',
+      lastName: 'Owner',
       password: hashed,
       role: 'SUPER_ADMIN',
       isActive: true,
     },
   });
-  console.log(`  Super admin ......... created (${SUPER_ADMIN_EMAIL} / ${SUPER_ADMIN_PASSWORD})`);
+  console.log(`  SaaS Owner (SUPER_ADMIN) . created (${SUPER_ADMIN_EMAIL} / ${SUPER_ADMIN_PASSWORD})`);
   return created;
+}
+
+/**
+ * One demo account per remaining PlatformRoleType so the platform console
+ * has staff to demonstrate role-based views. SUPER_ADMIN above stays the
+ * single owner-level account.
+ */
+async function seedPlatformStaff() {
+  const staff = [
+    { email: 'platformadmin@globizhr.com', firstName: 'Platform', lastName: 'Admin', role: 'PLATFORM_ADMIN' },
+    { email: 'billing@globizhr.com', firstName: 'Billing', lastName: 'Admin', role: 'BILLING_ADMIN' },
+    { email: 'support@globizhr.com', firstName: 'Support', lastName: 'Admin', role: 'SUPPORT_ADMIN' },
+    { email: 'analyst@globizhr.com', firstName: 'Platform', lastName: 'Analyst', role: 'PLATFORM_ANALYST' },
+  ];
+  const hashed = await bcrypt.hash(PLATFORM_STAFF_PASSWORD, 10);
+  for (const s of staff) {
+    const existing = await prisma.platformUser.findUnique({ where: { email: s.email } });
+    if (existing) {
+      await prisma.platformUser.update({
+        where: { id: existing.id },
+        data: { firstName: s.firstName, lastName: s.lastName, role: s.role, isActive: true },
+      });
+      console.log(`  Platform staff ....... exists (${s.role}: ${s.email})`);
+      continue;
+    }
+    await prisma.platformUser.create({
+      data: { ...s, password: hashed, isActive: true },
+    });
+    console.log(`  Platform staff ....... created (${s.role}: ${s.email})`);
+  }
 }
 
 async function seedPlans() {
@@ -212,87 +309,6 @@ async function seedEntitlementMatrix() {
   console.log(`  Entitlement matrix .. ensured (${created} row(s) added; free plan = core modules only)`);
 }
 
-/**
- * Unified User hub backfill: one User row per PlatformUser + Employee.
- * Idempotent — safe to re-run.
- */
-async function backfillUserHub() {
-  const [platformUsers, employees] = await Promise.all([
-    prisma.platformUser.findMany(),
-    prisma.employee.findMany(),
-  ]);
-  let pCount = 0;
-  for (const pu of platformUsers) {
-    await prisma.user.upsert({
-      where: { email: pu.email.toLowerCase() },
-      create: {
-        email: pu.email.toLowerCase(),
-        password: pu.password,
-        scope: 'PLATFORM',
-        role: pu.role,
-        displayName: `${pu.firstName} ${pu.lastName}`.trim(),
-        platformUserId: pu.id,
-        isActive: pu.isActive,
-      },
-      update: {
-        password: pu.password,
-        platformUserId: pu.id,
-        role: pu.role,
-        isActive: pu.isActive,
-      },
-    });
-    pCount++;
-  }
-  let eCount = 0;
-  for (const emp of employees) {
-    const email = emp.email.toLowerCase();
-    const existing = await prisma.user.findUnique({ where: { email } });
-    if (existing && existing.employeeId === emp.id) {
-      await prisma.user.update({
-        where: { email },
-        data: {
-          password: emp.password,
-          role: emp.role,
-          companyId: emp.companyId,
-          isActive: !['TERMINATED', 'RESIGNED'].includes(emp.employmentStatus),
-        },
-      });
-      eCount++;
-      continue;
-    }
-    if (!existing) {
-      await prisma.user.create({
-        data: {
-          email,
-          password: emp.password,
-          scope: 'COMPANY',
-          role: emp.role,
-          displayName: `${emp.firstName} ${emp.lastName}`.trim(),
-          companyId: emp.companyId,
-          employeeId: emp.id,
-          isActive: !['TERMINATED', 'RESIGNED'].includes(emp.employmentStatus),
-        },
-      });
-    } else {
-      // Email exists linked to a different profile (platform user with the
-      // same email) — link the employee profile only when the hub row is free
-      await prisma.user.update({
-        where: { email },
-        data: { employeeId: existing.employeeId ?? emp.id },
-      }).catch(() => {});
-    }
-    eCount++;
-  }
-  // Back-link profiles to their hub rows
-  await prisma.$executeRawUnsafe(
-    `UPDATE "Employee" e SET "userId" = u.id FROM "User" u WHERE u."employeeId" = e.id AND e."userId" IS NULL`,
-  ).catch(() => {});
-  await prisma.$executeRawUnsafe(
-    `UPDATE "PlatformUser" p SET "userId" = u.id FROM "User" u WHERE u."platformUserId" = p.id AND p."userId" IS NULL`,
-  ).catch(() => {});
-  console.log(`  User hub ............ synced (${eCount} employee(s), ${pCount} platform user(s))`);
-}
-
 async function seedCoupons() {
   const yearEnd = new Date(new Date().getFullYear() + 1, 0, 1);
   const coupons = [
@@ -326,64 +342,331 @@ async function seedFeatureFlags() {
   console.log('  Feature flags ....... ensured');
 }
 
-async function seedDemoTenant() {
-  const adminEmail = 'admin@globizdemo.test';
-  const demoCompanyEmail = 'office@globizdemo.test';
-  const demoDomain = 'globizdemo.test';
-  const existingCompany = await prisma.company.findFirst({
-    where: { OR: [{ email: demoCompanyEmail }, { employees: { some: { email: adminEmail } } }] },
-  });
-  if (existingCompany) {
-    console.log(`  Demo tenant ......... exists (${adminEmail} / Test@12345)`);
-    return;
-  }
+// ═══════════════════════════════════════════════════════════════════════════
+// DEMO COMPANY (business owner / tenant) — branch-rooted org model
+// ═══════════════════════════════════════════════════════════════════════════
 
-  const password = await bcrypt.hash('Test@12345', 10);
-  const company = await prisma.company.create({
-    data: {
-      name: 'Globiz Demo Co',
-      email: demoCompanyEmail,
-      industry: 'Software',
-      size: '11-50',
-      country: 'India',
-      status: 'VERIFIED',
-      subscription: 'PRO',
-      departments: { create: [
-        { name: 'Engineering' }, { name: 'People Ops' }, { name: 'Finance' },
-      ] },
-      employees: { create: [
-        { firstName: 'Demo', lastName: 'Admin', email: adminEmail, password, role: 'OWNER', employmentStatus: 'ACTIVE', employeeCode: 'GZ-001', departmentId: undefined },
-      ] },
-    },
-    include: { employees: true, departments: true },
-  });
+const DEMO_COMPANY_EMAIL = 'office@globizdemo.test';
+const DEMO_DOMAIN = 'globizdemo.test';
 
-  // 4 more employees to hit the 5-seat demo state
-  const names = [
-    ['Asha', 'Nair'], ['Rohit', 'Verma'], ['Meera', 'Iyer'], ['Kabir', 'Shah'],
-  ];
-  for (let i = 0; i < names.length; i++) {
-    await prisma.employee.create({
+/** Branch definitions — BRANCH IS THE ROOT ORG UNIT. */
+const DEMO_BRANCHES = [
+  {
+    key: 'hq',
+    name: 'Head Office – Pune',
+    address: 'Level 5, Tech Park One, Baner Road, Pune 411045',
+    country: 'India', state: 'Maharashtra', city: 'Pune',
+    latitude: 18.5204, longitude: 73.8567, allowedRadiusMeters: 150,
+    isHeadquarters: true,
+  },
+  {
+    key: 'mumbai',
+    name: 'Mumbai Branch',
+    address: '3rd Floor, Trade Centre, Nariman Point, Mumbai 400021',
+    country: 'India', state: 'Maharashtra', city: 'Mumbai',
+    latitude: 19.076, longitude: 72.8777, allowedRadiusMeters: 120,
+    isHeadquarters: false,
+  },
+  {
+    key: 'blr',
+    name: 'Bengaluru Branch',
+    address: 'ITPL Main Road, Whitefield, Bengaluru 560066',
+    country: 'India', state: 'Karnataka', city: 'Bengaluru',
+    latitude: 12.9698, longitude: 77.75, allowedRadiusMeters: 120,
+    isHeadquarters: false,
+  },
+];
+
+/** Per-branch departments (each created WITH branchId). */
+const DEMO_DEPARTMENTS = [
+  { key: 'hr', name: 'HR', branchKey: 'hq' },
+  { key: 'fin', name: 'Finance', branchKey: 'hq' },
+  { key: 'ops', name: 'Operations', branchKey: 'hq' },
+  { key: 'sec', name: 'Security', branchKey: 'hq' },
+  { key: 'sales', name: 'Sales', branchKey: 'mumbai' },
+  { key: 'mumops', name: 'Operations', branchKey: 'mumbai' },
+  { key: 'tech', name: 'Tech Support', branchKey: 'blr' },
+  { key: 'blrops', name: 'Operations', branchKey: 'blr' },
+];
+
+/**
+ * Demo roster. Every employee carries a DIRECT branchId (the new root org
+ * unit) and, where applicable, a departmentId. employeeCode is the upsert
+ * key. Passwords are documented demo credentials (only written on CREATE).
+ */
+const DEMO_EMPLOYEES = [
+  // ── Owner (business owner) ──
+  { code: 'GZ-001', firstName: 'Demo', lastName: 'Admin', email: `admin@${DEMO_DOMAIN}`, role: 'OWNER', branchKey: 'hq', deptKey: null, roleRecord: null, managerCode: null, joiningDate: '2025-01-02' },
+  // ── Branch Heads (MANAGER) ──
+  { code: 'GZ-002', firstName: 'Rahul', lastName: 'Kulkarni', email: 'rahul.kulkarni@globizdemo.test', role: 'MANAGER', branchKey: 'hq', deptKey: 'ops', roleRecord: null, managerCode: 'GZ-001', joiningDate: '2025-01-06' },
+  { code: 'GZ-008', firstName: 'Sneha', lastName: 'Rao', email: 'sneha.rao@globizdemo.test', role: 'MANAGER', branchKey: 'mumbai', deptKey: 'sales', roleRecord: null, managerCode: 'GZ-001', joiningDate: '2025-02-10' },
+  { code: 'GZ-012', firstName: 'Karthik', lastName: 'Reddy', email: 'karthik.reddy@globizdemo.test', role: 'MANAGER', branchKey: 'blr', deptKey: 'tech', roleRecord: null, managerCode: 'GZ-001', joiningDate: '2025-02-17' },
+  // ── Main HR Head (reports to the owner) ──
+  { code: 'GZ-003', firstName: 'Priya', lastName: 'Deshmukh', email: 'priya.deshmukh@globizdemo.test', role: 'HR_HEAD', branchKey: 'hq', deptKey: 'hr', roleRecord: null, managerCode: 'GZ-001', joiningDate: '2025-01-06' },
+  // ── Branch-wise HR staff (custom Role record "HR") ──
+  { code: 'GZ-004', firstName: 'Sunita', lastName: 'Joshi', email: 'sunita.joshi@globizdemo.test', role: 'EMPLOYEE', branchKey: 'hq', deptKey: 'hr', roleRecord: 'HR', managerCode: 'GZ-003', joiningDate: '2025-03-03' },
+  { code: 'GZ-009', firstName: 'Farhan', lastName: 'Shaikh', email: 'farhan.shaikh@globizdemo.test', role: 'EMPLOYEE', branchKey: 'mumbai', deptKey: null, roleRecord: 'HR', managerCode: 'GZ-008', joiningDate: '2025-04-07' },
+  { code: 'GZ-013', firstName: 'Lakshmi', lastName: 'Iyer', email: 'lakshmi.iyer@globizdemo.test', role: 'EMPLOYEE', branchKey: 'blr', deptKey: null, roleRecord: 'HR', managerCode: 'GZ-012', joiningDate: '2025-04-14' },
+  // ── Branch-wise Accounts staff (custom Role record "ACCOUNTS") ──
+  { code: 'GZ-005', firstName: 'Vikram', lastName: 'Mehta', email: 'vikram.mehta@globizdemo.test', role: 'EMPLOYEE', branchKey: 'hq', deptKey: 'fin', roleRecord: 'ACCOUNTS', managerCode: 'GZ-002', joiningDate: '2025-03-10' },
+  { code: 'GZ-010', firstName: 'Arjun', lastName: 'Nair', email: 'arjun.nair@globizdemo.test', role: 'EMPLOYEE', branchKey: 'mumbai', deptKey: null, roleRecord: 'ACCOUNTS', managerCode: 'GZ-008', joiningDate: '2025-05-05' },
+  // ── Department heads + regular employees ──
+  { code: 'GZ-006', firstName: 'Amit', lastName: 'Patil', email: 'amit.patil@globizdemo.test', role: 'EMPLOYEE', branchKey: 'hq', deptKey: 'ops', roleRecord: null, managerCode: 'GZ-002', joiningDate: '2025-03-17' },
+  { code: 'GZ-011', firstName: 'Kavita', lastName: 'Menon', email: 'kavita.menon@globizdemo.test', role: 'EMPLOYEE', branchKey: 'mumbai', deptKey: 'sales', roleRecord: null, managerCode: 'GZ-008', joiningDate: '2025-06-02' },
+  { code: 'GZ-014', firstName: 'Ravi', lastName: 'Kumar', email: 'ravi.kumar@globizdemo.test', role: 'EMPLOYEE', branchKey: 'blr', deptKey: 'tech', roleRecord: null, managerCode: 'GZ-012', joiningDate: '2025-06-09' },
+  { code: 'GZ-015', firstName: 'Neha', lastName: 'Gupta', email: 'neha.gupta@globizdemo.test', role: 'EMPLOYEE', branchKey: 'blr', deptKey: 'blrops', roleRecord: null, managerCode: 'GZ-012', joiningDate: '2025-07-01' },
+  // ── NO-EMAIL STAFF DEMO: security guard (email=null, username login) ──
+  { code: GUARD_DEMO_CODE, firstName: 'Deepak', lastName: 'Sharma', email: null, loginUsername: GUARD_DEMO_USERNAME, password: GUARD_DEMO_PASSWORD, role: 'EMPLOYEE', branchKey: 'hq', deptKey: 'sec', roleRecord: null, managerCode: 'GZ-002', joiningDate: '2025-08-11', isFieldStaff: true },
+];
+
+/** Department head assignments: deptKey (within its branch) → employee code. */
+const DEMO_DEPT_HEADS = [
+  { deptKey: 'hr', code: 'GZ-003' },        // HQ HR headed by the HR_HEAD
+  { deptKey: 'fin', code: 'GZ-005' },       // HQ Finance headed by Accounts lead
+  { deptKey: 'ops', code: 'GZ-006' },       // HQ Operations head
+  { deptKey: 'sec', code: GUARD_DEMO_CODE },// HQ Security head (the only guard)
+  { deptKey: 'sales', code: 'GZ-011' },     // Mumbai Sales head
+  { deptKey: 'tech', code: 'GZ-014' },      // Bengaluru Tech Support head
+  { deptKey: 'blrops', code: 'GZ-015' },    // Bengaluru Operations head
+];
+
+async function seedDemoCompany() {
+  console.log('\n  ── Demo company (Globiz Demo Co — multi-branch) ──');
+
+  const hashedDemo = await bcrypt.hash(DEMO_PASSWORD, 10);
+  const hashedGuard = await bcrypt.hash(GUARD_DEMO_PASSWORD, 10);
+
+  // ── 1. Company (business owner manages billing centrally) ──────────────
+  const hq = DEMO_BRANCHES[0];
+  let company = await prisma.company.findUnique({ where: { email: DEMO_COMPANY_EMAIL } });
+  if (!company) {
+    company = await prisma.company.create({
       data: {
-        companyId: company.id,
-        firstName: names[i][0],
-        lastName: names[i][1],
-        email: `${names[i][0].toLowerCase()}.${names[i][1].toLowerCase()}@${demoDomain}`,
-        password,
-        role: 'EMPLOYEE',
-        employmentStatus: 'ACTIVE',
-        employeeCode: `GZ-00${i + 2}`,
+        name: 'Globiz Demo Co',
+        email: DEMO_COMPANY_EMAIL,
+        industry: 'Facility Management Services',
+        size: '51-200',
+        phone: '+91-20-4000-1234',
+        website: 'https://globizdemo.test',
+        address: hq.address,
+        country: hq.country,
+        state: hq.state, // company location = HQ location
+        city: hq.city,
+        pincode: '411045',
+        status: 'VERIFIED',
+        subscription: 'PRO',
+        onboardingCompleted: true,
       },
     });
+    console.log('  Company .............. created (Globiz Demo Co — Maharashtra/Pune, India)');
+  } else {
+    await prisma.company.update({
+      where: { id: company.id },
+      data: {
+        industry: company.industry || 'Facility Management Services',
+        size: company.size || '51-200',
+        address: company.address || hq.address,
+        country: company.country || hq.country,
+        state: company.state || hq.state,
+        city: company.city || hq.city,
+        pincode: company.pincode || '411045',
+        status: company.status === 'PENDING_VERIFICATION' ? 'VERIFIED' : company.status,
+        onboardingCompleted: true,
+      },
+    });
+    console.log('  Company .............. exists (Globiz Demo Co)');
   }
 
-  // PAID annual subscription (settled invoice) — matches DEMO-CREDENTIALS.txt
+  // ── 2. CompanySettings (India defaults + new timeFormat column) ────────
+  const settingsData = {
+    companyName: 'Globiz Demo Co',
+    legalName: 'Globiz Demo Co (Private Limited)',
+    industry: 'Facility Management Services',
+    officeAddress: hq.address,
+    officialEmail: DEMO_COMPANY_EMAIL,
+    officialPhone: '+91-20-4000-1234',
+    timeZone: 'Asia/Kolkata',
+    currency: 'INR',
+    timeFormat: '12h', // NEW: company-wide clock display ("12h" | "24h")
+    workingDays: ['MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY'],
+    fiscalYear: 'Apr - Mar',
+    attendanceMethod: 'GPS_OR_WIFI',
+    // Company-level geofence mirrors the HQ branch; branch geofences below
+    // take precedence for branch-wise attendance.
+    officeLatitude: hq.latitude,
+    officeLongitude: hq.longitude,
+    allowedRadiusMeters: hq.allowedRadiusMeters,
+    fieldStaffUnrestricted: true,
+    enableGps: true,
+    enableWifi: false,
+    officeStartTime: '09:00',
+    officeEndTime: '18:00',
+    gracePeriodMinutes: 15,
+    city: hq.city,
+    state: hq.state,
+    country: hq.country,
+    zipCode: '411045',
+    employeeIdPrefix: 'GZ',
+    employeeIdFormat: '{PREFIX}-{NUMBER}',
+  };
+  await prisma.companySettings.upsert({
+    where: { companyId: company.id },
+    create: { companyId: company.id, ...settingsData },
+    update: settingsData,
+  });
+  console.log('  CompanySettings ...... ensured (timeFormat 12h, Asia/Kolkata, INR)');
+
+  // ── 3. Branches (root org units; find-or-create by name, refresh fields) ─
+  const branchIds = {}; // key → id
+  for (const b of DEMO_BRANCHES) {
+    const existing = await prisma.branch.findFirst({
+      where: { companyId: company.id, name: b.name },
+    });
+    if (existing) {
+      await prisma.branch.update({
+        where: { id: existing.id },
+        data: {
+          address: b.address,
+          country: b.country,
+          state: b.state,
+          city: b.city,
+          latitude: b.latitude,
+          longitude: b.longitude,
+          allowedRadiusMeters: b.allowedRadiusMeters,
+          isHeadquarters: b.isHeadquarters,
+        },
+      });
+      branchIds[b.key] = existing.id;
+    } else {
+      const created = await prisma.branch.create({
+        data: {
+          companyId: company.id,
+          name: b.name,
+          address: b.address,
+          country: b.country,
+          state: b.state,
+          city: b.city,
+          latitude: b.latitude,
+          longitude: b.longitude,
+          allowedRadiusMeters: b.allowedRadiusMeters,
+          isHeadquarters: b.isHeadquarters,
+        },
+      });
+      branchIds[b.key] = created.id;
+    }
+    console.log(`  Branch ............... ${b.isHeadquarters ? 'HQ ' : ''}ensured (${b.name} — ${b.city}, ${b.state}, geofence r=${b.allowedRadiusMeters}m)`);
+  }
+
+  // ── 4. Departments (each belongs to a branch) ───────────────────────────
+  const deptIds = {}; // key → id
+  for (const d of DEMO_DEPARTMENTS) {
+    const existing = await prisma.department.findFirst({
+      where: { companyId: company.id, name: d.name, branchId: branchIds[d.branchKey] },
+    });
+    if (existing) {
+      await prisma.department.update({
+        where: { id: existing.id },
+        data: { branchId: branchIds[d.branchKey] },
+      });
+      deptIds[d.key] = existing.id;
+    } else {
+      const created = await prisma.department.create({
+        data: {
+          companyId: company.id,
+          name: d.name,
+          branchId: branchIds[d.branchKey],
+        },
+      });
+      deptIds[d.key] = created.id;
+    }
+  }
+  console.log(`  Departments .......... ensured (${DEMO_DEPARTMENTS.length} across ${DEMO_BRANCHES.length} branches, all with branchId)`);
+
+  // ── 5. Custom Role records "HR" and "ACCOUNTS" (branch-wise staff) ──────
+  const customRoleIds = {}; // "HR" | "ACCOUNTS" → id
+  const customRoles = [
+    { name: 'HR', permissions: ['employee.read', 'leave.approve', 'attendance.read'] },
+    { name: 'ACCOUNTS', permissions: ['expense.approve'] },
+  ];
+  for (const r of customRoles) {
+    const existing = await prisma.role.findFirst({
+      where: { companyId: company.id, name: r.name },
+    });
+    if (existing) {
+      await prisma.role.update({
+        where: { id: existing.id },
+        data: { permissions: r.permissions },
+      });
+      customRoleIds[r.name] = existing.id;
+    } else {
+      const created = await prisma.role.create({
+        data: { companyId: company.id, name: r.name, permissions: r.permissions },
+      });
+      customRoleIds[r.name] = created.id;
+    }
+  }
+  console.log('  Custom roles ......... ensured ("HR", "ACCOUNTS" — linked via Employee.roleId)');
+
+  // ── 6. Employees (direct branchId on every record) ──────────────────────
+  const employeeIds = {}; // code → id
+  let emailCount = 0;
+  let noEmailCount = 0;
+  for (const emp of DEMO_EMPLOYEES) {
+    const passwordHash = emp.email ? hashedDemo : hashedGuard;
+    const base = {
+      companyId: company.id,
+      firstName: emp.firstName,
+      lastName: emp.lastName,
+      // email stays null for the no-email guard demo
+      email: emp.email,
+      loginUsername: emp.loginUsername || null,
+      role: emp.role,
+      employmentStatus: 'ACTIVE',
+      employeeCode: emp.code,
+      branchId: branchIds[emp.branchKey], // DIRECT branch assignment (root org unit)
+      departmentId: emp.deptKey ? deptIds[emp.deptKey] : null,
+      roleId: emp.roleRecord ? customRoleIds[emp.roleRecord] || null : null,
+      isFieldStaff: emp.isFieldStaff || false,
+      joiningDate: emp.joiningDate ? new Date(emp.joiningDate) : new Date(),
+      reportingManagerId: emp.managerCode ? employeeIds[emp.managerCode] || null : null,
+    };
+    const created = await prisma.employee.upsert({
+      where: { employeeCode: emp.code },
+      create: { ...base, password: passwordHash }, // password only on CREATE
+      // Keep the org structure fresh, but never clobber a password that was
+      // changed from the app after seeding.
+      update: base,
+    });
+    employeeIds[emp.code] = created.id;
+    if (emp.email) emailCount++;
+    else noEmailCount++;
+  }
+  console.log(`  Employees ............ ensured (${DEMO_EMPLOYEES.length} total: ${emailCount} with email, ${noEmailCount} no-email staff)`);
+
+  // ── 7. Branch heads + department heads ─────────────────────────────────
+  const branchHeadCodes = { hq: 'GZ-002', mumbai: 'GZ-008', blr: 'GZ-012' };
+  for (const [bKey, code] of Object.entries(branchHeadCodes)) {
+    await prisma.branch.update({
+      where: { id: branchIds[bKey] },
+      data: { headEmployeeId: employeeIds[code] },
+    });
+  }
+  for (const dh of DEMO_DEPT_HEADS) {
+    await prisma.department.update({
+      where: { id: deptIds[dh.deptKey] },
+      data: { headId: employeeIds[dh.code] },
+    });
+  }
+  console.log('  Org hierarchy ........ ensured (Owner → 3 Branch Heads → HR Head → 7 department heads)');
+
+  // ── 8. Paid annual subscription (business owner bills centrally) ───────
   const starterPlan = await prisma.platformPlan.findUnique({ where: { code: 'PLAN_STARTER' } });
   const config = await prisma.systemConfig.findUnique({ where: { singletonKey: 'GLOBAL' } });
   const now = new Date();
   const periodEnd = addMonths(now, config?.contractMonths ?? 12);
-  const subscription = await prisma.subscription.create({
-    data: {
+  const subscription = await prisma.subscription.upsert({
+    where: { companyId: company.id },
+    create: {
       companyId: company.id,
       planId: starterPlan.id,
       billingCycle: 'ANNUAL',
@@ -393,33 +676,315 @@ async function seedDemoTenant() {
       contractEndsAt: periodEnd,
       currentPeriodEnd: periodEnd,
     },
-  });
-
-  const count = await prisma.invoice.count();
-  await prisma.invoice.create({
-    data: {
-      invoiceNumber: `${config?.invoicePrefix || 'INV'}-${now.getFullYear()}-${String(count + 1).padStart(5, '0')}`,
-      companyId: company.id,
-      subscriptionId: subscription.id,
-      amountDue: 5 * (config?.pricePerUserPerMonth ?? 49) * (config?.contractMonths ?? 12),
-      amountPaid: 5 * (config?.pricePerUserPerMonth ?? 49) * (config?.contractMonths ?? 12),
-      currency: config?.currency || 'INR',
-      status: 'PAID',
-      paidAt: now,
-      dueDate: now,
-      periodStart: now,
-      periodEnd,
-      perUserPrice: config?.pricePerUserPerMonth ?? 49,
-      userCount: 5,
+    update: {
+      planId: starterPlan.id,
+      billingCycle: 'ANNUAL',
+      status: 'ACTIVE',
+      contractEndsAt: periodEnd,
+      currentPeriodEnd: periodEnd,
     },
   });
+  console.log('  Subscription ......... ensured (PLAN_STARTER, annual, ACTIVE)');
 
-  console.log('  Demo tenant ......... created (admin@globizdemo.test / Test@12345 — paid annual, 5 users)');
+  // ── 9. Tax invoice (INV-2026-*) + settled payment ───────────────────────
+  const existingInvoice = await prisma.invoice.findFirst({
+    where: { subscriptionId: subscription.id },
+    orderBy: { createdAt: 'desc' },
+  });
+  if (existingInvoice) {
+    console.log(`  Invoice .............. exists (${existingInvoice.invoiceNumber} — PAID)`);
+  } else {
+    const userCount = DEMO_EMPLOYEES.length;
+    const perUser = Number(config?.pricePerUserPerMonth ?? 49);
+    const months = Number(config?.contractMonths ?? 12);
+    const taxable = Number((perUser * userCount * months).toFixed(2));
+    const taxRate = Number(config?.gstPercent ?? 18);
+    const taxAmount = Number(((taxable * taxRate) / 100).toFixed(2));
+    const total = Number((taxable + taxAmount).toFixed(2));
+    const halfTax = Number((taxAmount / 2).toFixed(2)); // CGST+SGST (intra-state Maharashtra)
+
+    // Deterministic INV-YYYY-##### number (bump past any collision)
+    const prefix = config?.invoicePrefix || 'INV';
+    let seq = (await prisma.invoice.count()) + 1;
+    let invoiceNumber = `${prefix}-${now.getFullYear()}-${String(seq).padStart(5, '0')}`;
+    while (await prisma.invoice.findUnique({ where: { invoiceNumber } })) {
+      seq += 1;
+      invoiceNumber = `${prefix}-${now.getFullYear()}-${String(seq).padStart(5, '0')}`;
+    }
+
+    const invoice = await prisma.invoice.create({
+      data: {
+        invoiceNumber,
+        companyId: company.id,
+        subscriptionId: subscription.id,
+        amountDue: total,
+        amountPaid: total,
+        currency: config?.currency || 'INR',
+        status: 'PAID',
+        paidAt: now,
+        dueDate: now,
+        periodStart: now,
+        periodEnd,
+        perUserPrice: perUser,
+        userCount,
+        taxableAmount: taxable,
+        taxLabel: 'CGST+SGST',
+        taxRate,
+        taxAmount,
+        cgstAmount: halfTax,
+        sgstAmount: halfTax,
+        placeOfSupply: 'Maharashtra',
+        sellerName: 'GlobizHR (SaaS Platform)',
+        sellerAddress: `${hq.name}, ${hq.address}`,
+        notes: `Annual contract — ${userCount} users @ ₹${perUser}/user/month for ${months} months (demo seed).`,
+        kind: 'CONTRACT',
+      },
+    });
+    await prisma.payment.upsert({
+      where: { idempotencyKey: `seed-demo-${invoiceNumber}` },
+      create: {
+        invoiceId: invoice.id,
+        amount: total,
+        currency: config?.currency || 'INR',
+        gateway: config?.paymentGateway || 'RAZORPAY',
+        gatewayPaymentId: `demo_pay_${invoiceNumber}`,
+        idempotencyKey: `seed-demo-${invoiceNumber}`,
+        status: 'SUCCEEDED',
+      },
+      update: { status: 'SUCCEEDED' },
+    });
+    console.log(`  Invoice .............. created (${invoiceNumber} — ₹${total} PAID incl. ${taxRate}% GST, ${userCount} users)`);
+  }
+
+  // ── 10. Branch-tagged expense claims ────────────────────────────────────
+  // Status chain: PENDING → HR_APPROVED → ACCOUNTS_APPROVED → BRANCH_APPROVED
+  //               → APPROVED → REIMBURSED | REJECTED
+  const claims = [
+    {
+      employeeCode: 'GZ-011', title: 'Client visit — local travel (Nariman Point)',
+      category: 'TRAVEL', amount: 1850, branchKey: 'mumbai', days: 7,
+      status: 'PENDING', currentLevel: 1, approvals: [],
+      description: 'Auto/rickshaw fares for the quarterly client review meeting.',
+    },
+    {
+      employeeCode: 'GZ-006', title: 'Operations team lunch',
+      category: 'FOOD', amount: 2400, branchKey: 'hq', days: 14,
+      status: 'HR_APPROVED', currentLevel: 2,
+      approvals: [{ level: 1, action: 'APPROVED', approver: 'Priya Deshmukh (HR Head)', at: daysAgo(12).toISOString() }],
+      description: 'Monthly team lunch for the HQ Operations shift crew.',
+    },
+    {
+      employeeCode: 'GZ-014', title: 'Mobile data recharge — field visits',
+      category: 'TELEPHONE', amount: 999, branchKey: 'blr', days: 21,
+      status: 'APPROVED', currentLevel: 4,
+      approvals: [
+        { level: 1, action: 'APPROVED', approver: 'Lakshmi Iyer (HR — Bengaluru)', at: daysAgo(19).toISOString() },
+        { level: 2, action: 'APPROVED', approver: 'Arjun Nair (Accounts — Mumbai)', at: daysAgo(17).toISOString() },
+        { level: 3, action: 'APPROVED', approver: 'Karthik Reddy (Branch Head — Bengaluru)', at: daysAgo(15).toISOString() },
+      ],
+      description: 'Data pack used for hotspot connectivity during client-site visits.',
+    },
+  ];
+  let claimsCreated = 0;
+  for (const c of claims) {
+    const employeeId = employeeIds[c.employeeCode];
+    const exists = await prisma.expenseClaim.findFirst({
+      where: { employeeId, title: c.title },
+    });
+    if (exists) continue;
+    await prisma.expenseClaim.create({
+      data: {
+        companyId: company.id,
+        employeeId,
+        branchId: branchIds[c.branchKey], // branch-wise expense claim
+        title: c.title,
+        category: c.category,
+        amount: c.amount,
+        currency: 'INR',
+        expenseDate: daysAgo(c.days),
+        description: c.description,
+        status: c.status,
+        currentLevel: c.currentLevel,
+        approvals: c.approvals,
+      },
+    });
+    claimsCreated++;
+  }
+  console.log(`  Expense claims ....... ensured (${claims.length} across branches, ${claimsCreated} newly created)`);
+
+  // ── 11. Leave balances ──────────────────────────────────────────────────
+  for (const emp of DEMO_EMPLOYEES) {
+    await prisma.leaveBalance.upsert({
+      where: { employeeId: employeeIds[emp.code] },
+      create: {
+        employeeId: employeeIds[emp.code],
+        companyId: company.id,
+        casual: 12, medical: 10, earned: 15,
+      },
+      update: {},
+    });
+  }
+  console.log(`  Leave balances ....... ensured (${DEMO_EMPLOYEES.length}: casual 12 / medical 10 / earned 15)`);
+
+  // ── 12. Branch-wise attendance (last 3 weekdays, geofenced) ─────────────
+  const workdays = lastWeekdays(3);
+  const empRows = await prisma.employee.findMany({
+    where: { companyId: company.id, employeeCode: { in: DEMO_EMPLOYEES.map((e) => e.code) } },
+    select: { id: true, employeeCode: true, branchId: true },
+  });
+  const branchByKey = {};
+  for (const b of DEMO_BRANCHES) branchByKey[b.key] = b;
+  const codeToBranchKey = {};
+  for (const emp of DEMO_EMPLOYEES) codeToBranchKey[emp.code] = emp.branchKey;
+  let attendanceCreated = 0;
+  for (const row of empRows) {
+    const b = branchByKey[codeToBranchKey[row.employeeCode]];
+    const i = parseInt(row.employeeCode.slice(-2), 10) || 0;
+    for (const day of workdays) {
+      const exists = await prisma.attendance.findFirst({
+        where: { employeeId: row.id, date: day },
+      });
+      if (exists) continue;
+      // IST times on a UTC-midnight date: 09:0X check-in, 18:0X check-out
+      const checkIn = new Date(day.getTime() + (3 * 60 + 5 + (i % 6) * 2) * 60000);
+      const checkOut = new Date(day.getTime() + (12 * 60 + 35 + (i % 4) * 5) * 60000);
+      await prisma.attendance.create({
+        data: {
+          date: day,
+          employeeId: row.id,
+          companyId: company.id,
+          branchId: row.branchId, // attendance recorded against the branch
+          checkInTime: checkIn,
+          checkOutTime: checkOut,
+          checkInLatitude: b.latitude,
+          checkInLongitude: b.longitude,
+          checkOutLatitude: b.latitude,
+          checkOutLongitude: b.longitude,
+          verificationMethod: 'GPS_OR_WIFI',
+          status: 'PRESENT',
+          workingHours: Number(((checkOut - checkIn) / 3600000).toFixed(2)),
+          overtimeHours: 0,
+          isLate: false,
+        },
+      });
+      attendanceCreated++;
+    }
+  }
+  console.log(`  Attendance ........... ensured (last 3 weekdays x ${empRows.length} employees, ${attendanceCreated} newly created, branch-geofenced)`);
+}
+
+/**
+ * Unified User hub backfill: one User row per PlatformUser + Employee.
+ * Employees WITHOUT an email (no-email staff like the demo security guard)
+ * have no User-hub row — they log in directly against the Employee record
+ * via loginUsername / employeeCode (password hash on the Employee row).
+ * Idempotent — safe to re-run.
+ */
+async function backfillUserHub() {
+  const [platformUsers, employees] = await Promise.all([
+    prisma.platformUser.findMany(),
+    prisma.employee.findMany(),
+  ]);
+  let pCount = 0;
+  for (const pu of platformUsers) {
+    await prisma.user.upsert({
+      where: { email: pu.email.toLowerCase() },
+      create: {
+        email: pu.email.toLowerCase(),
+        password: pu.password,
+        scope: 'PLATFORM',
+        role: pu.role,
+        displayName: `${pu.firstName} ${pu.lastName}`.trim(),
+        platformUserId: pu.id,
+        isActive: pu.isActive,
+      },
+      update: {
+        password: pu.password,
+        platformUserId: pu.id,
+        role: pu.role,
+        isActive: pu.isActive,
+      },
+    });
+    pCount++;
+  }
+  let eCount = 0;
+  let skippedNoEmail = 0;
+  for (const emp of employees) {
+    // No-email staff resolve through Employee.loginUsername/employeeCode at
+    // login, not through the User hub (User.email is required + unique).
+    if (!emp.email) {
+      skippedNoEmail++;
+      continue;
+    }
+    const email = emp.email.toLowerCase();
+    const existing = await prisma.user.findUnique({ where: { email } });
+    if (existing && existing.employeeId === emp.id) {
+      await prisma.user.update({
+        where: { email },
+        data: {
+          password: emp.password,
+          role: emp.role,
+          companyId: emp.companyId,
+          isActive: !['TERMINATED', 'RESIGNED'].includes(emp.employmentStatus),
+        },
+      });
+      eCount++;
+      continue;
+    }
+    if (!existing) {
+      await prisma.user.create({
+        data: {
+          email,
+          password: emp.password,
+          scope: 'COMPANY',
+          role: emp.role,
+          displayName: `${emp.firstName} ${emp.lastName}`.trim(),
+          companyId: emp.companyId,
+          employeeId: emp.id,
+          isActive: !['TERMINATED', 'RESIGNED'].includes(emp.employmentStatus),
+        },
+      }).catch(async () => {
+        // Legacy duplicate on the unique employeeId — refresh that row
+        const dup = await prisma.user.findFirst({
+          where: { employeeId: emp.id },
+        });
+        if (dup) {
+          await prisma.user
+            .update({ where: { id: dup.id }, data: { email } })
+            .catch(() => {});
+        }
+      });
+    } else if (existing.employeeId && existing.employeeId !== emp.id) {
+      // Email belongs to ANOTHER employee profile — leave that row untouched
+      console.log(
+        `  User hub .............. skipped (${email} already linked to another profile)`,
+      );
+    } else {
+      // Email exists as an unlinked row (e.g. a platform user with the same
+      // address) — link the employee profile to it
+      await prisma.user
+        .update({
+          where: { email },
+          data: { employeeId: emp.id },
+        })
+        .catch(() => {});
+    }
+    eCount++;
+  }
+  // Back-link profiles to their hub rows
+  await prisma.$executeRawUnsafe(
+    `UPDATE "Employee" e SET "userId" = u.id FROM "User" u WHERE u."employeeId" = e.id AND e."userId" IS NULL`,
+  ).catch(() => {});
+  await prisma.$executeRawUnsafe(
+    `UPDATE "PlatformUser" p SET "userId" = u.id FROM "User" u WHERE u."platformUserId" = p.id AND p."userId" IS NULL`,
+  ).catch(() => {});
+  console.log(`  User hub ............ synced (${eCount} employee(s), ${pCount} platform user(s)${skippedNoEmail ? `, ${skippedNoEmail} no-email employee(s) skipped` : ''})`);
 }
 
 async function main() {
-  const withDemo = process.argv.includes('--with-demo');
-  console.log('\n=== GlobizHR seed ===\n');
+  const platformOnly = process.argv.includes('--platform-only');
+  const withDemo = !platformOnly; // demo company is the default; --with-demo kept for compatibility
+  console.log('\n=== GlobizHR seed (branch-rooted demo) ===\n');
   if (!process.env.DATABASE_URL) {
     console.error('DATABASE_URL missing — copy .env.example to .env first.');
     process.exit(1);
@@ -427,16 +992,25 @@ async function main() {
 
   await seedSystemConfig();
   await seedSuperAdmin();
+  await seedPlatformStaff();
   await seedPlans();
   await seedEntitlementMatrix();
   await seedCoupons();
   await seedFeatureFlags();
-  if (withDemo) await seedDemoTenant();
+  if (withDemo) await seedDemoCompany();
   await backfillUserHub();
 
   console.log('\n--- Login credentials ---');
-  console.log(`PLATFORM SUPER ADMIN  ${SUPER_ADMIN_EMAIL}  /  ${SUPER_ADMIN_PASSWORD}`);
-  if (withDemo) console.log('TENANT (PAID annual)  admin@globizdemo.test  /  Test@12345');
+  console.log(`PLATFORM — SaaS OWNER (SUPER_ADMIN)  ${SUPER_ADMIN_EMAIL}  /  ${SUPER_ADMIN_PASSWORD}`);
+  console.log(`PLATFORM — staff (admin/billing/support/analyst @globizhr.com)  /  ${PLATFORM_STAFF_PASSWORD}`);
+  if (withDemo) {
+    console.log(`TENANT — OWNER (business owner)      admin@globizdemo.test  /  ${DEMO_PASSWORD}`);
+    console.log(`TENANT — HR HEAD                     priya.deshmukh@globizdemo.test  /  ${DEMO_PASSWORD}`);
+    console.log(`TENANT — BRANCH HEADS                rahul.kulkarni@ / sneha.rao@ / karthik.reddy@globizdemo.test  /  ${DEMO_PASSWORD}`);
+    // NO-EMAIL STAFF DEMO: documented demo password (see GUARD_DEMO_PASSWORD
+    // above) — logs in with loginUsername or employee code, no email needed.
+    console.log(`TENANT — NO-EMAIL GUARD              username "${GUARD_DEMO_USERNAME}" or code "${GUARD_DEMO_CODE}"  /  ${GUARD_DEMO_PASSWORD}  (email: none)`);
+  }
   console.log('\nManage more super admins:  node scripts/manage-superadmin.js create <email> <password>\n');
 }
 

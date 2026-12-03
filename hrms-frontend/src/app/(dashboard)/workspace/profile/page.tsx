@@ -6,7 +6,7 @@ import { useState, useEffect, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import axios from "axios";
-import { User, Lock, MapPin, Bell, Palette, Smartphone, Camera, Loader2, LogOut, Info, AlertTriangle } from "lucide-react";
+import { User, Lock, MapPin, Bell, Palette, Smartphone, Camera, Loader2, LogOut, Info, AlertTriangle, AlarmClock, Check } from "lucide-react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -62,6 +62,7 @@ export default function EmployeeProfileSettings() {
         bloodGroup: user.bloodGroup || "",
         gender: user.gender || "",
         email: user.email || "",
+        loginUsername: user.loginUsername || "",
         employeeCode: user.employeeCode || "Not Assigned",
         department: user.department?.name || "Not Assigned",
         designation: user.role || "Not Assigned",
@@ -78,6 +79,47 @@ export default function EmployeeProfileSettings() {
     const { name, value, type } = e.target;
     const finalValue = type === 'checkbox' ? (e.target as HTMLInputElement).checked : value;
     setFormData((prev: any) => ({ ...prev, [name]: finalValue }));
+  };
+
+  // 3b. Shift Start Reminder — loaded from /attendance/shift-reminder and
+  // saved via PUT on change with a small "Saved" confirmation indicator.
+  const REMINDER_OPTIONS = [5, 10, 15, 30, 60, 120];
+  const [reminderMinutes, setReminderMinutes] = useState<string>("");
+  const [reminderSaved, setReminderSaved] = useState(false);
+
+  const { data: shiftReminder, isLoading: reminderLoading } = useQuery({
+    queryKey: ["shiftReminder"],
+    queryFn: async () => {
+      const res = await api.get(`/attendance/shift-reminder`);
+      return res.data as { reminderMinutes: number };
+    },
+    retry: false,
+  });
+
+  useEffect(() => {
+    if (shiftReminder && shiftReminder.reminderMinutes) {
+      setReminderMinutes(String(shiftReminder.reminderMinutes));
+    }
+  }, [shiftReminder]);
+
+  const saveReminderMutation = useMutation({
+    mutationFn: async (minutes: number) => {
+      const res = await api.put(`/attendance/shift-reminder`, { reminderMinutes: minutes });
+      return res.data;
+    },
+    onSuccess: () => {
+      setReminderSaved(true);
+      queryClient.invalidateQueries({ queryKey: ["shiftReminder"] });
+      setTimeout(() => setReminderSaved(false), 2500);
+    },
+    onError: () => {
+      alert("Failed to save the shift reminder preference.");
+    },
+  });
+
+  const handleReminderChange = (value: string) => {
+    setReminderMinutes(value);
+    if (value) saveReminderMutation.mutate(parseInt(value, 10));
   };
 
   // 4. Handle File Selection
@@ -457,7 +499,19 @@ export default function EmployeeProfileSettings() {
                   <h3 className="text-sm font-semibold text-slate-800 mb-6">Company Details (Read-Only)</h3>
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                     <div className="space-y-2"><label className="text-sm font-medium text-slate-500">Employee ID</label><Input value={formData.employeeCode} disabled className="bg-slate-50 cursor-not-allowed text-slate-600" /></div>
-                    <div className="space-y-2"><label className="text-sm font-medium text-slate-500">Email Address</label><Input value={formData.email} disabled className="bg-slate-50 cursor-not-allowed text-slate-600" /></div>
+                    <div className="space-y-2">
+                      <label className="text-sm font-medium text-slate-500">Email Address</label>
+                      <Input value={formData.email || "No email"} disabled className="bg-slate-50 cursor-not-allowed text-slate-600" />
+                      {!formData.email && (user?.loginUsername || user?.employeeCode) && (
+                        <p className="text-xs text-slate-400">
+                          No email on file — you log in with{" "}
+                          <span className="font-mono font-semibold text-slate-600">
+                            {user.loginUsername || user.employeeCode}
+                          </span>{" "}
+                          or your Employee ID.
+                        </p>
+                      )}
+                    </div>
                     <div className="space-y-2"><label className="text-sm font-medium text-slate-500">Department</label><Input value={formData.department} disabled className="bg-slate-50 cursor-not-allowed text-slate-600" /></div>
                     <div className="space-y-2"><label className="text-sm font-medium text-slate-500">Designation</label><Input value={getRoleLabel(formData.designation)} disabled className="bg-slate-50 cursor-not-allowed text-slate-600" /></div>
                     <div className="space-y-2"><label className="text-sm font-medium text-slate-500">Joining Date</label><Input value={formData.joiningDate} disabled className="bg-slate-50 cursor-not-allowed text-slate-600" /></div>
@@ -618,6 +672,49 @@ export default function EmployeeProfileSettings() {
                         );
                       })}
                     </div>
+                  </div>
+                </div>
+              </CardContent>
+            </Card>
+
+            <Card className="border-slate-200 shadow-sm">
+              <CardHeader className="border-b border-slate-100 bg-slate-50/50 pb-4">
+                <CardTitle className="text-lg text-slate-800 flex items-center gap-2">
+                  <AlarmClock className="w-5 h-5 text-emerald-600" />
+                  Shift Start Reminder
+                </CardTitle>
+              </CardHeader>
+              <CardContent className="pt-6">
+                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+                  <div className="max-w-md">
+                    <p className="text-sm font-semibold text-slate-800">Get notified before your shift starts</p>
+                    <p className="text-xs text-slate-500 mt-1">
+                      Pick how long before your shift start time ({user?.company?.settings?.officeStartTime || "09:00"})
+                      you want a clock-in reminder. Saved instantly when changed.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-3">
+                    <select
+                      value={reminderMinutes}
+                      onChange={(e) => handleReminderChange(e.target.value)}
+                      disabled={reminderLoading || saveReminderMutation.isPending}
+                      className="w-[200px] border border-slate-200 rounded-md p-2 text-sm bg-white text-slate-800"
+                    >
+                      {reminderMinutes === "" && (
+                        <option value="">{reminderLoading ? "Loading…" : "Select reminder"}</option>
+                      )}
+                      {REMINDER_OPTIONS.map((m) => (
+                        <option key={m} value={m}>{m} min before shift</option>
+                      ))}
+                    </select>
+                    {saveReminderMutation.isPending && (
+                      <Loader2 className="w-4 h-4 animate-spin text-slate-400" />
+                    )}
+                    {reminderSaved && (
+                      <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700">
+                        <Check className="w-3.5 h-3.5" /> Saved
+                      </span>
+                    )}
                   </div>
                 </div>
               </CardContent>

@@ -275,6 +275,12 @@ export class PlatformBillingService implements OnModuleInit {
       amountDue: Number(invoice.amountDue),
       amountPaid: Number(invoice.amountPaid),
       perUserPrice: invoice.perUserPrice ? Number(invoice.perUserPrice) : null,
+      // Prisma Decimal (Payment.amount) serializes as a string over JSON which
+      // crashes the receipt modal's .toFixed() — mirror the tenant serializer.
+      payments: (invoice.payments || []).map((p) => ({
+        ...p,
+        amount: Number(p.amount),
+      })),
     };
   }
 

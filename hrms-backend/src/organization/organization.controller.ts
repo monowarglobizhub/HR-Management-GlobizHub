@@ -39,14 +39,44 @@ export class OrganizationController {
   @Post('branches')
   async createBranch(
     @Request() req,
-    @Body() body: { name: string; address?: string },
+    @Body()
+    body: {
+      name: string;
+      address?: string;
+      country?: string | null;
+      state?: string | null;
+      city?: string | null;
+      latitude?: number | null;
+      longitude?: number | null;
+      allowedRadiusMeters?: number | null;
+      isHeadquarters?: boolean;
+      headEmployeeId?: string | null;
+    },
   ) {
     this.checkAdminAccess(req.user.role);
-    return this.organizationService.createBranch(
-      req.user.companyId,
-      body.name,
-      body.address,
-    );
+    return this.organizationService.createBranch(req.user.companyId, body);
+  }
+
+  @Patch('branches/:id')
+  async updateBranch(
+    @Request() req,
+    @Param('id') id: string,
+    @Body()
+    body: {
+      name?: string;
+      address?: string;
+      country?: string | null;
+      state?: string | null;
+      city?: string | null;
+      latitude?: number | null;
+      longitude?: number | null;
+      allowedRadiusMeters?: number | null;
+      isHeadquarters?: boolean;
+      headEmployeeId?: string | null;
+    },
+  ) {
+    this.checkAdminAccess(req.user.role);
+    return this.organizationService.updateBranch(req.user.companyId, id, body);
   }
 
   @Delete('branches/:id')

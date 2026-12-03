@@ -41,7 +41,8 @@ interface OrgNode {
   id: string;
   employeeCode: string | null;
   name: string;
-  email: string;
+  email: string | null;
+  loginUsername?: string | null;
   role: string;
   profilePhoto: string | null;
   department: string | null;
@@ -172,7 +173,7 @@ export default function OrgChartPage() {
     if (searchTerm.trim()) {
       const term = searchTerm.toLowerCase();
       const matchName = node.name.toLowerCase().includes(term);
-      const matchEmail = node.email.toLowerCase().includes(term);
+      const matchEmail = (node.email || "").toLowerCase().includes(term);
       const matchDesignation = node.designation?.toLowerCase().includes(term);
       const matchDept = node.department?.toLowerCase().includes(term);
       const matchCode = node.employeeCode?.toLowerCase().includes(term);
@@ -539,7 +540,14 @@ export default function OrgChartPage() {
               </div>
               <div className="flex items-center justify-between pt-2">
                 <span className="text-muted-foreground">Email:</span>
-                <span className="font-mono text-foreground text-[11px]">{selectedNode.email}</span>
+                {selectedNode.email ? (
+                  <span className="font-mono text-foreground text-[11px]">{selectedNode.email}</span>
+                ) : (
+                  <span className="font-mono text-foreground text-[11px]">
+                    {selectedNode.loginUsername || selectedNode.employeeCode || "—"}
+                    <span className="ml-1.5 italic text-muted-foreground/60 font-sans">No email</span>
+                  </span>
+                )}
               </div>
               <div className="flex items-center justify-between pt-2">
                 <span className="text-muted-foreground">Direct Reports:</span>

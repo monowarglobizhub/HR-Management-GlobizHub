@@ -57,6 +57,9 @@ import {
 } from "@/components/ui/table";
 import { TableSkeleton } from "@/components/skeletons";
 import { Badge } from "@/components/ui/badge";
+import { generatePayslipPdf, generateTablePdf, downloadPdf } from "@/lib/pdf";
+import { getCompanyCurrency, useCurrency } from "@/lib/currency";
+import BatchPayrollPanel from "@/components/payroll/BatchPayrollPanel";
 
 export default function HRPayrollDashboard() {
   const queryClient = useQueryClient();
@@ -204,12 +207,56 @@ export default function HRPayrollDashboard() {
     },
   });
 
-  // UI Helpers
+  // UI Helpers — company-configured currency (defaults to INR)
+  const { format: formatCompanyCurrency } = useCurrency();
   const formatCurrency = (amount: number) => {
-    return new Intl.NumberFormat("en-IN", {
-      style: "currency",
-      currency: "INR",
-    }).format(amount);
+    return formatCompanyCurrency(amount, { decimals: 2 });
+  };
+
+  // ✅ Official payslip PDF via jsPDF (replaces window.print canvas flow)
+  const handleAdminPayslipPdf = (payslip: any) => {
+    const bd = payslip.breakdown || {};
+    const currency =
+      payslip.company?.settings?.currency ||
+      getCompanyCurrency(JSON.parse(localStorage.getItem("user") || "{}"));
+    const earningLabels: Record<string, string> = {
+      basic: "Basic Pay", hra: "HRA", conveyance: "Conveyance",
+      medical: "Medical", special: "Special Allowance", total: "Gross Earnings",
+      overtime: "Overtime", nightShift: "Night Shift Allowance", arrears: "Arrears",
+    };
+    const deductionLabels: Record<string, string> = {
+      pf: "Provident Fund", esi: "ESI", professionalTax: "Professional Tax",
+      tds: "TDS", loan: "Loan EMI", loanDeductions: "Loan Deduction",
+      unpaidLeaves: "Unpaid Leave LOP", other: "Other Deductions", total: "Total Deductions",
+    };
+    const pickEntries = (obj: any, labels: Record<string, string>) =>
+      Object.entries(obj || {})
+        .filter(([k, v]) => k !== "total" && Number(v) !== 0)
+        .map(([k, v]) => ({ label: labels[k] || k, amount: Number(v) }));
+    const emp = payslip.employee || {};
+    const doc = generatePayslipPdf({
+      month: payslip.month,
+      year: payslip.year,
+      employeeName: `${emp.firstName || ""} ${emp.lastName || ""}`.trim() || "Employee",
+      employeeCode: emp.employeeCode,
+      designation: emp.designation?.name,
+      department: emp.department?.name,
+      branchName: emp.department?.branch?.name || bd.meta?.branchName,
+      joiningDate: emp.joiningDate,
+      uanNumber: emp.uanNumber || emp.uanNumberValue,
+      currency,
+      company: {
+        name: bd.meta?.companyName || payslip.company?.name,
+        address: bd.meta?.companyAddress || payslip.company?.settings?.officeAddress,
+      },
+      earnings: pickEntries(bd.earnings, earningLabels),
+      deductions: pickEntries(bd.deductions, deductionLabels),
+      grossEarnings: Number(bd.earnings?.total ?? (Number(payslip.basicPay ?? 0) + Number(payslip.allowances ?? 0))),
+      totalDeductions: Number(bd.deductions?.total ?? payslip.deductions ?? 0),
+      netSalary: Number(payslip.netSalary ?? 0),
+      payslipNumber: payslip.id?.slice(0, 8)?.toUpperCase(),
+    });
+    downloadPdf(doc, `payslip_${emp.employeeCode || emp.id || "employee"}_${String(payslip.month).padStart(2, "0")}_${payslip.year}.pdf`);
   };
 
   const getStatusBadge = (status: string) => {
@@ -582,6 +629,9 @@ export default function HRPayrollDashboard() {
         </div>
       </div>
 
+      {/* ✅ BATCH PAYROLL — process multiple employees at once */}
+      <BatchPayrollPanel month={selectedMonth} year={selectedYear} />
+
       {/* TABLE AND ACTIONS */}
       <div className="bg-card rounded-[20px] border-0 dark:border dark:border-hairline dark:border-separator apple-shadow-card overflow-hidden">
         {/* Table Toolbar */}
@@ -595,6 +645,53 @@ export default function HRPayrollDashboard() {
           </div>
 
           <div className="flex gap-2 flex-wrap">
+            {/* ✅ SALARY SHEET PDF (jsPDF, client-side) */}
+            <Button
+              variant="outline"
+              className="h-9 text-slate-700 border-slate-200 hover:border-emerald-300 hover:bg-emerald-50/50 text-xs font-semibold cursor-pointer"
+              onClick={() => {
+                const rows = (payrolls || []).map((p: any) => [
+                  `${p.employee?.firstName || ""} ${p.employee?.lastName || ""}`.trim(),
+                  p.employee?.employeeCode || "—",
+                  Number(p.basicPay ?? 0),
+                  Number(p.allowances ?? 0),
+                  Number(p.deductions ?? 0),
+                  Number(p.netSalary ?? 0),
+                ]);
+                if (rows.length === 0) {
+                  alert("No payroll records found for this period. Please process payroll first.");
+                  return;
+                }
+                const doc = generateTablePdf({
+                  title: "Monthly Salary Sheet (ECR)",
+                  orgName: payrolls?.[0]?.company?.name || "",
+                  subtitle: `Month: ${selectedMonth} ${selectedYear}`,
+                  filename: `salary_sheet_${selectedMonth}_${selectedYear}.pdf`,
+                  currency: getCompanyCurrency(JSON.parse(localStorage.getItem("user") || "{}")),
+                  columns: [
+                    { header: "Employee", width: 2.4 },
+                    { header: "Code", width: 1 },
+                    { header: "Basic", width: 1.2, align: "right" },
+                    { header: "Allowances", width: 1.2, align: "right" },
+                    { header: "Deductions", width: 1.2, align: "right" },
+                    { header: "Net Pay", width: 1.3, align: "right" },
+                  ],
+                  rows,
+                  moneyCols: [2, 3, 4, 5],
+                  footerRow: [
+                    "Total", "",
+                    (payrolls || []).reduce((a: number, p: any) => a + Number(p.basicPay ?? 0), 0),
+                    (payrolls || []).reduce((a: number, p: any) => a + Number(p.allowances ?? 0), 0),
+                    (payrolls || []).reduce((a: number, p: any) => a + Number(p.deductions ?? 0), 0),
+                    (payrolls || []).reduce((a: number, p: any) => a + Number(p.netSalary ?? 0), 0),
+                  ],
+                });
+                downloadPdf(doc, `salary_sheet_${selectedMonth}_${selectedYear}.pdf`);
+              }}
+            >
+              <FileText className="w-3.5 h-3.5 mr-1.5 text-emerald-600" /> Salary Sheet PDF
+            </Button>
+
             {/* MONTHLY SALARY SHEET & ECR COMPLIANCE EXPORT */}
             <Button
               variant="outline"
@@ -1437,10 +1534,10 @@ export default function HRPayrollDashboard() {
                 api.post(`/payroll/${selectedPayslip.id}/log-download`, {}, {
                   headers: { Authorization: `Bearer ${getToken()}` }
                 }).catch(err => console.error("Failed to log download:", err));
-                window.print();
+                handleAdminPayslipPdf(selectedPayslip);
               }}
             >
-              <Download className="w-4 h-4 mr-2" /> Download / Print PDF
+              <Download className="w-4 h-4 mr-2" /> Download PDF (jsPDF)
             </Button>
           </DialogFooter>
         </DialogContent>

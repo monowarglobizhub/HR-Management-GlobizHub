@@ -21,6 +21,43 @@ export const employeesApi = {
     return res.data;
   },
 
+  // Admin-issued login for staff WITHOUT an email (e.g. security guards).
+  // POST /employees/direct — creates an ACTIVE employee with email null and
+  // no invite; response includes `generatedPassword` only when the admin did
+  // not provide one (show it once). branchId assigns the employee's branch
+  // directly (branch is the root org unit); when omitted along with a
+  // departmentId the backend inherits the department's branch.
+  createDirect: async (data: {
+    firstName: string;
+    lastName: string;
+    phone?: string;
+    role?: string;
+    branchId?: string | null;
+    departmentId?: string | null;
+    designationId?: string | null;
+    reportingManagerId?: string | null;
+    employeeCode?: string;
+    loginUsername?: string;
+    password?: string;
+  }) => {
+    const res = await api.post("/employees/direct", data);
+    return res.data;
+  },
+
+  // Login access management (username / password for no-email staff).
+  getLoginAccess: async (employeeId: string) => {
+    const res = await api.get(`/employees/${employeeId}/login-access`);
+    return res.data;
+  },
+
+  updateLoginAccess: async (
+    employeeId: string,
+    data: { loginUsername?: string; password?: string; autoGenerate?: boolean }
+  ) => {
+    const res = await api.put(`/employees/${employeeId}/login-access`, data);
+    return res.data;
+  },
+
   bulkImport: async (employees: any[]) => {
     const res = await api.post("/employees/bulk-import", { employees });
     return res.data;

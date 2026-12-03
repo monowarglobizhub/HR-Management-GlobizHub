@@ -26,15 +26,119 @@ export class OrganizationService {
     return this.prisma.branch.findMany({
       where: { companyId },
       orderBy: { createdAt: 'asc' },
+      include: {
+        headEmployee: {
+          select: { id: true, firstName: true, lastName: true, email: true },
+        },
+        _count: { select: { departments: true } },
+      },
     });
   }
 
-  async createBranch(companyId: string, name: string, address?: string) {
+  async createBranch(
+    companyId: string,
+    data: {
+      name: string;
+      address?: string;
+      country?: string | null;
+      state?: string | null;
+      city?: string | null;
+      latitude?: number | null;
+      longitude?: number | null;
+      allowedRadiusMeters?: number | null;
+      isHeadquarters?: boolean;
+      headEmployeeId?: string | null;
+    },
+  ) {
+    // Validate the branch head belongs to this company
+    let headEmployeeId: string | null = null;
+    if (data.headEmployeeId) {
+      const head = await this.prisma.employee.findFirst({
+        where: { id: data.headEmployeeId, companyId },
+        select: { id: true },
+      });
+      if (!head) {
+        throw new BadRequestException('Branch head must be an employee of this company');
+      }
+      headEmployeeId = head.id;
+    }
     return this.prisma.branch.create({
       data: {
         companyId,
-        name,
-        address,
+        name: data.name,
+        address: data.address,
+        country: data.country ?? null,
+        state: data.state ?? null,
+        city: data.city ?? null,
+        latitude: data.latitude ?? null,
+        longitude: data.longitude ?? null,
+        allowedRadiusMeters: data.allowedRadiusMeters ?? null,
+        isHeadquarters: data.isHeadquarters ?? false,
+        headEmployeeId,
+      },
+      include: {
+        headEmployee: {
+          select: { id: true, firstName: true, lastName: true, email: true },
+        },
+      },
+    });
+  }
+
+  async updateBranch(
+    companyId: string,
+    branchId: string,
+    data: {
+      name?: string;
+      address?: string;
+      country?: string | null;
+      state?: string | null;
+      city?: string | null;
+      latitude?: number | null;
+      longitude?: number | null;
+      allowedRadiusMeters?: number | null;
+      isHeadquarters?: boolean;
+      headEmployeeId?: string | null;
+    },
+  ) {
+    const branch = await this.prisma.branch.findFirst({
+      where: { id: branchId, companyId },
+    });
+    if (!branch) throw new NotFoundException('Branch not found');
+
+    let headEmployeeId: string | null | undefined = undefined;
+    if (data.headEmployeeId !== undefined) {
+      if (data.headEmployeeId === null || data.headEmployeeId === '') {
+        headEmployeeId = null;
+      } else {
+        const head = await this.prisma.employee.findFirst({
+          where: { id: data.headEmployeeId, companyId },
+          select: { id: true },
+        });
+        if (!head) {
+          throw new BadRequestException('Branch head must be an employee of this company');
+        }
+        headEmployeeId = head.id;
+      }
+    }
+
+    return this.prisma.branch.update({
+      where: { id: branchId },
+      data: {
+        name: data.name,
+        address: data.address,
+        country: data.country,
+        state: data.state,
+        city: data.city,
+        latitude: data.latitude,
+        longitude: data.longitude,
+        allowedRadiusMeters: data.allowedRadiusMeters,
+        isHeadquarters: data.isHeadquarters,
+        ...(headEmployeeId !== undefined ? { headEmployeeId } : {}),
+      },
+      include: {
+        headEmployee: {
+          select: { id: true, firstName: true, lastName: true, email: true },
+        },
       },
     });
   }

@@ -7,10 +7,14 @@ import {
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { Request } from 'express';
+import { PrismaService } from '../prisma/prisma.service';
 
 @Injectable()
 export class AuthGuard implements CanActivate {
-  constructor(private jwtService: JwtService) {}
+  constructor(
+    private jwtService: JwtService,
+    private prisma: PrismaService,
+  ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
     const request = context.switchToHttp().getRequest();
@@ -47,6 +51,26 @@ export class AuthGuard implements CanActivate {
         !payload.companyId.trim()
       ) {
         throw new UnauthorizedException('Tenant company context is required');
+      }
+
+      // SOFT-DELETE enforcement: offboarded employees (RESIGNED/TERMINATED,
+      // hub user deactivated) must be rejected even while a previously issued
+      // JWT has not expired yet.
+      if (payload.sub) {
+        const employee = await this.prisma.employee
+          .findUnique({
+            where: { id: payload.sub },
+            select: { employmentStatus: true },
+          })
+          .catch(() => null);
+        if (
+          employee &&
+          ['RESIGNED', 'TERMINATED'].includes(employee.employmentStatus)
+        ) {
+          throw new UnauthorizedException(
+            'Your account has been offboarded and deactivated.',
+          );
+        }
       }
 
       // Attach the payload to the request object

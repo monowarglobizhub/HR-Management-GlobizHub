@@ -52,13 +52,16 @@ const step1Schema = z
     path: ["confirmPassword"],
   });
 
+import { COUNTRIES, INDIA_STATES, detectTimeFormat, formatClockLabel } from "@/lib/locations";
+
 export default function Step1CompanyInfo() {
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [isCheckingEmail, setIsCheckingEmail] = useState(false);
 
   // 2. Connect to our Zustand memory bank
-  const { formData, updateFormData, nextStep } = useSetupWizardStore();
+  const { formData, updateFormData, nextStep, accountCreated, markAccountCreated } =
+    useSetupWizardStore();
 
   // Email OTP states for Admin Email (Primary login)
   const [isAdminEmailVerified, setIsAdminEmailVerified] = useState(
@@ -71,7 +74,6 @@ export default function Step1CompanyInfo() {
   const [adminOtpCooldown, setAdminOtpCooldown] = useState(0);
   const [adminOtpError, setAdminOtpError] = useState<string | null>(null);
   const [adminOtpSuccess, setAdminOtpSuccess] = useState<string | null>(null);
-  const [adminDebugOtp, setAdminDebugOtp] = useState<string | null>(null);
 
   // Email OTP states for Company Email (Optional verification)
   const [isCompanyEmailVerified, setIsCompanyEmailVerified] = useState(
@@ -84,7 +86,6 @@ export default function Step1CompanyInfo() {
   const [companyOtpCooldown, setCompanyOtpCooldown] = useState(0);
   const [companyOtpError, setCompanyOtpError] = useState<string | null>(null);
   const [companyOtpSuccess, setCompanyOtpSuccess] = useState<string | null>(null);
-  const [companyDebugOtp, setCompanyDebugOtp] = useState<string | null>(null);
 
   // Countdown timer for Admin OTP resend
   useEffect(() => {
@@ -140,13 +141,10 @@ export default function Step1CompanyInfo() {
     form.clearErrors("adminEmail");
 
     try {
-      const res = await authApi.sendRegistrationOtp(email);
+      await authApi.sendRegistrationOtp(email);
       setShowAdminOtpBox(true);
       setAdminOtpCooldown(45);
       setAdminOtpSuccess("Verification code sent to your email!");
-      if (res.debugOtp) {
-        setAdminDebugOtp(res.debugOtp);
-      }
     } catch (err: any) {
       const msg =
         err.response?.data?.message ||
@@ -173,7 +171,6 @@ export default function Step1CompanyInfo() {
       setIsAdminEmailVerified(true);
       setShowAdminOtpBox(false);
       setAdminOtpCode("");
-      setAdminDebugOtp(null);
       setAdminOtpSuccess("Admin email verified successfully!");
       
       const companyEmail = form.getValues("email");
@@ -213,13 +210,10 @@ export default function Step1CompanyInfo() {
     form.clearErrors("email");
 
     try {
-      const res = await authApi.sendRegistrationOtp(email);
+      await authApi.sendRegistrationOtp(email);
       setShowCompanyOtpBox(true);
       setCompanyOtpCooldown(45);
       setCompanyOtpSuccess("Verification code sent to company email!");
-      if (res.debugOtp) {
-        setCompanyDebugOtp(res.debugOtp);
-      }
     } catch (err: any) {
       const msg =
         err.response?.data?.message ||
@@ -246,7 +240,6 @@ export default function Step1CompanyInfo() {
       setIsCompanyEmailVerified(true);
       setShowCompanyOtpBox(false);
       setCompanyOtpCode("");
-      setCompanyDebugOtp(null);
       setCompanyOtpSuccess("Company email verified successfully!");
       updateFormData({ emailVerified: true });
     } catch (err: any) {
@@ -258,7 +251,10 @@ export default function Step1CompanyInfo() {
     }
   };
 
-  // 4. When the user hits "Next", save to Zustand and move to Step 2
+  // 4. When the user hits "Continue": PHASE 1 — create the account with
+  // basic details + verified email OTP. The org onboarding wizard (steps
+  // 2-10) runs against the authenticated account and must be completed
+  // before the HRMS is accessible.
   async function onSubmit(values: z.infer<typeof step1Schema>) {
     form.clearErrors("adminEmail");
 
@@ -285,17 +281,93 @@ export default function Step1CompanyInfo() {
         values.email &&
           values.email.trim().toLowerCase() === values.adminEmail.trim().toLowerCase()
       );
-      
+
+      // Resume mode: the account already exists (returning to finish
+      // onboarding after a login) — just persist and continue.
+      if (accountCreated) {
+        updateFormData({
+          ...step1Data,
+          adminEmailVerified: true,
+          emailVerified: Boolean(isCompanyEmailVerified || isSameAsCompany),
+        });
+        nextStep();
+        return;
+      }
+
+      // PHASE 1: create the account (company + owner admin)
+      await authApi.registerBasic({
+        companyName: values.companyName,
+        adminFirstName: values.adminFirstName,
+        adminLastName: values.adminLastName,
+        adminEmail: values.adminEmail.trim().toLowerCase(),
+        adminPhone: values.adminPhone || undefined,
+        adminPassword: values.adminPassword,
+        email: values.email?.trim().toLowerCase() || undefined,
+        phone: values.phone || undefined,
+        website: values.website || undefined,
+        // Company location — drives the auto-created HQ branch and the
+        // auto-detected 12h/24h clock format (state-city package)
+        country: formData.country || undefined,
+        state: formData.state || undefined,
+        city: formData.city || undefined,
+        timeFormat:
+          formData.timeFormatOverride && formData.timeFormatOverride !== "AUTO"
+            ? formData.timeFormatOverride
+            : detectTimeFormat(formData.country),
+      });
+
+      // Auto-login: persist the session exactly like the login page does.
+      // A register-basic token already carries the companyId.
+      const loginRes = await authApi.login({
+        email: values.adminEmail.trim().toLowerCase(),
+        password: values.adminPassword,
+      });
+      localStorage.removeItem("platform_token");
+      localStorage.removeItem("platform_user");
+      localStorage.setItem("hrms_token", loginRes.access_token);
+      localStorage.setItem("token", loginRes.access_token);
+      localStorage.setItem("user", JSON.stringify(loginRes.user || {}));
+
       updateFormData({
         ...step1Data,
         adminEmailVerified: true,
         emailVerified: Boolean(isCompanyEmailVerified || isSameAsCompany),
       });
-      nextStep();
-    } catch {
+      markAccountCreated(); // flips to step 2 — the org onboarding phase
+    } catch (err: any) {
+      const msg = err.response?.data?.message || "";
+      // Account already exists (e.g. returning user whose browser storage
+      // was cleared): re-login with the provided credentials and resume.
+      if (String(msg).toLowerCase().includes("already exists")) {
+        try {
+          const loginRes = await authApi.login({
+            email: form.getValues("adminEmail").trim().toLowerCase(),
+            password: form.getValues("adminPassword"),
+          });
+          localStorage.removeItem("platform_token");
+          localStorage.removeItem("platform_user");
+          localStorage.setItem("hrms_token", loginRes.access_token);
+          localStorage.setItem("token", loginRes.access_token);
+          localStorage.setItem("user", JSON.stringify(loginRes.user || {}));
+          const { confirmPassword: _c, adminPassword: _p, ...step1Data } = values;
+          updateFormData({
+            ...step1Data,
+            adminEmailVerified: true,
+          });
+          markAccountCreated();
+          return;
+        } catch {
+          form.setError("adminEmail", {
+            type: "manual",
+            message:
+              "This email is already registered. Please log in to continue your organization onboarding.",
+          });
+          return;
+        }
+      }
       form.setError("adminEmail", {
         type: "manual",
-        message: "Unable to proceed. Please try again.",
+        message: msg || "Unable to create your account. Please try again.",
       });
     } finally {
       setIsCheckingEmail(false);
@@ -408,14 +480,6 @@ export default function Step1CompanyInfo() {
                             </span>
                           </p>
                         </div>
-                        {companyDebugOtp && (
-                          <span
-                            className="text-[10px] bg-amber-100 text-amber-800 font-mono px-2 py-0.5 rounded border border-amber-200"
-                            title="Test code in development"
-                          >
-                            Dev OTP: {companyDebugOtp}
-                          </span>
-                        )}
                       </div>
 
                       <div className="flex items-center gap-2">
@@ -656,14 +720,6 @@ export default function Step1CompanyInfo() {
                             </span>
                           </p>
                         </div>
-                        {adminDebugOtp && (
-                          <span
-                            className="text-[10px] bg-amber-100 text-amber-800 font-mono px-2 py-0.5 rounded border border-amber-200"
-                            title="Test code in development"
-                          >
-                            Dev OTP: {adminDebugOtp}
-                          </span>
-                        )}
                       </div>
 
                       <div className="flex items-center gap-2">
@@ -823,6 +879,116 @@ export default function Step1CompanyInfo() {
           </div>
         </div>
 
+        {/* COMPANY LOCATION — state-city package + auto clock format */}
+        <div className="rounded-xl border border-border bg-muted/30 p-5 space-y-4">
+          <div>
+            <h3 className="text-sm font-semibold text-foreground">
+              Company Location
+            </h3>
+            <p className="text-xs text-muted-foreground mt-0.5">
+              Your head office branch is created from this location, and the
+              clock format is auto-detected from it.
+            </p>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="space-y-1.5">
+              <label className="text-xs font-medium text-muted-foreground">Country</label>
+              <select
+                value={formData.country || "India"}
+                onChange={(e) =>
+                  updateFormData({
+                    country: e.target.value,
+                    state: e.target.value === "India" ? formData.state : "",
+                    city: "",
+                  })
+                }
+                className="w-full border rounded-md p-2 text-sm bg-white"
+              >
+                {COUNTRIES.map((c) => (
+                  <option key={c} value={c}>
+                    {c}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="space-y-1.5">
+              <label className="text-xs font-medium text-muted-foreground">State</label>
+              {formData.country && formData.country !== "India" ? (
+                <input
+                  type="text"
+                  value={formData.state || ""}
+                  onChange={(e) => updateFormData({ state: e.target.value })}
+                  placeholder="State / Province"
+                  className="w-full border rounded-md p-2 text-sm bg-white"
+                />
+              ) : (
+                <select
+                  value={formData.state || ""}
+                  onChange={(e) => updateFormData({ state: e.target.value, city: "" })}
+                  className="w-full border rounded-md p-2 text-sm bg-white"
+                >
+                  <option value="">Select state</option>
+                  {INDIA_STATES.map((s) => (
+                    <option key={s.state} value={s.state}>
+                      {s.state}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </div>
+            <div className="space-y-1.5">
+              <label className="text-xs font-medium text-muted-foreground">City</label>
+              {formData.country && formData.country !== "India" ? (
+                <input
+                  type="text"
+                  value={formData.city || ""}
+                  onChange={(e) => updateFormData({ city: e.target.value })}
+                  placeholder="City"
+                  className="w-full border rounded-md p-2 text-sm bg-white"
+                />
+              ) : (
+                <select
+                  value={formData.city || ""}
+                  onChange={(e) => updateFormData({ city: e.target.value })}
+                  className="w-full border rounded-md p-2 text-sm bg-white"
+                >
+                  <option value="">Select city</option>
+                  {(
+                    INDIA_STATES.find((s) => s.state === formData.state)
+                      ?.cities ?? []
+                  ).map((c) => (
+                    <option key={c} value={c}>
+                      {c}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </div>
+            <div className="space-y-1.5">
+              <label className="text-xs font-medium text-muted-foreground">Clock Format</label>
+              <select
+                value={formData.timeFormatOverride || "AUTO"}
+                onChange={(e) =>
+                  updateFormData({
+                    timeFormatOverride: e.target
+                      .value as "AUTO" | "12h" | "24h",
+                  })
+                }
+                className="w-full border rounded-md p-2 text-sm bg-white"
+              >
+                <option value="AUTO">
+                  Auto ({detectTimeFormat(formData.country) === "12h" ? "12-hour" : "24-hour"})
+                </option>
+                <option value="12h">12-hour (09:30 PM)</option>
+                <option value="24h">24-hour (21:30)</option>
+              </select>
+              <p className="text-[11px] text-muted-foreground">
+                {formatClockLabel(detectTimeFormat(formData.country))}
+              </p>
+            </div>
+          </div>
+        </div>
+
         {/* SUBMIT BUTTON */}
         <div className="pt-6 flex justify-end">
           <Button
@@ -830,7 +996,13 @@ export default function Step1CompanyInfo() {
             disabled={isCheckingEmail}
             className="bg-emerald-500 hover:bg-emerald-600 text-white"
           >
-            {isCheckingEmail ? "Checking…" : "Next Step"}
+            {isCheckingEmail
+              ? accountCreated
+                ? "Saving…"
+                : "Creating account…"
+              : accountCreated
+              ? "Save & Continue"
+              : "Create Account & Continue"}
           </Button>
         </div>
       </form>

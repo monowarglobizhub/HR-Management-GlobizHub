@@ -37,6 +37,7 @@ export const WORKSPACE_ROUTE_RULES: RouteRule[] = [
   { prefix: "/workspace/training", adminOnly: true, moduleKey: "training", planModuleKey: "training" },
   { prefix: "/workspace/employees", moduleKey: "employees" },
   { prefix: "/workspace/resignation", moduleKey: "resignation" },
+  { prefix: "/workspace/outsource", adminOnly: true, moduleKey: "outsource" },
   { prefix: "/workspace/attendance/approvals", adminOnly: true },
   { prefix: "/workspace/attendance", moduleKey: "attendance" },
 
@@ -57,6 +58,9 @@ export const WORKSPACE_ROUTE_RULES: RouteRule[] = [
   { prefix: "/workspace/my-payslips", moduleKey: "payslips", planModuleKey: "payroll" },
   // Loans page self-selects the admin console vs employee self-service view
   { prefix: "/workspace/loans", planModuleKey: "loans" },
+  // Expenses page self-selects: claim form + history for employees,
+  // approvals & reimbursement console for HR / managers / owner
+  { prefix: "/workspace/expenses" },
 
   // ----- Documents / tasks -----
   { prefix: "/workspace/documents/admin", adminOnly: true },
@@ -106,6 +110,7 @@ const MODULE_LABELS: Record<string, string> = {
   leave_policies: "Leave Policies",
   payslips: "My Payslips",
   payroll: "Payroll Processing",
+  expenses: "Expenses",
   shifts: "Shifts",
   tasks: "Tasks",
   documents: "Documents",

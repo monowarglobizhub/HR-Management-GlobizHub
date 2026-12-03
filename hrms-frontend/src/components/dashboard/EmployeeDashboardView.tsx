@@ -10,6 +10,8 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { usePermissions } from "@/context/PermissionContext";
 import { AttendanceWidget } from "@/components/dashboard/AttendanceWidget";
+import MiniCalendar from "@/components/dashboard/MiniCalendar";
+import WorkingIntensity from "@/components/dashboard/WorkingIntensity";
 
 export function EmployeeDashboardView() {
     const { isWidgetEnabled } = usePermissions();
@@ -81,6 +83,37 @@ export function EmployeeDashboardView() {
     (emp: any) => emp.department?.name === currentUser?.department?.name && emp.id !== currentUser?.id
   ) || [];
 
+  // Working-intensity series (last 30 days of own working hours)
+  const { data: intensity } = useQuery({
+    queryKey: ["myWorkingIntensity"],
+    queryFn: async () => {
+      const response = await api.get(`/attendance/intensity?scope=self&days=30`);
+      return response.data;
+    },
+    staleTime: 2 * 60 * 1000,
+  });
+
+  // Own leave requests (for calendar dots)
+  const { data: myLeaves } = useQuery({
+    queryKey: ["myLeaveDates"],
+    queryFn: async () => {
+      const response = await api.get(`/leaves/my`).catch(() => ({ data: [] }));
+      return response.data;
+    },
+  });
+  const leaveDates = Array.isArray(myLeaves)
+    ? myLeaves.flatMap((l: any) => {
+        if (!l?.startDate) return [];
+        const out: string[] = [];
+        const s = new Date(l.startDate);
+        const e = l.endDate ? new Date(l.endDate) : s;
+        for (let d = new Date(s); d <= e; d.setDate(d.getDate() + 1)) {
+          out.push(new Date(d).toISOString().slice(0, 10));
+        }
+        return out;
+      })
+    : [];
+
   // Count upcoming holidays
   const upcomingHolidaysCount = holidays?.filter((h: any) => new Date(h.date) >= new Date()).length || 0;
 
@@ -101,18 +134,38 @@ export function EmployeeDashboardView() {
         {/* Welcome Card */}
         <div className={`${showClockIn ? "lg:col-span-2" : "lg:col-span-3"} bg-gradient-to-r from-secondary to-primary rounded-3xl p-8 text-white flex flex-col justify-between shadow-sm relative overflow-hidden`}>
           <div className="relative z-10">
-            <span className="bg-white/20 text-xs px-3 py-1 rounded-full font-medium">Employee Portal</span>
-            
-            {/* ✅ UPDATED: Dynamic Greeting and Name */}
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="bg-white/20 text-xs px-3 py-1 rounded-full font-medium">Employee Portal</span>
+              {(currentUser as any)?.department?.branch?.name && (
+                <span className="bg-white/20 text-xs px-3 py-1 rounded-full font-medium flex items-center gap-1">
+                  📍 {(currentUser as any).department.branch.name}
+                </span>
+              )}
+              <span className="text-xs text-white/70 hidden sm:inline">
+                {new Date().toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "long", year: "numeric" })}
+              </span>
+            </div>
+
+            {/* ✅ Dynamic Greeting, Name and Organization */}
             <h1 className="text-3xl font-bold mt-4 text-white">
               {getGreeting()}, {currentUser?.firstName || 'Employee'}!
             </h1>
-            
+
             <p className="text-white/80 mt-2 max-w-md text-sm">
-              Your status today is tracked securely. Check your hours, manage your schedule, and stay connected with your team.
+              You are working at{" "}
+              <span className="font-semibold text-white">
+                {(currentUser as any)?.company?.name || (currentUser as any)?.companyName || "your organization"}
+              </span>
+              {(currentUser as any)?.department?.branch?.name ? (
+                <>
+                  {" "}· <span className="font-semibold text-white">{(currentUser as any).department.branch.name}</span> branch
+                </>
+              ) : null}
+              . Your status today is{" "}
+              <span className="font-semibold text-white">{stats?.todayStatus === 'PENDING' ? 'not clocked in' : (stats?.todayStatus || 'being updated').toLowerCase().replace('_', ' ')}</span>.
             </p>
           </div>
-          <div className="mt-6 flex items-center space-x-4 relative z-10">
+          <div className="mt-6 flex items-center space-x-4 relative z-10 flex-wrap gap-2">
             <div className="bg-white/10 px-4 py-2 rounded-2xl backdrop-blur-sm">
               <p className="text-xs text-primary/80">Monthly Attendance</p>
               <p className="text-xl font-bold text-white">{stats?.attendancePercentage || 0}%</p>
@@ -120,6 +173,10 @@ export function EmployeeDashboardView() {
             <div className="bg-white/10 px-4 py-2 rounded-2xl backdrop-blur-sm">
               <p className="text-xs text-primary/80">Hours Today</p>
               <p className="text-xl font-bold text-white">{stats?.workingHours || 0} hrs</p>
+            </div>
+            <div className="bg-white/10 px-4 py-2 rounded-2xl backdrop-blur-sm">
+              <p className="text-xs text-primary/80">Days Present</p>
+              <p className="text-xl font-bold text-white">{stats?.presentDays || 0}</p>
             </div>
           </div>
         </div>
@@ -201,7 +258,17 @@ export function EmployeeDashboardView() {
 
         {/* Middle Column (Holidays & Leave Info) */}
         <div className="space-y-6">
-          
+
+          {/* ✅ Calendar with holidays & leave markers */}
+          <MiniCalendar holidays={holidays || []} leaveDates={leaveDates} />
+
+          {/* ✅ Working intensity (own hours, last 30 days) */}
+          <WorkingIntensity
+            series={intensity?.series || []}
+            avgHours={intensity?.avgHours}
+            title="My Working Intensity"
+          />
+
           <Card className="border-border bg-card shadow-sm">
             <CardHeader className="pb-3">
               <CardTitle className="text-base font-bold text-foreground flex items-center">

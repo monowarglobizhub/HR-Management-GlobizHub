@@ -26,7 +26,7 @@ export class UserService {
    * Create/update the User hub row for an Employee profile.
    * Idempotent — safe to call after any employee create or password write.
    */
-  async syncForEmployee(email: string) {
+  async syncForEmployee(email: string | null | undefined) {
     if (!email) return null;
     const normalized = email.trim().toLowerCase();
     const employee = await this.prisma.employee.findUnique({

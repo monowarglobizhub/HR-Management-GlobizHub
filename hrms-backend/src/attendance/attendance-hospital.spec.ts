@@ -24,6 +24,9 @@ describe('AttendanceService - Cross-Midnight & Multi-Punch Spec', () => {
       companySettings: {
         findUnique: jest.fn(),
       },
+      employee: {
+        findUnique: jest.fn(),
+      },
       shift: {
         findUnique: jest.fn(),
       },

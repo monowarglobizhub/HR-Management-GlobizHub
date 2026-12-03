@@ -13,6 +13,7 @@ import {
   LoanRequestDto,
   LoanUpdateDto,
   LoanSettingsDto,
+  LoanImportRowDto,
 } from './dto/loan.dto';
 
 /**
@@ -726,5 +727,151 @@ export class LoanService {
       include: { repayments: { orderBy: { repaymentDate: 'asc' } } },
       orderBy: { createdAt: 'desc' },
     });
+  }
+
+  // ==========================================
+  // BULK IMPORT (frontend parses Excel, posts JSON)
+  // ==========================================
+
+  /** Resolve an import row to an employee: employeeCode first, then employeeId. */
+  private async resolveImportEmployee(
+    companyId: string,
+    row: { employeeCode?: string; employeeId?: string },
+  ) {
+    const code = row.employeeCode?.trim();
+    const id = row.employeeId?.trim();
+    if (!code && !id) {
+      throw new BadRequestException(
+        'Row is missing both employeeCode and employeeId',
+      );
+    }
+    if (code) {
+      const byCode = await this.prisma.employee.findFirst({
+        where: { employeeCode: code, companyId },
+      });
+      if (byCode) return byCode;
+    }
+    if (id) {
+      const byId = await this.prisma.employee.findFirst({
+        where: { id, companyId },
+      });
+      if (byId) return byId;
+    }
+    throw new BadRequestException(
+      `Employee not found in your company (employeeCode: ${code || '—'}, employeeId: ${id || '—'})`,
+    );
+  }
+
+  /**
+   * Bulk loan import. Field mapping to the EmployeeLoan model:
+   *   principal            -> principalAmount
+   *   emiAmount            -> monthlyEmi
+   *   installmentsRemaining-> remaining installments; remainingBalance is
+   *                           emiAmount * installmentsRemaining, and any
+   *                           shortfall (principal > outstanding) is recorded
+   *                           as totalPaid with the original tenure extended
+   *                           by the estimated already-paid installments.
+   *   startDate            -> disbursedDate + deductionStartMonth/Year
+   *   description          -> reason
+   *   loanType             -> type (normalized UPPER_SNAKE; PERSONAL_LOAN
+   *                           when omitted — the column accepts any string)
+   *   status               -> 'ACTIVE' (imported loans are live loans)
+   * The one-active-loan-per-employee request rule is intentionally NOT
+   * enforced here (imports migrate existing/authoritative records).
+   */
+  async importLoans(
+    companyId: string,
+    dto: { rows: LoanImportRowDto[] },
+    actor: { id: string; role: string },
+  ) {
+    if (!['OWNER', 'HR_HEAD'].includes(actor.role)) {
+      throw new ForbiddenException(
+        'Only OWNER / HR_HEAD can bulk-import loans',
+      );
+    }
+    if (!Array.isArray(dto.rows) || dto.rows.length === 0) {
+      throw new BadRequestException('rows must be a non-empty array');
+    }
+
+    const errors: Array<{ row: number; message: string }> = [];
+    let created = 0;
+
+    for (let i = 0; i < dto.rows.length; i++) {
+      const row = dto.rows[i];
+      try {
+        const employee = await this.resolveImportEmployee(companyId, row);
+        if (!Number.isFinite(row.principal) || row.principal <= 0) {
+          throw new BadRequestException('principal must be a number > 0');
+        }
+        if (!Number.isFinite(row.emiAmount) || row.emiAmount <= 0) {
+          throw new BadRequestException('emiAmount must be a number > 0');
+        }
+        if (
+          !Number.isInteger(row.installmentsRemaining) ||
+          row.installmentsRemaining < 1
+        ) {
+          throw new BadRequestException(
+            'installmentsRemaining must be an integer >= 1',
+          );
+        }
+
+        const type = row.loanType?.trim()
+          ? String(row.loanType)
+              .trim()
+              .toUpperCase()
+              .replace(/[\s-]+/g, '_')
+          : 'PERSONAL_LOAN';
+
+        const start = row.startDate ? new Date(row.startDate) : new Date();
+        if (Number.isNaN(start.getTime())) {
+          throw new BadRequestException('startDate must be a valid ISO date');
+        }
+
+        const remainingBalance = round2(
+          row.emiAmount * row.installmentsRemaining,
+        );
+        const totalPaid = Math.max(0, round2(row.principal - remainingBalance));
+        const alreadyPaidInstallments =
+          row.emiAmount > 0 ? Math.floor(totalPaid / row.emiAmount) : 0;
+        const tenureMonths = Math.max(
+          1,
+          row.installmentsRemaining + alreadyPaidInstallments,
+        );
+
+        const loan = await this.prisma.employeeLoan.create({
+          data: {
+            companyId,
+            employeeId: employee.id,
+            type,
+            principalAmount: round2(row.principal),
+            interestRate: 0,
+            tenureMonths,
+            monthlyEmi: round2(row.emiAmount),
+            disbursedDate: start,
+            deductionStartMonth: start.getMonth() + 1,
+            deductionStartYear: start.getFullYear(),
+            status: 'ACTIVE',
+            totalPaid,
+            remainingBalance,
+            reason: row.description ?? null,
+          },
+        });
+        await this.log(
+          loan.id,
+          'CREATED',
+          actor.id,
+          undefined,
+          `Bulk import: ${type} principal ${loan.principalAmount}, EMI ${loan.monthlyEmi} x ${row.installmentsRemaining} remaining`,
+        );
+        created += 1;
+      } catch (err: any) {
+        errors.push({
+          row: i,
+          message: err?.message ?? 'Failed to import row',
+        });
+      }
+    }
+
+    return { total: dto.rows.length, created, errors };
   }
 }

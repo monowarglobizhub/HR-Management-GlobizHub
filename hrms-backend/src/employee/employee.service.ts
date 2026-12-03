@@ -2,12 +2,17 @@ import {
   Injectable,
   ConflictException,
   NotFoundException,
+  BadRequestException,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateEmployeeDto } from './dto/create-employee.dto';
 import { UpdateEmployeeDto } from './dto/update-employee.dto';
 import { QueryEmployeesDto } from './dto/query-employees.dto';
 import { BulkImportEmployeeRowDto } from './dto/bulk-import-employee.dto';
+import {
+  CreateDirectEmployeeDto,
+  LoginAccessDto,
+} from './dto/login-access.dto';
 import * as bcrypt from 'bcrypt';
 import { Resend } from 'resend';
 import { randomBytes, createHash } from 'crypto';
@@ -71,11 +76,25 @@ export class EmployeeService {
     // 1. Employment Status Filter (defaults to all if 'ALL' or empty, else filters by status)
     if (query?.status && query.status.toUpperCase() !== 'ALL') {
       where.employmentStatus = query.status.toUpperCase();
+    } else {
+      // Offboarded employees are soft-deleted from the admin's default list —
+      // they remain visible to the super admin in the platform console.
+      where.employmentStatus = { notIn: ['RESIGNED', 'TERMINATED'] };
     }
 
     // 2. Department Filter
     if (query?.departmentId && query.departmentId !== 'all') {
       where.departmentId = query.departmentId;
+    }
+
+    // 2b. BRANCH-WISE filtering: employees whose department belongs to a branch
+    if (query?.branchId && query.branchId !== 'all') {
+      // BRANCH IS THE ROOT — match the direct assignment OR the department's
+      // branch (covers employees created before the direct link existed)
+      where.OR = [
+        { branchId: query.branchId },
+        { department: { branchId: query.branchId } },
+      ];
     }
 
     // 3. Role Filter
@@ -116,11 +135,14 @@ export class EmployeeService {
             lastName: true,
           },
         },
+        branchId: true,
+        branch: { select: { id: true, name: true, isHeadquarters: true } },
         departmentId: true,
         department: {
           select: {
             id: true,
             name: true,
+            branch: { select: { id: true, name: true, isHeadquarters: true } },
           },
         },
         designationId: true,
@@ -128,6 +150,257 @@ export class EmployeeService {
       },
       orderBy: { createdAt: 'desc' },
     });
+  }
+
+  // ==========================================================================
+  // #11: ADMIN-ISSUED LOGINS for staff without an email (security guards,
+  // field workers). The admin creates the employee directly (no invite email)
+  // and issues a username + password — the employee logs in with either.
+  // ==========================================================================
+
+  /** Creates an employee WITHOUT an email — no invite cycle, ACTIVE at once. */
+  async createDirectEmployee(
+    companyId: string,
+    dto: CreateDirectEmployeeDto,
+    actorId?: string,
+  ) {
+    // Subscription enforcement: seat caps (freemium / plan / platform hard cap)
+    await this.limits.assertCanAddUsers(companyId, 1);
+    const safeRole = (this.limits.sanitizeAssignableRole(
+      dto.role ?? 'EMPLOYEE',
+    ) ?? 'EMPLOYEE') as any;
+
+    // Employee code: explicit value, else generated per Company Settings
+    const employeeCode = dto.employeeCode?.trim()
+      ? dto.employeeCode.trim()
+      : await generateDepartmentScopedEmployeeCode({
+          companyId,
+          departmentId: dto.departmentId ?? null,
+          prisma: this.prisma,
+        });
+
+    // Login username: explicit value, else the employee code itself
+    // Branch: explicit, else inherited from the department's branch
+    const branchId = await this.resolveBranchAssignment(
+      companyId,
+      dto.branchId,
+      dto.departmentId,
+    );
+    const loginUsername = dto.loginUsername?.trim() || employeeCode;
+    const usernameClash = await this.prisma.employee.findFirst({
+      where: {
+        loginUsername: { equals: loginUsername, mode: 'insensitive' },
+      },
+      select: { id: true },
+    });
+    if (usernameClash) {
+      throw new ConflictException(
+        `Login username "${loginUsername}" is already in use.`,
+      );
+    }
+
+    // Password: admin-provided, else generated and returned exactly once
+    const generatedPassword =
+      dto.password && dto.password.length >= 6
+        ? undefined
+        : randomBytes(6).toString('hex');
+    const hashedPassword = await bcrypt.hash(
+      generatedPassword ?? dto.password!,
+      10,
+    );
+
+    const newEmployee: any = await this.prisma.employee.create({
+      data: {
+        firstName: dto.firstName,
+        lastName: dto.lastName,
+        email: null, // no email — logs in with username / employee code
+        phone: dto.phone || null,
+        role: safeRole,
+        password: hashedPassword,
+        companyId,
+        employeeCode,
+        loginUsername,
+        employmentStatus: 'ACTIVE',
+        ...(branchId && { branchId }),
+        ...(dto.departmentId && { departmentId: dto.departmentId }),
+        ...(dto.designationId && { designationId: dto.designationId }),
+        ...(dto.reportingManagerId && {
+          reportingManagerId: dto.reportingManagerId,
+        }),
+      },
+    });
+
+    // Annual seat billing: charge the new seat prorated until contract end
+    await this.limits.chargeNewSeats(companyId, 1);
+
+    await this.auditService.logAction(
+      companyId,
+      actorId ?? newEmployee.id,
+      'CREATE',
+      'Employee',
+      newEmployee.id,
+      null,
+      {
+        method: 'DIRECT_NO_EMAIL',
+        employeeCode: newEmployee.employeeCode,
+        loginUsername: newEmployee.loginUsername,
+      },
+    );
+
+    delete newEmployee.password;
+    return { ...newEmployee, generatedPassword };
+  }
+
+  /** Current login access snapshot for the admin UI. */
+  async getLoginAccess(companyId: string, employeeId: string) {
+    const employee = await this.prisma.employee.findFirst({
+      where: { id: employeeId, companyId },
+      select: {
+        id: true,
+        firstName: true,
+        lastName: true,
+        email: true,
+        employeeCode: true,
+        loginUsername: true,
+        employmentStatus: true,
+        inviteToken: true,
+      },
+    });
+    if (!employee) {
+      throw new NotFoundException('Employee not found in your organisation.');
+    }
+    return {
+      employeeId: employee.id,
+      name: `${employee.firstName} ${employee.lastName}`.trim(),
+      email: employee.email,
+      employeeCode: employee.employeeCode,
+      loginUsername: employee.loginUsername,
+      employmentStatus: employee.employmentStatus,
+      hasEmail: !!employee.email,
+      pendingInvite: !!employee.inviteToken,
+      suggestedUsername:
+        employee.loginUsername ||
+        employee.employeeCode ||
+        `${employee.firstName}.${employee.lastName}`
+          .toLowerCase()
+          .replace(/[^a-z0-9.]/g, ''),
+    };
+  }
+
+  /** Sets / resets the username + password the employee logs in with. */
+  async setLoginAccess(
+    companyId: string,
+    employeeId: string,
+    dto: LoginAccessDto,
+    actorId?: string,
+  ) {
+    const employee = await this.prisma.employee.findFirst({
+      where: { id: employeeId, companyId },
+      select: {
+        id: true,
+        loginUsername: true,
+        employmentStatus: true,
+      },
+    });
+    if (!employee) {
+      throw new NotFoundException('Employee not found in your organisation.');
+    }
+
+    const newUsername = dto.loginUsername?.trim();
+    if (newUsername && newUsername !== employee.loginUsername) {
+      const clash = await this.prisma.employee.findFirst({
+        where: {
+          loginUsername: { equals: newUsername, mode: 'insensitive' },
+          id: { not: employee.id },
+        },
+        select: { id: true },
+      });
+      if (clash) {
+        throw new ConflictException(
+          `Login username "${newUsername}" is already in use.`,
+        );
+      }
+    }
+
+    if (!dto.autoGenerate && dto.password && dto.password.length < 6) {
+      throw new BadRequestException(
+        'Password must be at least 6 characters long.',
+      );
+    }
+
+    // Password: admin-provided, else generated and returned exactly once
+    const generatedPassword =
+      dto.autoGenerate || !dto.password
+        ? randomBytes(6).toString('hex')
+        : undefined;
+    const hashedPassword = await bcrypt.hash(
+      generatedPassword ?? dto.password!,
+      10,
+    );
+
+    const updated = await this.prisma.employee.update({
+      where: { id: employee.id },
+      data: {
+        password: hashedPassword,
+        ...(newUsername ? { loginUsername: newUsername } : {}),
+        // Admin-issued credentials put the account straight into service —
+        // clear any pending invite so the employee can log in immediately.
+        employmentStatus:
+          employee.employmentStatus === 'INVITED' ? 'ACTIVE' : undefined,
+        inviteToken: null,
+        resetPasswordExpires: null,
+      },
+    });
+
+    await this.auditService.logAction(
+      companyId,
+      actorId ?? employee.id,
+      'UPDATE',
+      'Employee',
+      employee.id,
+      null,
+      {
+        action: 'LOGIN_ACCESS_SET',
+        loginUsername: updated.loginUsername,
+      },
+    );
+
+    return {
+      loginUsername: updated.loginUsername,
+      employeeCode: updated.employeeCode,
+      employmentStatus: updated.employmentStatus,
+      ...(generatedPassword ? { generatedPassword } : {}),
+    };
+  }
+
+  /**
+   * BRANCH IS THE ROOT — resolves the employee's branch: an explicitly
+   * provided branchId (validated against the company) or, when omitted, the
+   * branch of the assigned department.
+   */
+  private async resolveBranchAssignment(
+    companyId: string,
+    branchId?: string | null,
+    departmentId?: string | null,
+  ): Promise<string | null> {
+    if (branchId) {
+      const branch = await this.prisma.branch.findFirst({
+        where: { id: branchId, companyId },
+        select: { id: true },
+      });
+      if (!branch) {
+        throw new NotFoundException('Branch not found in your organisation.');
+      }
+      return branch.id;
+    }
+    if (departmentId) {
+      const dept = await this.prisma.department.findFirst({
+        where: { id: departmentId, companyId },
+        select: { branchId: true },
+      });
+      return dept?.branchId ?? null;
+    }
+    return null;
   }
 
   async inviteEmployee(
@@ -140,6 +413,13 @@ export class EmployeeService {
     // Freemium business-email policy + role sanitization (no privilege escalation)
     await this.limits.assertEmailAllowedForOrg(companyId, dto.email);
     const safeRole = this.limits.sanitizeAssignableRole(dto.role) as any;
+
+    // BRANCH IS THE ROOT — explicit branch, else inherited from the department
+    const branchId = await this.resolveBranchAssignment(
+      companyId,
+      dto.branchId,
+      dto.departmentId,
+    );
 
     const existingEmployee = await this.prisma.employee.findUnique({
       where: { email: dto.email },
@@ -172,6 +452,7 @@ export class EmployeeService {
         resetPasswordExpires: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
         employeeCode: null, // Defer ID generation until onboarding completion
         employmentStatus: 'INVITED',
+        ...(branchId && { branchId }),
         ...(dto.departmentId && { departmentId: dto.departmentId }),
         ...(dto.designationId && { designationId: dto.designationId }),
         ...(dto.reportingManagerId && {
@@ -407,6 +688,13 @@ export class EmployeeService {
     if (targetEmployeeCode !== undefined) {
       (restDto as any).employeeCode = targetEmployeeCode;
     }
+    // BRANCH IS THE ROOT — ''/null clears, otherwise a validated company branch
+    if (dto.branchId !== undefined) {
+      (restDto as any).branchId =
+        dto.branchId === null || dto.branchId === ''
+          ? null
+          : await this.resolveBranchAssignment(companyId, dto.branchId);
+    }
     const encryptedData = encryptPayload(restDto);
 
     const updated = await this.prisma.employee.update({
@@ -422,6 +710,7 @@ export class EmployeeService {
         employeeCode: true,
         uanNumber: true,
         departmentId: true,
+        isFieldStaff: true,
       },
     });
 
@@ -804,20 +1093,33 @@ export class EmployeeService {
     employeeId: string,
     data: { exitDate: Date; reason: string; notes?: string },
   ) {
-    return this.prisma.employeeExit.upsert({
-      where: { employeeId },
-      update: {
-        exitDate: new Date(data.exitDate),
-        reason: data.reason,
-        exitInterviewNotes: data.notes,
-      },
-      create: {
-        employeeId,
-        exitDate: new Date(data.exitDate),
-        reason: data.reason,
-        exitInterviewNotes: data.notes,
-      },
-    });
+    const [exit] = await this.prisma.$transaction([
+      this.prisma.employeeExit.upsert({
+        where: { employeeId },
+        update: {
+          exitDate: new Date(data.exitDate),
+          reason: data.reason,
+          exitInterviewNotes: data.notes,
+        },
+        create: {
+          employeeId,
+          exitDate: new Date(data.exitDate),
+          reason: data.reason,
+          exitInterviewNotes: data.notes,
+        },
+      }),
+      // SOFT-DELETE: also mark the employment record offboarded and
+      // deactivate the unified login user (kept for super-admin visibility).
+      this.prisma.employee.update({
+        where: { id: employeeId },
+        data: { employmentStatus: 'RESIGNED' },
+      }),
+      this.prisma.user.updateMany({
+        where: { employeeId },
+        data: { isActive: false },
+      }),
+    ]);
+    return exit;
   }
 
   async findEmployeeById(companyId: string, employeeId: string) {
@@ -862,6 +1164,11 @@ export class EmployeeService {
     if (employee.employmentStatus !== 'INVITED') {
       throw new ConflictException(
         'Invitation can only be resent to employees with INVITED status.',
+      );
+    }
+    if (!employee.email) {
+      throw new ConflictException(
+        'This employee has no email on file — issue login credentials via Login Access instead.',
       );
     }
 
@@ -1197,7 +1504,7 @@ export class EmployeeService {
       select: { email: true },
     });
     const existingEmailSet = new Set(
-      existingEmployees.map((e) => e.email.toLowerCase()),
+      existingEmployees.map((e) => (e.email ?? '').toLowerCase()),
     );
 
     // 4. Process each non-duplicate employee
@@ -1377,7 +1684,7 @@ export class EmployeeService {
 
         imported.push({
           id: createdEmp.id,
-          email: createdEmp.email,
+          email: createdEmp.email ?? '',
           name: `${firstName} ${lastName}`,
         });
       } catch (err: any) {

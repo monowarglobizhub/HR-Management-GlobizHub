@@ -1,6 +1,7 @@
 "use client";
 
 import api, { API_BASE_URL } from "@/lib/api";
+import { authApi } from "@/lib/api/auth";
 // src/components/wizard/Step10InviteEmployees.tsx
 
 import { useState, useRef } from "react";
@@ -65,7 +66,8 @@ const step10Schema = z.object({
 });
 
 export default function Step10InviteEmployees() {
-  const { formData, updateFormData, prevStep } = useSetupWizardStore();
+  const { formData, updateFormData, prevStep, accountCreated, resetForm } =
+    useSetupWizardStore();
   const router = useRouter();
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isParsing, setIsParsing] = useState(false);
@@ -226,13 +228,28 @@ export default function Step10InviteEmployees() {
     };
 
     try {
-            const response = await api.post(`/auth/register`, finalPayload);
+      if (accountCreated) {
+        // PHASE 2: the account exists (created at step 1) — apply the
+        // organization onboarding payload and unlock the HRMS.
+        const response = await authApi.completeOnboarding(finalPayload);
+        if (response?.access_token) {
+          localStorage.setItem("hrms_token", response.access_token);
+          localStorage.setItem("token", response.access_token);
+        }
+        // Onboarding is done — clear the persisted wizard state.
+        resetForm();
+        // Clean redirect to initialize all authentication context & dashboard state
+        window.location.href = "/workspace/dashboard";
+      } else {
+        // Legacy single-shot registration (full payload creates everything)
+        const response = await api.post(`/auth/register`, finalPayload);
 
-      // Save JWT token
-      localStorage.setItem("hrms_token", response.data.access_token);
+        // Save JWT token
+        localStorage.setItem("hrms_token", response.data.access_token);
 
-      // Clean redirect to initialize all authentication context & dashboard state
-      window.location.href = "/workspace/dashboard";
+        // Clean redirect to initialize all authentication context & dashboard state
+        window.location.href = "/workspace/dashboard";
+      }
     } catch (error: any) {
       console.error("Registration failed:", error.response?.data || error.message);
       alert(error.response?.data?.message || "Registration failed. Check the console.");

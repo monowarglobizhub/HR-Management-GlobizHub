@@ -16,12 +16,15 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { usePermissions } from "@/context/PermissionContext";
 import { AttendanceWidget } from "@/components/dashboard/AttendanceWidget";
 import { BroadcastNotificationModal } from "@/components/notifications/BroadcastNotificationModal";
+import { useBranchStore } from "@/store/useBranchStore";
+import MiniCalendar from "@/components/dashboard/MiniCalendar";
 
 export function HRDashboardView() {
   const { isWidgetEnabled } = usePermissions();
   const showClockIn = isWidgetEnabled("clock_in_widget");
   const queryClient = useQueryClient();
     const getToken = () => localStorage.getItem("hrms_token");
+    const { selectedBranchId, selectedBranchName } = useBranchStore();
 
   // Local state for Announcement Publisher
   const [announcementForm, setAnnouncementForm] = useState({ title: "", content: "" });
@@ -38,11 +41,23 @@ export function HRDashboardView() {
     },
   });
 
-  // 2. Fetch Admin Stats (Total employees, present, absent, late)
+  // 2. Fetch Admin Stats (Total employees, present, absent, late — branch-scoped)
   const { data: stats, isLoading: loadingStats } = useQuery({
-    queryKey: ["adminDashboardStats"],
+    queryKey: ["adminDashboardStats", selectedBranchId],
     queryFn: async () => {
-      const response = await api.get(`/attendance/admin-stats`, {
+      const qs = selectedBranchId && selectedBranchId !== "all" ? `?branchId=${selectedBranchId}` : "";
+      const response = await api.get(`/attendance/admin-stats${qs}`, {
+        headers: { Authorization: `Bearer ${getToken()}` }
+      });
+      return response.data;
+    },
+  });
+
+  // 2b. Company holidays for the dashboard calendar
+  const { data: holidays } = useQuery({
+    queryKey: ["hrDashboardHolidays"],
+    queryFn: async () => {
+      const response = await api.get(`/leaves/holidays`, {
         headers: { Authorization: `Bearer ${getToken()}` }
       });
       return response.data;
@@ -219,6 +234,19 @@ export function HRDashboardView() {
             </CardContent>
           </Card>
         </Link>
+      </div>
+
+      {/* CALENDAR ROW */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 sm:gap-6">
+        <MiniCalendar holidays={holidays || []} />
+        <div className="lg:col-span-2 rounded-2xl border border-border bg-card p-5 shadow-sm">
+          <h3 className="text-sm font-bold text-foreground">
+            {selectedBranchId && selectedBranchId !== "all" ? `Branch View — ${selectedBranchName}` : "Company-wide View"}
+          </h3>
+          <p className="text-xs text-muted-foreground mt-1">
+            Stats, approvals and operations below are {selectedBranchId && selectedBranchId !== "all" ? "scoped to the selected branch" : "company-wide"}. Use the navbar branch selector to switch.
+          </p>
+        </div>
       </div>
 
       {/* MAIN CONTENT SPLIT */}

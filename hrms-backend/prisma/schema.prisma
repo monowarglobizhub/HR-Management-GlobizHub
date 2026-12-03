@@ -158,6 +158,16 @@ model Company {
   slug                 String?       @unique
   status               CompanyStatus @default(PENDING_VERIFICATION)
 
+  // Two-phase self-serve registration:
+  // 1) POST /auth/register-basic creates the account (email OTP verified)
+  //    with onboardingCompleted=false — logins land on the org onboarding
+  //    wizard until setup is finished.
+  // 2) POST /auth/onboarding/complete applies the wizard payload and flips
+  //    onboardingCompleted=true, unlocking the HRMS.
+  // Default TRUE so platform-created / pre-existing orgs are never locked out.
+  onboardingCompleted Boolean @default(true)
+  onboardingStep      Int     @default(0)
+
   // SaaS Platform Relations
   subscriptions        Subscription[]
   featureOverrides     OrganizationFeatureOverride[]
@@ -167,11 +177,16 @@ model Company {
   smtpConfig           SmtpConfig?
   emailTemplates       EmailTemplate[]
 
+  // Outsource module (HR agency outsources staff to client companies)
+  outsourceClients    OutsourceClient[]
+  outsourcePlacements OutsourcePlacement[] @relation("OutsourcePlacementCompany")
+
   taxDeclarations      EmployeeTaxDeclaration[]
   employeeLoans        EmployeeLoan[]
   credentials          ProfessionalCredential[]
   payrollBatchRuns     PayrollBatchRun[]
   salaryRevisions      SalaryRevisionHistory[]
+  expenseClaims        ExpenseClaim[]
 
   @@index([status, createdAt])
   @@index([subscription, status])
@@ -183,7 +198,9 @@ model Employee {
   companyId   String
   firstName   String
   lastName    String
-  email       String       @unique
+  // Nullable: staff without any email (security guards, field workers) are
+  // created directly by the admin and log in with a username / employee code.
+  email       String?      @unique
   phone       String?
   password    String // Hashed
   role        EmployeeRole @default(EMPLOYEE)
@@ -192,11 +209,24 @@ model Employee {
   // Prefix ID (e.g., ABC-0001)
   employeeCode String? @unique
 
+  // #11: admin-issued login for staff without an email — /auth/login resolves
+  // it alongside the email and the employee code
+  loginUsername String? @unique
+
   departmentId String?
   department   Department? @relation(fields: [departmentId], references: [id])
 
+  // BRANCH IS THE ROOT ORG UNIT — every employee belongs to a branch
+  // (direct assignment; falls back to the department's branch when unset)
+  branchId     String?
+  branch       Branch?    @relation(fields: [branchId], references: [id])
+
   company     Company      @relation(fields: [companyId], references: [id], onDelete: Cascade)
   attendances Attendance[]
+  // Branches where this employee is the Branch Head (approves leaves etc.)
+  managedBranches Branch[] @relation("BranchHead")
+  // Outsource placements: client companies this employee is deployed to
+  outsourcePlacements OutsourcePlacement[] @relation("OutsourcePlacementEmployee")
   createdAt   DateTime     @default(now())
   updatedAt   DateTime     @updatedAt
 
@@ -238,10 +268,18 @@ model Employee {
   taxDeclarations        EmployeeTaxDeclaration[]
   employeeLoans          EmployeeLoan[]
   credentials            ProfessionalCredential[]
+  expenseClaims          ExpenseClaim[]
 
   workerType             WorkerType @default(SALARIED)
   tdsSection             String?    @default("192") // "192" for Salaried, "194J" for Consultants
   tdsRate                Float?     @default(10) // 10% for 194J professional fees
+
+  // Shift-start reminder lead time in minutes (how long before the assigned
+  // shift starts the employee wants an in-app reminder). 5..120, default 15.
+  shiftReminderMinutes Int     @default(15)
+  // Field-staff flag: when combined with the company's fieldStaffUnrestricted
+  // setting, bypasses the clock-in geofence radius check.
+  isFieldStaff         Boolean @default(false)
 
   // Add these for Password Reset
   resetPasswordToken   String?
@@ -436,6 +474,11 @@ model CompanySettings {
   companyLogo   String?
   officeAddress String?
   timeZone      String   @default("UTC")
+  // Company-wide currency for payroll/payslips/billing display (ISO 4217)
+  currency      String   @default("INR")
+  // Company-wide clock display format — auto-detected from the registered
+  // state/city ("12h" for India / US, "24h" for most others)
+  timeFormat    String   @default("12h")
   workingDays   String[] // e.g. ["MONDAY", "TUESDAY", ...]
   fiscalYear    String   @default("Jan - Dec")
 
@@ -444,6 +487,9 @@ model CompanySettings {
   officeLatitude       Float?
   officeLongitude      Float?
   allowedRadiusMeters  Int      @default(100)
+  // Field-staff exemption: when true, employees flagged isFieldStaff may
+  // clock in from anywhere (the geofence radius check is bypassed for them).
+  fieldStaffUnrestricted Boolean @default(true)
   officeWifiSsids      String[] // Array of allowed Wi-Fi network names
   enableGps            Boolean  @default(true)
   enableWifi           Boolean  @default(false)
@@ -543,12 +589,25 @@ model Attendance {
   companyId String
   company   Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
 
+  // Branch-wise attendance: which branch/location the attendance was marked at
+  // plus the raw GPS coordinates captured while clocking in/out.
+  branchId          String?
+  branch            Branch? @relation("AttendanceBranch", fields: [branchId], references: [id], onDelete: SetNull)
+  checkInLatitude   Float?
+  checkInLongitude  Float?
+  checkOutLatitude  Float?
+  checkOutLongitude Float?
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
   overtimeHours Float?  @default(0) // Hours worked beyond the shift
   isLate        Boolean @default(false)
   isHalfDay     Boolean @default(false)
+
+  // Minutes the employee was late at check-in (check-in time vs shift/office
+  // start time in the tenant timezone). Null when not late.
+  lateMinutes   Int?
 
   // Link to corrections
   corrections AttendanceCorrection[]
@@ -694,9 +753,26 @@ model Branch {
   company     Company      @relation(fields: [companyId], references: [id], onDelete: Cascade)
   name        String // e.g., "Headquarters", "Bangalore Tech Hub"
   address     String?
+  // Branch location — state/city drive the auto-detected 12h/24h clock
+  // format and the branch-wise attendance geofence
+  country     String?
+  state       String?
+  city        String?
+  // Branch-wise attendance geofence — when set, clock-in/out verifies and
+  // records location against THIS branch instead of the single company office.
+  latitude            Float?
+  longitude           Float?
+  allowedRadiusMeters Int?
+  isHeadquarters      Boolean @default(false)
+  // Branch Head — approves leaves / administrative requests for this branch.
+  headEmployeeId String?
+  headEmployee   Employee? @relation("BranchHead", fields: [headEmployeeId], references: [id], onDelete: SetNull)
   departments Department[]
+  employees   Employee[]
   currentPositionChanges  EmployeePositionChange[] @relation("CurrentBranchPositionChanges")
   proposedPositionChanges EmployeePositionChange[] @relation("ProposedBranchPositionChanges")
+  attendances Attendance[] @relation("AttendanceBranch")
+  expenseClaims ExpenseClaim[]
   createdAt   DateTime     @default(now())
 
   @@index([companyId])
@@ -3771,4 +3847,93 @@ model AppraisalOutcome {
   updatedAt         DateTime              @updatedAt
 
   @@index([reviewId])
+}
+
+// ==========================================
+// OUTSOURCE MODULE — HR agency staffing
+// An HR agency (the tenant) manages client companies and places
+// (outsources) its own employees to work at those clients.
+// ==========================================
+
+model OutsourceClient {
+  id            String   @id @default(uuid())
+  companyId     String
+  company       Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  name          String
+  contactPerson String?
+  email         String?
+  phone         String?
+  address       String?
+  gstin         String?
+  industry      String?
+  notes         String?
+  status        String   @default("ACTIVE") // ACTIVE | INACTIVE
+  placements    OutsourcePlacement[]
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([companyId])
+}
+
+model OutsourcePlacement {
+  id           String    @id @default(uuid())
+  companyId    String
+  company      Company   @relation("OutsourcePlacementCompany", fields: [companyId], references: [id], onDelete: Cascade)
+  clientId     String
+  client       OutsourceClient @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  employeeId   String
+  employee     Employee  @relation("OutsourcePlacementEmployee", fields: [employeeId], references: [id], onDelete: Cascade)
+  roleAtClient String?
+  startDate    DateTime  @default(now())
+  endDate      DateTime?
+  billingRate  Float?
+  currency     String    @default("INR")
+  billingType  String    @default("MONTHLY") // MONTHLY | HOURLY | PER_PLACEMENT
+  status       String    @default("ACTIVE") // ACTIVE | ENDED
+  notes        String?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  @@index([companyId])
+  @@index([clientId])
+  @@index([employeeId])
+}
+
+// ==========================================
+// --- EXPENSE CLAIMS MODULE ---
+// ==========================================
+
+enum ExpenseCategory {
+  TRAVEL
+  FOOD
+  TELEPHONE
+  OTHER
+}
+
+model ExpenseClaim {
+  id           String          @id @default(uuid())
+  companyId    String
+  company      Company         @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  employeeId   String
+  employee     Employee        @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  branchId     String?
+  branch       Branch?         @relation(fields: [branchId], references: [id])
+  title        String
+  category     ExpenseCategory @default(OTHER)
+  amount       Float
+  currency     String          @default("INR")
+  expenseDate  DateTime
+  description  String?
+  billUrl      String?
+  // PENDING -> HR_APPROVED -> ACCOUNTS_APPROVED -> BRANCH_APPROVED -> APPROVED -> REIMBURSED | REJECTED
+  status       String          @default("PENDING")
+  currentLevel Int             @default(1)
+  approvals    Json            @default("[]")
+  comment      String?
+  createdAt    DateTime        @default(now())
+  updatedAt    DateTime        @updatedAt
+
+  @@index([companyId, status])
+  @@index([employeeId])
+  @@index([branchId])
 }

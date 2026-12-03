@@ -3,6 +3,7 @@ import {
   IsEmail,
   IsOptional,
   IsArray,
+  IsIn,
   ValidateNested,
 } from 'class-validator';
 import { Type } from 'class-transformer';
@@ -25,6 +26,10 @@ export class BranchDetailDto {
   @IsString() @IsOptional() city?: string;
   @IsString() @IsOptional() address?: string;
   @IsOptional() isHeadquarters?: boolean;
+  // Branch-wise attendance geofence (optional)
+  @IsOptional() latitude?: number | null;
+  @IsOptional() longitude?: number | null;
+  @IsOptional() allowedRadiusMeters?: number | null;
 }
 
 export class RegisterWizardDto {
@@ -47,6 +52,14 @@ export class RegisterWizardDto {
   @IsString() @IsOptional() adminPhone?: string;
   @IsString() @IsOptional() adminPassword?: string;
   @IsString() @IsOptional() timeZone?: string;
+
+  // Company location — drives the auto-detected 12h/24h clock format
+  @IsString() @IsOptional() country?: string;
+  @IsString() @IsOptional() state?: string;
+  @IsString() @IsOptional() city?: string;
+  // Company-wide clock display format ('12h' | '24h'); auto-detected from the
+  // location when omitted
+  @IsOptional() @IsIn(['12h', '24h']) timeFormat?: string;
 
   @IsArray() @IsString({ each: true }) @IsOptional() departments?: string[];
   @IsArray() @IsString({ each: true }) @IsOptional() roles?: string[];

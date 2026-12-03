@@ -22,6 +22,7 @@ import {
   UserCheck,
   LogOut,
   GraduationCap,
+  Receipt,
   type LucideIcon,
 } from "lucide-react";
 
@@ -127,6 +128,14 @@ export const SIDEBAR_MODULES: SidebarModuleDefinition[] = [
     defaultRoles: ["EMPLOYEE", "MANAGER"],
   },
   {
+    key: "expenses",
+    label: "Expenses",
+    icon: Receipt,
+    href: "/workspace/expenses",
+    description: "Submit expense claims and approve / reimburse them",
+    defaultRoles: ["EMPLOYEE", "MANAGER", "HR_HEAD", "SUPER_ADMIN", "OWNER"],
+  },
+  {
     key: "payroll",
     label: "Payroll Processing",
     icon: Calculator,
@@ -199,6 +208,7 @@ export const PERMISSION_MODULES = [
   { key: "attendance", label: "Attendance", description: "Attendance tracking and reports" },
   { key: "leave", label: "Leave", description: "Leave requests and approvals" },
   { key: "payroll", label: "Payroll", description: "Payroll processing and payslips" },
+  { key: "expenses", label: "Expenses", description: "Expense claims and reimbursements" },
   { key: "shifts", label: "Shifts", description: "Shift management" },
   { key: "tasks", label: "Tasks", description: "Task assignment and tracking" },
   { key: "documents", label: "Documents", description: "Document management" },
