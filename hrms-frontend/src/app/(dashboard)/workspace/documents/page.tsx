@@ -575,11 +575,11 @@ export default function EmployeeDocumentsPage() {
 
           <div className="max-h-[350px] overflow-y-auto space-y-3 pr-1 py-1 custom-scrollbar">
             {getCategoryDocs(viewAllCategory)
-              .filter((d: any) => d.name.toLowerCase().includes(viewAllSearch.toLowerCase()))
+              .filter((d: any) => (d.name || "").toLowerCase().includes((viewAllSearch || "").toLowerCase()))
               .map((doc: any) => (
                 <HorizontalDocCard key={doc.id} doc={doc} />
               ))}
-            {getCategoryDocs(viewAllCategory).filter((d: any) => d.name.toLowerCase().includes(viewAllSearch.toLowerCase())).length === 0 && (
+            {getCategoryDocs(viewAllCategory).filter((d: any) => (d.name || "").toLowerCase().includes((viewAllSearch || "").toLowerCase())).length === 0 && (
               <p className="text-center text-sm text-slate-400 py-8">No matching files found.</p>
             )}
           </div>

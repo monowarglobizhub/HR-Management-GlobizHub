@@ -83,7 +83,7 @@ export default function DesignationsPage() {
   });
 
   const filteredDesignations = designations.filter((d) =>
-    d.name.toLowerCase().includes(searchQuery.toLowerCase())
+    (d.name || "").toLowerCase().includes(searchQuery.toLowerCase())
   );
 
   const deleteDesignation = useMutation({

@@ -39,7 +39,11 @@ export const WORKSPACE_ROUTE_RULES: RouteRule[] = [
   { prefix: "/workspace/employees", moduleKey: "employees" },
   { prefix: "/workspace/resignation", moduleKey: "resignation" },
   { prefix: "/workspace/outsource", adminOnly: true, moduleKey: "outsource" },
-  { prefix: "/workspace/performance-monthly", moduleKey: "appraisal", planModuleKey: "appraisal" },
+  { prefix: "/workspace/performance-monthly", moduleKey: "performance_monthly", planModuleKey: "appraisal" },
+  { prefix: "/workspace/appraisal", moduleKey: "appraisal", planModuleKey: "appraisal" },
+  { prefix: "/workspace/assets", moduleKey: "assets", planModuleKey: "assets" },
+  { prefix: "/workspace/messages", moduleKey: "messages", planModuleKey: "messaging" },
+  { prefix: "/workspace/billing", adminOnly: true },
   { prefix: "/workspace/attendance/approvals", adminOnly: true },
   { prefix: "/workspace/attendance", moduleKey: "attendance" },
 
@@ -97,6 +101,9 @@ const PLAN_MODULE_LABELS: Record<string, string> = {
   loans: "Loans & advances",
   reports: "Reports & exports",
   "shift-swaps": "Shift swaps",
+  appraisal: "Performance & appraisals",
+  messaging: "Messages",
+  assets: "Assets",
 };
 
 const MODULE_LABELS: Record<string, string> = {
@@ -121,6 +128,12 @@ const MODULE_LABELS: Record<string, string> = {
   resignation: "Resignations",
   settings: "Settings",
   reports: "Reports",
+  outsource: "Outsourced Staffing",
+  appraisal: "Performance Appraisals",
+  performance_monthly: "Monthly Performance Targets",
+  messages: "Messages",
+  assets: "Assets",
+  loans: "Loans & Advances",
 };
 
 export function moduleLabel(key?: string): string | undefined {

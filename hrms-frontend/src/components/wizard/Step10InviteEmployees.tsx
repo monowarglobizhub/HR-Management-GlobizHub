@@ -208,7 +208,7 @@ export default function Step10InviteEmployees() {
       r.lastName.toLowerCase().includes(q) ||
       r.email.toLowerCase().includes(q) ||
       r.department.toLowerCase().includes(q) ||
-      r.designation.toLowerCase().includes(q)
+      (r.designation || "").toLowerCase().includes(q)
     );
   });
 

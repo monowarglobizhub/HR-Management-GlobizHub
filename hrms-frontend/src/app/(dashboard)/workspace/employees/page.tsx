@@ -528,7 +528,7 @@ export default function EmployeeDirectoryPage() {
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6">
                   {filteredEmployees.map((emp) => {
                     const badgeStyle = getBadgeStyle(emp);
-                    const designationName = emp.designation?.name || emp.role.replace('_', ' ').toLowerCase();
+                    const designationName = emp.designation?.name || (emp.role || '').replace('_', ' ').toLowerCase();
                     const isInvited = emp.employmentStatus === "INVITED";
 
                     return (
@@ -776,7 +776,7 @@ export default function EmployeeDirectoryPage() {
                           
                           <TableCell>
                             <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-primary/20 text-secondary border border-primary/10 capitalize">
-                              {emp.role.replace('_', ' ').toLowerCase()}
+                              {(emp.role || '').replace('_', ' ').toLowerCase()}
                             </span>
                           </TableCell>
 

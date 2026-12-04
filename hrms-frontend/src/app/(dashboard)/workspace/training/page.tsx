@@ -297,8 +297,8 @@ export default function TrainingModulePage() {
       if (categoryFilter !== "ALL" && plan.categoryId !== categoryFilter) return false;
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase();
-        const matchesTitle = plan.title.toLowerCase().includes(q);
-        const matchesCode = plan.planNumber.toLowerCase().includes(q);
+        const matchesTitle = (plan.title || "").toLowerCase().includes(q);
+        const matchesCode = (plan.planNumber || "").toLowerCase().includes(q);
         const matchesTrainer = (plan.trainerName || "").toLowerCase().includes(q);
         if (!matchesTitle && !matchesCode && !matchesTrainer) return false;
       }

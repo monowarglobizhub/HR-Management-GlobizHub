@@ -172,7 +172,7 @@ export default function OrgChartPage() {
     }
     if (searchTerm.trim()) {
       const term = searchTerm.toLowerCase();
-      const matchName = node.name.toLowerCase().includes(term);
+      const matchName = (node.name || "").toLowerCase().includes(term);
       const matchEmail = (node.email || "").toLowerCase().includes(term);
       const matchDesignation = node.designation?.toLowerCase().includes(term);
       const matchDept = node.department?.toLowerCase().includes(term);

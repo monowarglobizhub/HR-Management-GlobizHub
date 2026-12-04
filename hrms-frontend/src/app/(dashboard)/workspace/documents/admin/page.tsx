@@ -203,7 +203,7 @@ export default function EnterpriseAdminDocumentHub() {
     const matchesSearch = 
       (doc.employee ? `${doc.employee.firstName} ${doc.employee.lastName}` : "All Employees").toLowerCase().includes(searchTerm.toLowerCase()) ||
       (doc.employee?.employeeCode || "Global").toLowerCase().includes(searchTerm.toLowerCase()) ||
-      doc.name.toLowerCase().includes(searchTerm.toLowerCase());
+      (doc.name || "").toLowerCase().includes(searchTerm.toLowerCase());
 
     const matchesDept = selectedDept === "all-dept" || doc.employee?.department?.name === selectedDept || (!doc.employee && selectedDept === "all-dept");
     const matchesCategory = selectedCategory === "all-type" || doc.category === selectedCategory;
@@ -375,7 +375,7 @@ export default function EnterpriseAdminDocumentHub() {
                           </div>
                         </TableCell>
                         <TableCell className="font-medium text-slate-700">{doc.name}</TableCell>
-                        <TableCell className="text-slate-500 text-sm capitalize">{doc.category.toLowerCase()}</TableCell>
+                        <TableCell className="text-slate-500 text-sm capitalize">{(doc.category || "").toLowerCase()}</TableCell>
                         <TableCell>{getStatusBadge(doc.status)}</TableCell>
                         <TableCell className="text-slate-500 text-sm">{uploadedDate}</TableCell>
                         <TableCell className="text-slate-500 text-sm">—</TableCell>
@@ -439,7 +439,7 @@ export default function EnterpriseAdminDocumentHub() {
               {/* Document Details Card */}
               <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-5 grid grid-cols-2 gap-y-4 gap-x-8">
                 <div><p className="text-xs font-medium text-slate-400 uppercase">Document Name</p><p className="font-semibold text-slate-900 mt-1">{selectedDoc.name}</p></div>
-                <div><p className="text-xs font-medium text-slate-400 uppercase">Category</p><p className="font-semibold text-slate-900 mt-1 capitalize">{selectedDoc.category.toLowerCase()}</p></div>
+                <div><p className="text-xs font-medium text-slate-400 uppercase">Category</p><p className="font-semibold text-slate-900 mt-1 capitalize">{(selectedDoc.category || "").toLowerCase()}</p></div>
                 <div><p className="text-xs font-medium text-slate-400 uppercase">Uploaded On</p><p className="font-semibold text-slate-900 mt-1">{selectedDoc.status === "REQUESTED" ? "—" : new Date(selectedDoc.updatedAt || selectedDoc.createdAt).toLocaleDateString()}</p></div>
                 <div><p className="text-xs font-medium text-slate-400 uppercase">Rejection Reason</p><p className="text-sm text-rose-600 mt-1">{selectedDoc.rejectionReason || "None"}</p></div>
               </div>

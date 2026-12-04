@@ -495,7 +495,7 @@ export function EditEmployeeModal({ employee }: { employee: EmployeeForEdit }) {
                       <div>
                         <span className="font-semibold text-slate-800">{skill.name}</span>
                         <span className="ml-2 px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 font-medium capitalize text-[10px]">
-                          {skill.proficiencyLevel.toLowerCase()}
+                          {(skill.proficiencyLevel || "").toLowerCase()}
                         </span>
                       </div>
                       <Button

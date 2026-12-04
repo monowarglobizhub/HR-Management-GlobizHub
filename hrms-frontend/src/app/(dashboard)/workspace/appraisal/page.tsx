@@ -836,7 +836,7 @@ function AppraisalPageInner() {
                                   className="flex items-center gap-2 rounded-md border px-2.5 py-1.5 text-sm"
                                 >
                                   <Icon className="h-4 w-4 text-primary" />
-                                  <span>{o.type.replace("_", " ").toLowerCase()}</span>
+                                  <span>{(o.type || "").replace("_", " ").toLowerCase()}</span>
                                   {o.revisionPercent != null && <span>+{o.revisionPercent}%</span>}
                                   {o.newDesignation && <span>→ {o.newDesignation}</span>}
                                   <Badge variant="outline" className="ml-auto text-[10px]">

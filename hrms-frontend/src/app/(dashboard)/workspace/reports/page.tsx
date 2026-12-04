@@ -1077,7 +1077,7 @@ function ReportsPageInner() {
               </div>
             ) : tables.length === 0 || tables.every((t) => (t.rows?.length ?? 0) === 0) ? (
               <div className="py-16 text-center text-sm text-muted-foreground">
-                No {DATASETS.find((d) => d.key === dataset)?.label.toLowerCase()} data for {rangeLabel}.
+                No {DATASETS.find((d) => d.key === dataset)?.label?.toLowerCase() ?? "report"} data for {rangeLabel}.
               </div>
             ) : (
               <div className="space-y-6">

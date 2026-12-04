@@ -162,7 +162,7 @@ export function BulkImportEmployeesModal({ onImportSuccess }: BulkImportEmployee
         r.email.toLowerCase().includes(query) ||
         r.department.toLowerCase().includes(query) ||
         r.designation.toLowerCase().includes(query) ||
-        r.role.toLowerCase().includes(query)
+        (r.role || "").toLowerCase().includes(query)
       );
     }
     return true;
@@ -381,7 +381,7 @@ export function BulkImportEmployeesModal({ onImportSuccess }: BulkImportEmployee
                         </TableCell>
                         <TableCell>
                           <Badge variant="outline" className="text-[10px] font-mono capitalize">
-                            {row.role.toLowerCase()}
+                            {(row.role || "").toLowerCase()}
                           </Badge>
                         </TableCell>
                         <TableCell>

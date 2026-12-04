@@ -438,6 +438,13 @@ export default function Sidebar({
         "documents_admin",
         "tasks",
         "settings",
+        // Modules that were previously orphaned (no SIDEBAR_MODULES entry,
+        // so admins could never see them either)
+        "outsource",
+        "messages",
+        "assets",
+        "appraisal",
+        "performance_monthly",
       ];
       return adminKeys.includes(item.key);
     }

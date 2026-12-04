@@ -1432,7 +1432,7 @@ export default function EmployeeDetailsPage() {
                         <div className="min-w-0 pr-2">
                           <p className="font-semibold text-sm text-foreground truncate">{skill.name}</p>
                           <span className="inline-block mt-0.5 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-primary/10 text-primary border border-primary/20 capitalize">
-                            {skill.proficiencyLevel.toLowerCase()}
+                            {(skill.proficiencyLevel || "").toLowerCase()}
                           </span>
                         </div>
                         <Button

@@ -1055,7 +1055,7 @@ function AssignDialog({
     (p) =>
       !q.trim() ||
       `${p.firstName} ${p.lastName}`.toLowerCase().includes(q.toLowerCase()) ||
-      p.email.toLowerCase().includes(q.toLowerCase()),
+      (p.email || "").toLowerCase().includes(q.toLowerCase()),
   );
 
   return (

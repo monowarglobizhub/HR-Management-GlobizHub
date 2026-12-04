@@ -23,6 +23,10 @@ import {
   LogOut,
   GraduationCap,
   Receipt,
+  Target,
+  MessageSquare,
+  Boxes,
+  PiggyBank,
   type LucideIcon,
 } from "lucide-react";
 
@@ -198,6 +202,60 @@ export const SIDEBAR_MODULES: SidebarModuleDefinition[] = [
     href: "/workspace/settings",
     description: "Company configuration and system settings",
     defaultRoles: ["SUPER_ADMIN", "OWNER", "HR_HEAD", "MANAGER"],
+  },
+  // ----- Modules that were previously unreachable ("orphan pages") -----
+  // Their Sidebar NavItems keyed on these names, but they were missing from
+  // this list, so no designation could ever be granted them and the admin
+  // bypass list had to hardcode them. Keeping them here makes them appear
+  // in the Designations entitlements editor (Super Admin can toggle per
+  // designation) and grants sane defaults per role.
+  {
+    key: "outsource",
+    label: "Outsource",
+    icon: Briefcase,
+    href: "/workspace/outsource",
+    description: "Outsourced staffing: placements, billing and compliance",
+    defaultRoles: ["SUPER_ADMIN", "OWNER", "HR_HEAD"],
+  },
+  {
+    key: "appraisal",
+    label: "Performance Appraisals",
+    icon: Target,
+    href: "/workspace/appraisal",
+    description: "Performance appraisal cycles, goals and reviews",
+    defaultRoles: ["SUPER_ADMIN", "OWNER", "HR_HEAD", "MANAGER"],
+  },
+  {
+    key: "performance_monthly",
+    label: "Monthly Performance Targets",
+    icon: Target,
+    href: "/workspace/performance-monthly",
+    description: "Monthly target setting and review flow",
+    defaultRoles: ["SUPER_ADMIN", "OWNER", "HR_HEAD", "MANAGER"],
+  },
+  {
+    key: "messages",
+    label: "Messages",
+    icon: MessageSquare,
+    href: "/workspace/messages",
+    description: "Internal messaging and company announcements",
+    defaultRoles: ["SUPER_ADMIN", "OWNER", "HR_HEAD", "MANAGER", "EMPLOYEE"],
+  },
+  {
+    key: "assets",
+    label: "Assets",
+    icon: Boxes,
+    href: "/workspace/assets",
+    description: "Company asset register, assignments and returns",
+    defaultRoles: ["SUPER_ADMIN", "OWNER", "HR_HEAD", "MANAGER"],
+  },
+  {
+    key: "loans",
+    label: "Loans & Advances",
+    icon: PiggyBank,
+    href: "/workspace/loans",
+    description: "Staff loans and salary advances (admin + self-service)",
+    defaultRoles: ["SUPER_ADMIN", "OWNER", "HR_HEAD", "MANAGER", "EMPLOYEE"],
   },
 ];
 

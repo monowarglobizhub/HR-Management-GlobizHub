@@ -323,7 +323,7 @@ export default function OnboardingPage() {
   const filteredCases = cases.filter((c) => {
     const matchesStatus = statusFilter === "ALL" || c.status === statusFilter;
     const name = `${c.employee.firstName} ${c.employee.lastName}`.toLowerCase();
-    const email = c.employee.email.toLowerCase();
+    const email = (c.employee.email || "").toLowerCase();
     const code = (c.employee.employeeCode || "").toLowerCase();
     const matchesSearch =
       name.includes(searchTerm.toLowerCase()) ||
