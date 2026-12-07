@@ -923,6 +923,11 @@ export default function RecruitmentPage() {
                         <span className="font-mono text-[11px] text-muted-foreground">
                           {app.jobRequisition?.jobCode}
                         </span>
+                        {app.jobRequisition?.department?.branch?.name ? (
+                          <span className="inline-flex items-center px-1.5 py-0.5 mt-1 rounded-md bg-muted border border-border text-[10px] font-semibold text-foreground">
+                            {app.jobRequisition.department.branch.name}
+                          </span>
+                        ) : null}
                       </TableCell>
 
                       <TableCell className="font-medium">

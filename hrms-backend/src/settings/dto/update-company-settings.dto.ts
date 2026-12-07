@@ -18,6 +18,11 @@ export class UpdateCompanySettingsDto {
   @IsOptional()
   companyLogo?: string;
 
+  // v3.9.8: "Powered by GlobizHR" footer on generated PDFs (paid plans hide it)
+  @IsBoolean()
+  @IsOptional()
+  showPoweredBy?: boolean;
+
   @IsString()
   @IsOptional()
   officeAddress?: string;

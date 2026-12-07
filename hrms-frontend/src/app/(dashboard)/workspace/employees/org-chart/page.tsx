@@ -36,6 +36,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
+import { useBranchStore } from "@/store/useBranchStore";
 
 interface OrgNode {
   id: string;
@@ -73,9 +74,13 @@ export default function OrgChartPage() {
   const [targetManagerId, setTargetManagerId] = useState<string>("");
   const [updateFeedback, setUpdateFeedback] = useState<string | null>(null);
 
+  // v3.9.8: branch-scoped org chart — the navbar branch selector re-fetches
+  // the hierarchy for the selected branch only.
+  const { selectedBranchId, selectedBranchName } = useBranchStore();
+
   const { data, isLoading, error } = useQuery<OrgChartData>({
-    queryKey: ["orgChartHierarchy"],
-    queryFn: () => employeesApi.getOrgChart(),
+    queryKey: ["orgChartHierarchy", selectedBranchId],
+    queryFn: () => employeesApi.getOrgChart(selectedBranchId),
   });
 
   // Fetch all employees for manager assignment dropdown
@@ -209,8 +214,15 @@ export default function OrgChartPage() {
             <Network className="h-6 w-6 text-primary" />
             Organizational Hierarchy
           </h1>
-          <p className="text-xs text-muted-foreground mt-0.5">
+          <p className="text-xs text-muted-foreground mt-0.5 flex items-center gap-1.5 flex-wrap">
             Interactive organizational structure, leadership trees, and reporting lines.
+            <span
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-muted border border-border text-[10px] font-semibold text-foreground"
+              title="Branch scope — change it from the navbar selector"
+            >
+              <Building className="h-3 w-3 text-primary" />
+              {selectedBranchId === "all" ? "All Branches" : selectedBranchName}
+            </span>
           </p>
         </div>
 

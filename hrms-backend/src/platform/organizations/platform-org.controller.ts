@@ -14,6 +14,7 @@ import { PlatformOrgService } from './platform-org.service';
 import { OrganizationQueryDto } from './dto/organization-query.dto';
 import { CreateOrganizationDto } from './dto/create-organization.dto';
 import { UpdateOrganizationStatusDto } from './dto/update-organization-status.dto';
+import { ChangeOrganizationPlanDto } from './dto/change-organization-plan.dto';
 import { CreateAccessSessionDto } from './dto/create-access-session.dto';
 import { PlatformAuthGuard } from '../auth/guards/platform-auth.guard';
 import { PlatformRolesGuard } from '../auth/guards/platform-roles.guard';
@@ -52,6 +53,22 @@ export class PlatformOrgController {
     @CurrentPlatformUser() currentUser: any,
   ) {
     return this.orgService.updateStatus(
+      id,
+      dto,
+      currentUser.id,
+      currentUser.email,
+    );
+  }
+
+  /** v3.9.7: super admin changes an organization's subscription plan. */
+  @Patch(':id/plan')
+  @PlatformRoles('SUPER_ADMIN', 'PLATFORM_ADMIN')
+  async changeOrganizationPlan(
+    @Param('id') id: string,
+    @Body() dto: ChangeOrganizationPlanDto,
+    @CurrentPlatformUser() currentUser: any,
+  ) {
+    return this.orgService.changePlan(
       id,
       dto,
       currentUser.id,

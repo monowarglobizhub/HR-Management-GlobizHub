@@ -23,6 +23,7 @@ import {
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { useBranchStore } from "@/store/useBranchStore";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -86,6 +87,17 @@ function AssetsPageInner() {
   const [loading, setLoading] = useState(true);
   const [stats, setStats] = useState<AssetStats | null>(null);
   const [assets, setAssets] = useState<Asset[]>([]);
+
+  // v3.9.8: branch scoping — the navbar branch selector narrows the register
+  // to assets whose current assignee belongs to the selected branch.
+  // Unassigned (company-level) assets only appear in "All Branches".
+  const { selectedBranchId, selectedBranchName } = useBranchStore();
+  const branchVisibleAssets = useMemo(() => {
+    if (selectedBranchId === "all") return assets;
+    return (assets as any[]).filter(
+      (a) => (a as any).currentAssignee?.department?.branch?.id === selectedBranchId,
+    ) as Asset[];
+  }, [assets, selectedBranchId]);
   const [categories, setCategories] = useState<AssetCategory[]>([]);
   const [myAssets, setMyAssets] = useState<MyAssets | null>(null);
   const [statusFilter, setStatusFilter] = useState("");
@@ -309,7 +321,7 @@ function AssetsPageInner() {
         "Purchase Cost (INR)",
         "Notes",
       ],
-      ...assets.map((a) => [
+      ...branchVisibleAssets.map((a) => [
         a.assetTag,
         a.name,
         a.category?.name || "",
@@ -411,8 +423,15 @@ function AssetsPageInner() {
             </div>
             <div>
               <h1 className="text-xl font-semibold tracking-tight">Asset Management</h1>
-              <p className="text-sm text-muted-foreground">
+              <p className="text-sm text-muted-foreground flex items-center gap-1.5 flex-wrap">
                 Company asset register, assignments and maintenance
+                <span
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-muted border border-border text-[10px] font-semibold text-foreground"
+                  title="Branch scope — change it from the navbar selector"
+                >
+                  <Building2 className="h-3 w-3 text-primary" />
+                  {selectedBranchId === "all" ? "All Branches" : selectedBranchName}
+                </span>
               </p>
             </div>
           </div>
@@ -499,9 +518,11 @@ function AssetsPageInner() {
             {/* Asset table */}
             <Card>
               <CardContent className="p-0">
-                {assets.length === 0 ? (
+                {branchVisibleAssets.length === 0 ? (
                   <div className="py-16 text-center text-sm text-muted-foreground">
-                    No assets in the register yet. Click &quot;Add asset&quot; to create the first one.
+                    {selectedBranchId === "all"
+                      ? "No assets in the register yet. Click \"Add asset\" to create the first one."
+                      : "No assets assigned in this branch. Switch to \"All Branches\" to see company-level assets."}
                   </div>
                 ) : (
                   <div className="overflow-x-auto">
@@ -517,7 +538,7 @@ function AssetsPageInner() {
                         </tr>
                       </thead>
                       <tbody>
-                        {assets.map((a) => (
+                        {branchVisibleAssets.map((a) => (
                           <tr key={a.id} className="border-b last:border-0 hover:bg-muted/40">
                             <td className="px-4 py-3">
                               <button

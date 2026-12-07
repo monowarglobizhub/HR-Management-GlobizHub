@@ -336,6 +336,7 @@ export default function EnterpriseAdminDocumentHub() {
                   <TableHead className="w-[250px]">Employee</TableHead>
                   <TableHead>Document</TableHead>
                   <TableHead>Category</TableHead>
+                  <TableHead>Branch</TableHead>
                   <TableHead>Status</TableHead>
                   <TableHead>Uploaded On</TableHead>
                   <TableHead>Expires On</TableHead>
@@ -345,13 +346,13 @@ export default function EnterpriseAdminDocumentHub() {
               <TableBody>
                 {isLoadingDocs ? (
                   <TableRow>
-                    <TableCell colSpan={7} className="text-center py-12">
+                    <TableCell colSpan={8} className="text-center py-12">
                       <Loader2 className="w-6 h-6 animate-spin mx-auto text-emerald-500" />
                     </TableCell>
                   </TableRow>
                 ) : filteredDocs.length === 0 ? (
                   <TableRow>
-                    <TableCell colSpan={7} className="text-center py-12 text-slate-400">
+                    <TableCell colSpan={8} className="text-center py-12 text-slate-400">
                       No documents found.
                     </TableCell>
                   </TableRow>
@@ -376,6 +377,11 @@ export default function EnterpriseAdminDocumentHub() {
                         </TableCell>
                         <TableCell className="font-medium text-slate-700">{doc.name}</TableCell>
                         <TableCell className="text-slate-500 text-sm capitalize">{(doc.category || "").toLowerCase()}</TableCell>
+                        <TableCell>
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-slate-100 border border-slate-200 text-[10px] font-semibold text-slate-700">
+                            {doc.employee?.department?.branch?.name || "—"}
+                          </span>
+                        </TableCell>
                         <TableCell>{getStatusBadge(doc.status)}</TableCell>
                         <TableCell className="text-slate-500 text-sm">{uploadedDate}</TableCell>
                         <TableCell className="text-slate-500 text-sm">—</TableCell>

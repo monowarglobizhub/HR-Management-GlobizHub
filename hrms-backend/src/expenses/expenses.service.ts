@@ -322,16 +322,18 @@ export class ExpensesService {
     }
   }
 
-  /** Best-effort in-app notification to a list of employees. */
+  /** Best-effort in-app notification to a list of employees.
+   * Deep-links to the Expense Management page (v3.9.7). */
   private async notifyEmployees(
     companyId: string,
     userIds: string[],
     title: string,
     message: string,
+    link: string | null = '/workspace/expenses',
   ) {
     for (const userId of [...new Set(userIds)]) {
       await this.notifications
-        .sendInternalNotification(companyId, userId, title, message, 'EXPENSE')
+        .sendInternalNotification(companyId, userId, title, message, 'EXPENSE', link)
         .catch(() => undefined);
     }
   }

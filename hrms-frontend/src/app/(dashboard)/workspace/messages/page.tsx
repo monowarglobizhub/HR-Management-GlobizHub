@@ -151,6 +151,17 @@ function MessagesPageInner() {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const editInputRef = useRef<HTMLTextAreaElement>(null);
 
+  // v3.9.7: deep link support — /workspace/messages?c=<conversationId> opens
+  // that conversation directly (used by Peer Talk message notifications).
+  useEffect(() => {
+    try {
+      const c = new URLSearchParams(window.location.search).get("c");
+      if (c) setActiveId(c);
+    } catch {
+      /* private mode — ignore */
+    }
+  }, []);
+
   const loadConversations = useCallback(async (q?: string) => {
     try {
       const list = await messagingApi.listConversations(q);

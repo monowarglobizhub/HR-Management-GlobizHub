@@ -212,8 +212,8 @@ export class EmployeeController {
   }
 
   @Get('org-chart')
-  async getOrgChart(@Request() req) {
-    return this.employeeService.getOrgChart(req.user.companyId);
+  async getOrgChart(@Request() req, @Query('branchId') branchId?: string) {
+    return this.employeeService.getOrgChart(req.user.companyId, branchId || undefined);
   }
 
   @Post(':id/resend-invite')

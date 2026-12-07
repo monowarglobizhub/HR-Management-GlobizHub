@@ -51,6 +51,10 @@ export class OrganizationController {
       allowedRadiusMeters?: number | null;
       isHeadquarters?: boolean;
       headEmployeeId?: string | null;
+      // v3.9.9: per-branch attendance network policy
+      wifiSsids?: string[] | null;
+      officeIpAddress?: string | null;
+      isIpRestrictionOn?: boolean | null;
     },
   ) {
     this.checkAdminAccess(req.user.role);
@@ -73,6 +77,10 @@ export class OrganizationController {
       allowedRadiusMeters?: number | null;
       isHeadquarters?: boolean;
       headEmployeeId?: string | null;
+      // v3.9.9: per-branch attendance network policy
+      wifiSsids?: string[] | null;
+      officeIpAddress?: string | null;
+      isIpRestrictionOn?: boolean | null;
     },
   ) {
     this.checkAdminAccess(req.user.role);

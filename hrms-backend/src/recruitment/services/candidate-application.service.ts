@@ -582,7 +582,10 @@ export class CandidateApplicationService implements OnModuleInit {
             id: true,
             jobCode: true,
             title: true,
-            department: { select: { id: true, name: true } },
+            // v3.9.9: branch context for the branch column in applications
+            department: {
+              select: { id: true, name: true, branch: { select: { id: true, name: true } } },
+            },
           },
         },
       },

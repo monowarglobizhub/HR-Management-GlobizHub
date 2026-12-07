@@ -1264,9 +1264,16 @@ export class EmployeeService {
   // ==========================================
   // ORG CHART & REPORTING HIERARCHY
   // ==========================================
-  async getOrgChart(companyId: string) {
+  async getOrgChart(companyId: string, branchId?: string) {
+    // v3.9.8: optional branch scoping — when a branch is selected in the
+    // navbar, the chart shows ONLY that branch's people (roots become the
+    // members whose reporting manager is outside the branch).
+    const where: any = { companyId, employmentStatus: 'ACTIVE' };
+    if (branchId) {
+      where.department = { branchId };
+    }
     const employees = await this.prisma.employee.findMany({
-      where: { companyId, employmentStatus: 'ACTIVE' },
+      where,
       select: {
         id: true,
         firstName: true,

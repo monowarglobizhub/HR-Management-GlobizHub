@@ -423,6 +423,7 @@ model Department {
   manpowerRequisitions ManpowerRequisition[]
   jobRequisitions      JobRequisition[]
   jobOfferVersions     JobOfferVersion[]
+  tasks                Task[]       @relation("TaskDepartment")
 
   // Training & Career Progression
   requestedTrainingPlans     TrainingPlan[]           @relation("DepartmentTrainingPlans")
@@ -476,6 +477,7 @@ model Designation {
   jobOfferVersions     JobOfferVersion[]
 
   // Training & Career Progression
+  tasks                Task[]                   @relation("TaskDesignation")
   targetTrainingPlans        TrainingPlan[]           @relation("TargetDesignationTrainingPlans")
   competencyRequirements     JobPositionCompetency[]
   currentPositionChanges     EmployeePositionChange[] @relation("CurrentDesignationPositionChanges")
@@ -496,6 +498,9 @@ model CompanySettings {
   // General
   companyName   String?
   companyLogo   String?
+  // v3.9.8: "Powered by GlobizHR" PDF footer — companies can turn it off;
+  // on PAID plans it is hidden automatically regardless of this flag.
+  showPoweredBy Boolean @default(true)
   officeAddress String?
   timeZone      String   @default("UTC")
   // Company-wide currency for payroll/payslips/billing display (ISO 4217)
@@ -794,6 +799,12 @@ model Branch {
   latitude            Float?
   longitude           Float?
   allowedRadiusMeters Int?
+  // v3.9.9: branch-level attendance network policy. WiFi SSIDs / office IP /
+  // IP restriction override the company-wide settings for punches at THIS
+  // branch; null/empty values fall back to the company configuration.
+  wifiSsids         String[] @default([])
+  officeIpAddress   String?
+  isIpRestrictionOn Boolean?
   isHeadquarters      Boolean @default(false)
   // Branch Head — approves leaves / administrative requests for this branch.
   headEmployeeId String?
@@ -807,6 +818,7 @@ model Branch {
   proposedPositionChanges EmployeePositionChange[] @relation("ProposedBranchPositionChanges")
   attendances Attendance[] @relation("AttendanceBranch")
   expenseClaims ExpenseClaim[]
+  tasks         Task[]       @relation("TaskBranch")
   createdAt   DateTime     @default(now())
 
   @@index([companyId])
@@ -979,6 +991,9 @@ model Notification {
   title   String // e.g., "Leave Approved"
   message String // e.g., "Your leave for Oct 12 has been approved."
   type    String @default("SYSTEM") // LEAVE, ATTENDANCE, PAYROLL, SYSTEM
+  // v3.9.7: optional deep link — clicking the notification in the app opens
+  // this workspace page (e.g. "/workspace/expenses", "/workspace/messages?c=<id>")
+  link    String?
 
   isRead Boolean @default(false)
 
@@ -1436,8 +1451,18 @@ model Task {
   id          String   @id @default(uuid())
   companyId   String
   company     Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
-  employeeId  String
-  employee    Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  // v3.9.9: flexible assignment — EMPLOYEE | BRANCH | DEPARTMENT | DESIGNATION.
+  // employeeId is the concrete assignee for EMPLOYEE tasks and null for the
+  // group targets (everyone in that branch/department/designation sees it).
+  assigneeType String   @default("EMPLOYEE")
+  employeeId  String?
+  employee    Employee? @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  branchId      String?
+  branch        Branch?      @relation("TaskBranch", fields: [branchId], references: [id], onDelete: Cascade)
+  departmentId  String?
+  department    Department?  @relation("TaskDepartment", fields: [departmentId], references: [id], onDelete: Cascade)
+  designationId String?
+  designation   Designation? @relation("TaskDesignation", fields: [designationId], references: [id], onDelete: Cascade)
   title       String
   description String?  @db.Text
   status      String   @default("PENDING") // PENDING, IN_PROGRESS, COMPLETED

@@ -120,6 +120,7 @@ export default function AdminLeaveApprovalPage() {
               <TableHeader>
                 <TableRow className="bg-slate-50/50 hover:bg-slate-50/50">
                   <TableHead className="font-semibold text-slate-700">Employee</TableHead>
+                  <TableHead className="font-semibold text-slate-700">Branch</TableHead>
                   <TableHead className="font-semibold text-slate-700">Type</TableHead>
                   <TableHead className="font-semibold text-slate-700">Dates</TableHead>
                   <TableHead className="font-semibold text-slate-700">Days</TableHead>
@@ -137,6 +138,11 @@ export default function AdminLeaveApprovalPage() {
                         {req.employee?.employeeCode ? `${req.employee.employeeCode} · ` : ""}
                         {req.employee?.email}
                       </span>
+                    </TableCell>
+                    <TableCell>
+                      <Badge variant="outline" className="text-[10px] font-medium bg-slate-50">
+                        {req.employee?.department?.branch?.name || "—"}
+                      </Badge>
                     </TableCell>
                     <TableCell>
                       <Badge variant="outline" className="font-semibold">{req.type}</Badge>

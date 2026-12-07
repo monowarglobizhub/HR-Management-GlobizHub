@@ -639,6 +639,7 @@ function AppraisalPageInner() {
                         <thead className="border-b text-left text-xs uppercase tracking-wide text-muted-foreground">
                           <tr>
                             <th className="px-4 py-2.5">Employee</th>
+                            <th className="px-4 py-2.5">Branch</th>
                             <th className="px-4 py-2.5">Status</th>
                             <th className="px-4 py-2.5">Self</th>
                             <th className="px-4 py-2.5">Manager</th>
@@ -656,6 +657,11 @@ function AppraisalPageInner() {
                                 <div className="text-xs text-muted-foreground">
                                   {r.employee.designation?.name || r.employee.email}
                                 </div>
+                              </td>
+                              <td className="px-4 py-2.5">
+                                <Badge variant="outline" className="text-[10px] font-medium bg-muted/40">
+                                  {(r.employee as any)?.department?.branch?.name || "—"}
+                                </Badge>
                               </td>
                               <td className="px-4 py-2.5">
                                 <Badge variant="outline" className={REVIEW_STYLES[r.status]}>

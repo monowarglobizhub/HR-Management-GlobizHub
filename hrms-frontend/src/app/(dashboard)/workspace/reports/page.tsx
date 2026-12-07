@@ -52,6 +52,7 @@ import { useViewMode } from "@/context/ViewModeContext";
 import { useBranchStore } from "@/store/useBranchStore";
 import { useCurrency } from "@/lib/currency";
 import { generateTablePdf, downloadPdf } from "@/lib/pdf";
+import { usePdfBranding } from "@/lib/use-pdf-branding";
 import { organizationApi } from "@/lib/api";
 
 const PRESETS: Array<{ key: PeriodPreset; label: string }> = [
@@ -277,6 +278,8 @@ function ReportsPageInner() {
   const isNewDataset = MONTH_DATASETS.includes(dataset);
 
   const orgName = user?.company?.name || user?.company?.companyName || undefined;
+  // v3.9.8: PDF branding — logo header + powered-by footer on report exports
+  const branding = usePdfBranding();
 
   const { data: branches } = useQuery({
     queryKey: ["branches"],
@@ -402,6 +405,8 @@ function ReportsPageInner() {
           const doc = generateTablePdf({
             title: "Late Arrival Report",
             orgName,
+            logoDataUrl: branding.logoDataUrl,
+            poweredBy: branding.poweredBy,
             subtitle: `${MONTHS[parseInt(repMonth, 10) - 1]} ${repYear}`,
             filename: `${filename}.pdf`,
             columns: [
@@ -440,6 +445,8 @@ function ReportsPageInner() {
           const doc = generateTablePdf({
             title: "Leave Balances Report",
             orgName,
+            logoDataUrl: branding.logoDataUrl,
+            poweredBy: branding.poweredBy,
             subtitle: `${MONTHS[parseInt(repMonth, 10) - 1]} ${repYear} — Entitled/Availed/Balance per type`,
             filename: `${filename}.pdf`,
             columns: [
@@ -488,6 +495,8 @@ function ReportsPageInner() {
           const doc = generateTablePdf({
             title: "Expenses Report",
             orgName,
+            logoDataUrl: branding.logoDataUrl,
+            poweredBy: branding.poweredBy,
             subtitle: `${MONTHS[parseInt(repMonth, 10) - 1]} ${repYear}${expStatus !== "all" ? ` — ${prettyStatus(expStatus)}` : ""}`,
             filename: `${filename}.pdf`,
             currency: companyCurrency,

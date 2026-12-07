@@ -178,7 +178,7 @@ export default function LandingModules({ data }: { data?: Record<string, any> })
                   AI &amp; OCR, built into the workspace — not an add-on
                 </h3>
                 <p className="mt-1.5 text-sm text-slate-300 max-w-2xl">
-                  Three new modules ship with v3.9.6 and are available to every signed-in role at no extra cost.
+                  Ship with every plan at no extra cost. Access is role-aware: HR &amp; admins get the full resume-screening suite, employees see only what they are granted.
                 </p>
               </div>
               <Link

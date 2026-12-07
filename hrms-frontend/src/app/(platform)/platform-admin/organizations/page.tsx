@@ -39,6 +39,17 @@ export default function OrganizationsPage() {
     name: string;
   } | null>(null);
 
+  // v3.9.7: change-plan modal
+  const [plans, setPlans] = useState<any[]>([]);
+  const [planPickerOrg, setPlanPickerOrg] = useState<{
+    id: string;
+    name: string;
+    activePlan: string;
+  } | null>(null);
+  const [selectedPlanId, setSelectedPlanId] = useState("");
+  const [planReason, setPlanReason] = useState("");
+  const [planSaving, setPlanSaving] = useState(false);
+
   const fetchOrganizations = useCallback(
     async (page = 1) => {
       setIsLoading(true);
@@ -80,6 +91,42 @@ export default function OrganizationsPage() {
       alert(err.response?.data?.message || "Failed to update organization status");
     } finally {
       setActionLoadingId(null);
+    }
+  };
+
+  // v3.9.7: super admin changes an organization's subscription plan
+  const openPlanPicker = async (org: any) => {
+    setPlanPickerOrg({ id: org.id, name: org.name, activePlan: org.activePlan });
+    setSelectedPlanId("");
+    setPlanReason("Plan changed by platform administrator");
+    try {
+      const res = await platformApi.get("/platform/plans");
+      const body = res.data;
+      const list =
+        (Array.isArray(body) && body) ||
+        (Array.isArray(body?.data) && body.data) ||
+        (Array.isArray(body?.data?.plans) && body.data.plans) ||
+        [];
+      setPlans(list);
+    } catch {
+      setPlans([]);
+    }
+  };
+
+  const handleChangePlan = async () => {
+    if (!planPickerOrg || !selectedPlanId) return;
+    setPlanSaving(true);
+    try {
+      await platformApi.patch(`/platform/organizations/${planPickerOrg.id}/plan`, {
+        planId: selectedPlanId,
+        reason: planReason || "Plan changed by platform administrator",
+      });
+      setPlanPickerOrg(null);
+      fetchOrganizations(meta.page);
+    } catch (err: any) {
+      alert(err.response?.data?.message || "Failed to change plan");
+    } finally {
+      setPlanSaving(false);
     }
   };
 
@@ -324,6 +371,16 @@ export default function OrganizationsPage() {
                             </button>
                           )}
 
+                          {/* v3.9.7: Change subscription plan */}
+                          <button
+                            type="button"
+                            onClick={() => openPlanPicker(org)}
+                            title="Change subscription plan"
+                            className="p-1.5 rounded-lg text-muted-foreground hover:text-primary hover:bg-primary/10 transition-colors cursor-pointer"
+                          >
+                            <CreditCard className="size-4" />
+                          </button>
+
                           {/* Controlled Diagnostic Support */}
                           <button
                             type="button"
@@ -387,6 +444,63 @@ export default function OrganizationsPage() {
           organizationId={selectedOrgForDiagnostic.id}
           organizationName={selectedOrgForDiagnostic.name}
         />
+      )}
+
+      {/* v3.9.7: Change Subscription Plan Modal */}
+      {planPickerOrg && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
+          onClick={() => setPlanPickerOrg(null)}
+        >
+          <div
+            className="bg-card border border-border rounded-2xl shadow-2xl max-w-md w-full p-6 space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div>
+              <h3 className="text-sm font-bold text-foreground">
+                Change plan — {planPickerOrg.name}
+              </h3>
+              <p className="text-[11px] text-muted-foreground mt-1">
+                Current plan: <span className="font-semibold">{planPickerOrg.activePlan}</span>. The
+                tenant's modules &amp; entitlements follow the selected plan.
+              </p>
+            </div>
+            <select
+              value={selectedPlanId}
+              onChange={(e) => setSelectedPlanId(e.target.value)}
+              className="w-full h-9 rounded-md border border-border bg-background px-3 text-sm text-foreground"
+            >
+              <option value="">Select a plan…</option>
+              {plans.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name} ({p.currency} {Number(p.monthlyPrice)}/mo · {p.maxEmployees} employees)
+                </option>
+              ))}
+            </select>
+            <textarea
+              value={planReason}
+              onChange={(e) => setPlanReason(e.target.value)}
+              rows={2}
+              placeholder="Reason (audited)"
+              className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground"
+            />
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                onClick={() => setPlanPickerOrg(null)}
+                className="px-3 h-8 rounded-lg border border-border text-xs text-muted-foreground hover:text-foreground cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                disabled={!selectedPlanId || planSaving}
+                onClick={handleChangePlan}
+                className="px-3 h-8 rounded-lg bg-primary text-primary-foreground text-xs font-semibold disabled:opacity-50 cursor-pointer"
+              >
+                {planSaving ? "Saving…" : "Change plan"}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

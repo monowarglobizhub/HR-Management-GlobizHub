@@ -659,6 +659,7 @@ export default function AttendanceHubPage() {
                         <TableRow>
                           <TableHead>Employee</TableHead>
                           <TableHead>Department & Role</TableHead>
+                          <TableHead>Branch</TableHead>
                           <TableHead>Status</TableHead>
                           <TableHead>Check In</TableHead>
                           <TableHead>Check Out</TableHead>
@@ -701,6 +702,13 @@ export default function AttendanceHubPage() {
                               <p className="text-[11px] text-muted-foreground capitalize">
                                 {record.designation?.toLowerCase()}
                               </p>
+                            </TableCell>
+
+                            {/* Branch (v3.9.9) */}
+                            <TableCell>
+                              <Badge variant="outline" className="text-[10px] font-medium bg-muted/40">
+                                {record.branch || "—"}
+                              </Badge>
                             </TableCell>
 
                             {/* Status Badge */}

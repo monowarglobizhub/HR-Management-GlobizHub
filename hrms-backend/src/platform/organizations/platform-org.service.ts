@@ -12,6 +12,7 @@ import { addMonths } from '../../common/time';
 import { CreateOrganizationDto } from './dto/create-organization.dto';
 import { UpdateOrganizationStatusDto } from './dto/update-organization-status.dto';
 import { CreateAccessSessionDto } from './dto/create-access-session.dto';
+import { ChangeOrganizationPlanDto } from './dto/change-organization-plan.dto';
 
 @Injectable()
 export class PlatformOrgService {
@@ -559,6 +560,107 @@ export class PlatformOrgService {
     }
 
     return updated;
+  }
+
+  /**
+   * v3.9.7: Super admin changes an organization's subscription plan.
+   * Updates the tenant Subscription row (planId, ACTIVE) and mirrors the
+   * tier on Company.subscription so legacy filters keep working. Audited.
+   */
+  async changePlan(
+    id: string,
+    dto: ChangeOrganizationPlanDto,
+    actorId?: string,
+    actorEmail?: string,
+  ) {
+    const plan = await this.prisma.platformPlan.findUnique({
+      where: { id: dto.planId },
+    });
+    if (!plan || !plan.isActive) {
+      throw new NotFoundException('Plan not found or inactive');
+    }
+
+    const company = await this.prisma.company.findUnique({
+      where: { id },
+      include: { subscriptions: { include: { plan: true } } },
+    });
+    if (!company) throw new NotFoundException('Organization not found');
+
+    const previousPlan =
+      company.subscriptions[0]?.plan?.name || company.subscription;
+
+    const now = new Date();
+    const periodEnd = company.subscriptions[0]?.currentPeriodEnd;
+    const nextPeriodEnd =
+      periodEnd && periodEnd > now
+        ? periodEnd
+        : new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000);
+
+    await this.prisma.$transaction(async (tx) => {
+      if (company.subscriptions[0]) {
+        await tx.subscription.update({
+          where: { id: company.subscriptions[0].id },
+          data: {
+            planId: plan.id,
+            status: 'ACTIVE',
+            cancelledAt: null,
+            currentPeriodEnd: nextPeriodEnd,
+          },
+        });
+      } else {
+        await tx.subscription.create({
+          data: {
+            companyId: id,
+            planId: plan.id,
+            status: 'ACTIVE',
+            startDate: now,
+            currentPeriodEnd: nextPeriodEnd,
+          },
+        });
+      }
+
+      // Mirror the tier on the legacy enum (Company.subscription)
+      const code = `${plan.name} ${plan.code}`.toUpperCase();
+      const tier = code.includes('ENTERPRISE')
+        ? 'ENTERPRISE'
+        : code.includes('PRO')
+          ? 'PRO'
+          : code.includes('FREE') || code.includes('TRIAL')
+            ? 'FREE_TRIAL'
+            : 'NORMAL';
+      await tx.company.update({
+        where: { id },
+        data: { subscription: tier as any },
+      });
+    });
+
+    if (actorId && actorEmail) {
+      this.prisma.platformAuditLog
+        .create({
+          data: {
+            actorId,
+            actorEmail,
+            actorRole: 'SUPER_ADMIN',
+            action: 'ORG_PLAN_CHANGE',
+            targetEntity: 'Company',
+            targetId: id,
+            companyId: id,
+            beforeState: { plan: previousPlan } as any,
+            afterState: { plan: plan.name } as any,
+            reason: dto.reason,
+          },
+        })
+        .catch((err) =>
+          this.logger.error('Failed to log org plan change audit', err),
+        );
+    }
+
+    return {
+      success: true,
+      plan: plan.name,
+      previousPlan,
+      message: `Plan changed to ${plan.name}.`,
+    };
   }
 
   /**

@@ -529,6 +529,7 @@ export class MessagingService {
               : 'Colleague',
           preview,
           'SYSTEM',
+          `/workspace/messages?c=${conversationId}`,
         );
       } catch {
         // notification is best-effort; never block the message send

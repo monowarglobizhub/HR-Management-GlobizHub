@@ -5,7 +5,7 @@ import api, { API_BASE_URL } from "@/lib/api";
 import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import axios from "axios";
-import { CheckSquare, Plus, Loader2, Calendar, ClipboardList, Clock, CheckCircle2, User, Play, ListTodo } from "lucide-react";
+import { CheckSquare, Plus, Loader2, Calendar, ClipboardList, Clock, CheckCircle2, User, Play, ListTodo, Building2, Users2, Briefcase } from "lucide-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -15,11 +15,34 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Badge } from "@/components/ui/badge";
 import { TableSkeleton } from "@/components/skeletons";
 import { useViewMode } from "@/context/ViewModeContext";
+import { organizationApi } from "@/lib/api/organization";
+import { designationsApi } from "@/lib/api/designations";
+
+// v3.9.9: a task can target a specific employee, an entire branch, a
+// department or a designation — everyone in the target group sees it under
+// "My Tasks" and can update its status.
+type AssigneeType = "EMPLOYEE" | "BRANCH" | "DEPARTMENT" | "DESIGNATION";
+
+const ASSIGNEE_TYPE_LABELS: Record<AssigneeType, string> = {
+  EMPLOYEE: "Employee",
+  BRANCH: "Branch (everyone in branch)",
+  DEPARTMENT: "Department (everyone in department)",
+  DESIGNATION: "Designation (everyone with that designation)",
+};
 
 export default function TasksPage() {
   const queryClient = useQueryClient();
-    
-  const [taskForm, setTaskForm] = useState({ employeeId: "", title: "", description: "", dueDate: "" });
+
+  const [taskForm, setTaskForm] = useState({
+    assigneeType: "EMPLOYEE" as AssigneeType,
+    employeeId: "",
+    branchId: "",
+    departmentId: "",
+    designationId: "",
+    title: "",
+    description: "",
+    dueDate: "",
+  });
   const [isAssignOpen, setIsAssignOpen] = useState(false);
 
   // Consume profile and active role from global ViewModeContext
@@ -65,6 +88,26 @@ export default function TasksPage() {
     enabled: isAdmin
   });
 
+  // v3.9.9: branches / departments / designations for group-target assignment
+  const { data: branches } = useQuery({
+    queryKey: ["taskBranches"],
+    queryFn: () => organizationApi.getBranches(),
+    enabled: isAdmin,
+  });
+  const { data: departments } = useQuery({
+    queryKey: ["taskDepartments"],
+    queryFn: () => organizationApi.getDepartments(),
+    enabled: isAdmin,
+  });
+  const { data: designations } = useQuery({
+    queryKey: ["taskDesignations"],
+    queryFn: async () => {
+      const res = await designationsApi.getAll?.();
+      return res;
+    },
+    enabled: isAdmin,
+  });
+
   // 5. Mutation: Create Task (Admin/HR)
   const createTaskMutation = useMutation({
     mutationFn: async (payload: typeof taskForm) => {
@@ -75,7 +118,16 @@ export default function TasksPage() {
     },
     onSuccess: () => {
       setIsAssignOpen(false);
-      setTaskForm({ employeeId: "", title: "", description: "", dueDate: "" });
+      setTaskForm({
+        assigneeType: "EMPLOYEE",
+        employeeId: "",
+        branchId: "",
+        departmentId: "",
+        designationId: "",
+        title: "",
+        description: "",
+        dueDate: "",
+      });
       queryClient.invalidateQueries({ queryKey: ["companyTasks"] });
       queryClient.invalidateQueries({ queryKey: ["myTasks"] });
     },
@@ -111,6 +163,45 @@ export default function TasksPage() {
     }
   };
 
+  /** Human label for who/what a task is assigned to (v3.9.9 targets). */
+  const targetLabel = (task: any): { text: string; icon: "user" | "branch" | "dept" | "desig" } => {
+    switch (task.assigneeType) {
+      case "BRANCH":
+        return { text: task.branch?.name || "Branch", icon: "branch" };
+      case "DEPARTMENT":
+        return { text: task.department?.name || "Department", icon: "dept" };
+      case "DESIGNATION":
+        return { text: task.designation?.name || "Designation", icon: "desig" };
+      default:
+        return {
+          text: task.employee
+            ? `${task.employee.firstName} ${task.employee.lastName}`
+            : `${user?.firstName ?? ""} ${user?.lastName ?? ""}`,
+          icon: "user",
+        };
+    }
+  };
+
+  const TargetChip = ({ task }: { task: any }) => {
+    const t = targetLabel(task);
+    const Icon =
+      t.icon === "branch" ? Building2 :
+      t.icon === "dept" ? Users2 :
+      t.icon === "desig" ? Briefcase : User;
+    return (
+      <Badge variant="outline" className="text-[10px] font-medium bg-muted/40 gap-1 max-w-full">
+        <Icon className="w-3 h-3 shrink-0 text-primary" />
+        <span className="truncate">{t.text}</span>
+      </Badge>
+    );
+  };
+
+  const targetSelected =
+    (taskForm.assigneeType === "EMPLOYEE" && !!taskForm.employeeId) ||
+    (taskForm.assigneeType === "BRANCH" && !!taskForm.branchId) ||
+    (taskForm.assigneeType === "DEPARTMENT" && !!taskForm.departmentId) ||
+    (taskForm.assigneeType === "DESIGNATION" && !!taskForm.designationId);
+
   if (loadingProfile || loadingMyTasks || (isAdmin && loadingCompanyTasks)) {
     return (
       <div className="p-8 max-w-6xl mx-auto">
@@ -136,24 +227,102 @@ export default function TasksPage() {
             </DialogTrigger>
             <DialogContent className="bg-card rounded-2xl">
               <DialogHeader>
-                <DialogTitle>Assign Task to Employee</DialogTitle>
+                <DialogTitle>Assign Task</DialogTitle>
               </DialogHeader>
               <div className="space-y-4 pt-4">
+                {/* v3.9.9: assignment target type */}
                 <div>
-                  <label className="text-xs font-bold text-slate-600 uppercase">Select Employee</label>
+                  <label className="text-xs font-bold text-slate-600 uppercase">Assign To</label>
                   <select
                     className="w-full border rounded-lg p-2.5 text-sm bg-white mt-1"
-                    value={taskForm.employeeId}
-                    onChange={(e) => setTaskForm({ ...taskForm, employeeId: e.target.value })}
+                    value={taskForm.assigneeType}
+                    onChange={(e) =>
+                      setTaskForm({ ...taskForm, assigneeType: e.target.value as AssigneeType })
+                    }
                   >
-                    <option value="">-- Choose Employee --</option>
-                    {employees?.map((emp: any) => (
-                      <option key={emp.id} value={emp.id}>
-                        {emp.firstName} {emp.lastName}
+                    {(Object.keys(ASSIGNEE_TYPE_LABELS) as AssigneeType[]).map((t) => (
+                      <option key={t} value={t}>
+                        {ASSIGNEE_TYPE_LABELS[t]}
                       </option>
                     ))}
                   </select>
                 </div>
+
+                {taskForm.assigneeType === "EMPLOYEE" && (
+                  <div>
+                    <label className="text-xs font-bold text-slate-600 uppercase">Select Employee</label>
+                    <select
+                      className="w-full border rounded-lg p-2.5 text-sm bg-white mt-1"
+                      value={taskForm.employeeId}
+                      onChange={(e) => setTaskForm({ ...taskForm, employeeId: e.target.value })}
+                    >
+                      <option value="">-- Choose Employee --</option>
+                      {employees?.map((emp: any) => (
+                        <option key={emp.id} value={emp.id}>
+                          {emp.firstName} {emp.lastName}
+                          {emp.employeeCode ? ` (${emp.employeeCode})` : ""}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                {taskForm.assigneeType === "BRANCH" && (
+                  <div>
+                    <label className="text-xs font-bold text-slate-600 uppercase">Select Branch</label>
+                    <select
+                      className="w-full border rounded-lg p-2.5 text-sm bg-white mt-1"
+                      value={taskForm.branchId}
+                      onChange={(e) => setTaskForm({ ...taskForm, branchId: e.target.value })}
+                    >
+                      <option value="">-- Choose Branch --</option>
+                      {(branches as any[])?.map((b: any) => (
+                        <option key={b.id} value={b.id}>
+                          {b.name}
+                          {b.isHeadquarters ? " (HQ)" : ""}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                {taskForm.assigneeType === "DEPARTMENT" && (
+                  <div>
+                    <label className="text-xs font-bold text-slate-600 uppercase">Select Department</label>
+                    <select
+                      className="w-full border rounded-lg p-2.5 text-sm bg-white mt-1"
+                      value={taskForm.departmentId}
+                      onChange={(e) => setTaskForm({ ...taskForm, departmentId: e.target.value })}
+                    >
+                      <option value="">-- Choose Department --</option>
+                      {(departments as any[])?.map((d: any) => (
+                        <option key={d.id} value={d.id}>
+                          {d.name}
+                          {d.branch?.name ? ` — ${d.branch.name}` : ""}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                {taskForm.assigneeType === "DESIGNATION" && (
+                  <div>
+                    <label className="text-xs font-bold text-slate-600 uppercase">Select Designation</label>
+                    <select
+                      className="w-full border rounded-lg p-2.5 text-sm bg-white mt-1"
+                      value={taskForm.designationId}
+                      onChange={(e) => setTaskForm({ ...taskForm, designationId: e.target.value })}
+                    >
+                      <option value="">-- Choose Designation --</option>
+                      {(designations as any[])?.map((d: any) => (
+                        <option key={d.id} value={d.id}>
+                          {d.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
                 <div>
                   <label className="text-xs font-bold text-slate-600 uppercase">Task Title</label>
                   <Input
@@ -183,7 +352,7 @@ export default function TasksPage() {
                 </div>
                 <Button
                   onClick={() => createTaskMutation.mutate(taskForm)}
-                  disabled={createTaskMutation.isPending || !taskForm.employeeId || !taskForm.title}
+                  disabled={createTaskMutation.isPending || !targetSelected || !taskForm.title}
                   className="w-full bg-primary hover:bg-primary/90 text-primary-foreground font-semibold rounded-lg mt-2"
                 >
                   {createTaskMutation.isPending ? "Assigning..." : "Assign Task"}
@@ -219,6 +388,12 @@ export default function TasksPage() {
                   </CardHeader>
                   <CardContent className="pt-2 space-y-4">
                     {task.description && <p className="text-xs text-slate-600 leading-relaxed">{task.description}</p>}
+
+                    {/* v3.9.9: who/what this task is assigned to */}
+                    <div className="flex items-center gap-1.5 text-xs text-slate-500 flex-wrap">
+                      <span className="text-slate-400">Assigned to:</span>
+                      <TargetChip task={task} />
+                    </div>
 
                     <div className="flex space-x-2 pt-2 border-t">
                       {task.status !== "IN_PROGRESS" && task.status !== "COMPLETED" && (
@@ -265,16 +440,14 @@ export default function TasksPage() {
               {companyTasks && companyTasks.length > 0 ? (
                 companyTasks.map((task: any) => (
                   <Card key={task.id} className="border-slate-200 shadow-sm p-4 space-y-3">
-                    <div className="flex justify-between items-start">
+                    <div className="flex justify-between items-start gap-2">
                       <h4 className="font-bold text-sm text-slate-900">{task.title}</h4>
                       {getStatusBadge(task.status)}
                     </div>
 
-                    <div className="flex items-center text-xs text-slate-500">
-                      <User className="w-3.5 h-3.5 mr-1 text-slate-400" />
-                      <span>
-                        Assignee: <strong>{task.employee?.firstName} {task.employee?.lastName}</strong>
-                      </span>
+                    <div className="flex items-center text-xs text-slate-500 min-w-0">
+                      <span className="text-slate-400 mr-1.5 shrink-0">Assigned to:</span>
+                      <TargetChip task={task} />
                     </div>
 
                     {task.dueDate && (

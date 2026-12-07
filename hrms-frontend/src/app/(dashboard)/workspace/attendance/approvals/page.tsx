@@ -67,6 +67,14 @@ export default function AttendanceApprovalsPage() {
                     <div>
                       <h3 className="font-bold text-lg text-slate-900">{req.employee.firstName} {req.employee.lastName}</h3>
                       <p className="text-sm text-slate-500">{req.employee.email}</p>
+                      <p className="text-xs text-slate-500 mt-1 flex items-center gap-1.5 flex-wrap">
+                        <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-slate-100 border border-slate-200 text-[10px] font-semibold text-slate-700">
+                          {req.employee?.department?.branch?.name || "No branch"}
+                        </span>
+                        {req.employee?.department?.name ? (
+                          <span className="text-slate-400">· {req.employee.department.name}</span>
+                        ) : null}
+                      </p>
                     </div>
                     <Badge variant="outline" className="bg-amber-50 text-amber-700 border-amber-200">Pending Review</Badge>
                   </div>

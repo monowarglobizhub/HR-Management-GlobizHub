@@ -13,7 +13,7 @@ import {
 } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { COUNTRIES, INDIA_STATES, detectTimeFormat, formatClockLabel } from "@/lib/locations";
 import {
   Loader2,
@@ -43,6 +43,7 @@ import { SettingsSkeleton } from "@/components/skeletons";
 import EmailSettingsTab from "@/components/settings/EmailSettingsTab";
 import StateCitySelect from "@/components/common/StateCitySelect";
 import { useViewMode } from "@/context/ViewModeContext";
+import { usePdfBranding } from "@/lib/use-pdf-branding";
 import * as XLSX from "xlsx";
 
 const HOURS = Array.from({ length: 12 }, (_, i) => (i + 1).toString().padStart(2, "0"));
@@ -145,6 +146,10 @@ export default function SettingsPage() {
     allowedRadiusMeters: "",
     isHeadquarters: false,
     headEmployeeId: "",
+    // v3.9.9: per-branch attendance network policy
+    wifiSsids: "",
+    officeIpAddress: "",
+    isIpRestrictionOn: false,
   });
   // Inline per-branch editor state
   const [editingBranchId, setEditingBranchId] = useState<string | null>(null);
@@ -300,6 +305,43 @@ export default function SettingsPage() {
     },
     onError: (err: any) => {
       alert(err.response?.data?.message || "Failed to save settings");
+    },
+  });
+
+  // ── v3.9.8: Branding (company logo + PDF powered-by footer) ─────────────
+  const branding = usePdfBranding();
+  const logoInputRef = useRef<HTMLInputElement>(null);
+  const invalidateBranding = () => {
+    queryClient.invalidateQueries({ queryKey: ["companySettings"] });
+    queryClient.invalidateQueries({ queryKey: ["companyPdfBrandingSettings"] });
+    queryClient.invalidateQueries({ queryKey: ["companyLogoDataUrl"] });
+  };
+  const logoUploadM = useMutation({
+    mutationFn: async (file: File) => {
+      const fd = new FormData();
+      fd.append("logo", file);
+      const res = await api.patch("/settings/company/logo", fd);
+      return res.data;
+    },
+    onSuccess: () => {
+      invalidateBranding();
+      alert("Company logo updated — it now appears on generated PDFs.");
+    },
+    onError: (err: any) => {
+      alert(err.response?.data?.message || "Logo upload failed");
+    },
+  });
+  const logoRemoveM = useMutation({
+    mutationFn: async () => {
+      const res = await api.delete("/settings/company/logo");
+      return res.data;
+    },
+    onSuccess: () => {
+      invalidateBranding();
+      alert("Company logo removed — PDFs will show the organisation name only.");
+    },
+    onError: (err: any) => {
+      alert(err.response?.data?.message || "Could not remove logo");
     },
   });
 
@@ -711,9 +753,12 @@ export default function SettingsPage() {
       </div>
 
       <Tabs defaultValue="general" className="w-full">
-        <TabsList className="flex flex-row overflow-x-auto max-w-full w-full justify-start gap-1 p-1.5 bg-card border-0 dark:border dark:border-hairline dark:border-separator rounded-[14px] apple-shadow-card lg:grid lg:grid-cols-10 lg:h-auto whitespace-nowrap scrollbar-none flex-nowrap h-auto shrink-0">
+        <TabsList className="flex flex-row overflow-x-auto max-w-full w-full justify-start gap-1 p-1.5 bg-card border-0 dark:border dark:border-hairline dark:border-separator rounded-[14px] apple-shadow-card lg:grid lg:grid-cols-11 lg:h-auto whitespace-nowrap scrollbar-none flex-nowrap h-auto shrink-0">
           <TabsTrigger value="general" className="flex-none flex-shrink-0 min-w-0 px-4 py-2.5 text-xs sm:text-sm">
             <Building className="mr-1.5 h-4 w-4 shrink-0" /> General
+          </TabsTrigger>
+          <TabsTrigger value="branding" className="flex-none flex-shrink-0 min-w-0 px-4 py-2.5 text-xs sm:text-sm">
+            <Sparkles className="mr-1.5 h-4 w-4 shrink-0" /> Branding
           </TabsTrigger>
           <TabsTrigger value="organization" className="flex-none flex-shrink-0 min-w-0 px-4 py-2.5 text-xs sm:text-sm">
             <Network className="mr-1.5 h-4 w-4 shrink-0" /> Organization
@@ -1053,6 +1098,145 @@ export default function SettingsPage() {
           </Card>
         </TabsContent>
 
+        {/* ... TAB 1b: BRANDING (v3.9.8) ... */}
+        <TabsContent value="branding" className="mt-6 space-y-6">
+          <div className="grid gap-5 lg:grid-cols-2">
+            {/* Company logo */}
+            <Card>
+              <CardHeader>
+                <CardTitle className="flex items-center gap-2 text-base">
+                  <Sparkles className="h-4 w-4 text-primary" /> Company logo
+                </CardTitle>
+                <CardDescription>
+                  Appears in the header of every generated PDF — payslips, invoices and report exports.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                <div className="flex items-center gap-4 flex-wrap">
+                  <div className="size-20 shrink-0 rounded-xl border border-border bg-muted/40 flex items-center justify-center overflow-hidden">
+                    {branding.logoDataUrl ? (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img
+                        src={branding.logoDataUrl}
+                        alt="Company logo preview"
+                        className="max-w-full max-h-full object-contain"
+                      />
+                    ) : (
+                      <span className="px-2 text-center text-xs font-bold text-foreground leading-tight break-words">
+                        {formData.companyName || "Organisation name"}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex flex-col gap-2 min-w-0">
+                    <input
+                      ref={logoInputRef}
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp,image/svg+xml"
+                      className="hidden"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        if (f) logoUploadM.mutate(f);
+                        e.currentTarget.value = "";
+                      }}
+                    />
+                    <Button
+                      type="button"
+                      size="sm"
+                      disabled={logoUploadM.isPending}
+                      onClick={() => logoInputRef.current?.click()}
+                    >
+                      {logoUploadM.isPending ? (
+                        <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />
+                      ) : (
+                        <Upload className="mr-1.5 h-4 w-4" />
+                      )}
+                      {branding.logoDataUrl ? "Replace logo" : "Upload logo"}
+                    </Button>
+                    {branding.logoDataUrl && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={logoRemoveM.isPending}
+                        onClick={() => logoRemoveM.mutate()}
+                      >
+                        {logoRemoveM.isPending ? (
+                          <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />
+                        ) : (
+                          <Trash2 className="mr-1.5 h-4 w-4" />
+                        )}
+                        Remove logo
+                      </Button>
+                    )}
+                  </div>
+                </div>
+                <div className="rounded-lg border border-border bg-muted/30 p-3 text-xs text-muted-foreground space-y-1">
+                  <p className="font-semibold text-foreground">Recommended logo size &amp; format</p>
+                  <p>• Square 512×512 px PNG with a transparent background (crisp at print size).</p>
+                  <p>• JPG, WEBP and SVG also work; keep files under 2 MB.</p>
+                  <p>• Logos render inside a white plate on the PDF header — dark-on-transparent art reads best.</p>
+                  <p>• No logo? PDFs fall back to the organisation name only.</p>
+                </div>
+              </CardContent>
+            </Card>
+
+            {/* Powered-by footer */}
+            <Card>
+              <CardHeader>
+                <CardTitle className="flex items-center gap-2 text-base">
+                  <CreditCard className="h-4 w-4 text-primary" /> PDF footer — “Powered by GlobizHR”
+                </CardTitle>
+                <CardDescription>
+                  Shown at the bottom of payslips, tax invoices and report exports.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                {branding.isPaid ? (
+                  <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-3 text-sm text-emerald-700">
+                    Your plan is paid — the footer is hidden automatically. Nothing to configure.
+                  </div>
+                ) : (
+                  <>
+                    <label className="flex items-start gap-3 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        className="mt-1 h-4 w-4 accent-emerald-600"
+                        checked={formData.showPoweredBy !== false}
+                        onChange={(e) =>
+                          setFormData((prev: any) => ({ ...prev, showPoweredBy: e.target.checked }))
+                        }
+                      />
+                      <span className="text-sm text-foreground">
+                        Show “Powered by GlobizHR” on generated PDFs
+                        <span className="block text-xs text-muted-foreground mt-0.5">
+                          Uncheck to hide it. On paid plans it is always hidden, whatever this setting says.
+                        </span>
+                      </span>
+                    </label>
+                    <Button
+                      type="button"
+                      size="sm"
+                      disabled={saveMutation.isPending}
+                      onClick={() => saveMutation.mutate({ ...formData, showPoweredBy: formData.showPoweredBy !== false })}
+                    >
+                      {saveMutation.isPending ? (
+                        <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />
+                      ) : (
+                        <Save className="mr-1.5 h-4 w-4" />
+                      )}
+                      Save footer setting
+                    </Button>
+                  </>
+                )}
+                <p className="text-xs text-muted-foreground">
+                  Office address on PDFs comes from the General tab (Office address) and the selected
+                  branch details where available.
+                </p>
+              </CardContent>
+            </Card>
+          </div>
+        </TabsContent>
+
         {/* ... TAB 2: ORGANIZATION ... */}
         <TabsContent value="organization" className="mt-6 space-y-6">
           {/* Quick link to Designations & Permissions */}
@@ -1125,6 +1309,15 @@ export default function SettingsPage() {
                                 : null,
                             isHeadquarters: newBranch.isHeadquarters,
                             headEmployeeId: newBranch.headEmployeeId || null,
+                            // v3.9.9: per-branch attendance network policy
+                            wifiSsids: newBranch.wifiSsids
+                              ? String(newBranch.wifiSsids)
+                                  .split(",")
+                                  .map((s: string) => s.trim())
+                                  .filter(Boolean)
+                              : [],
+                            officeIpAddress: newBranch.officeIpAddress || null,
+                            isIpRestrictionOn: newBranch.isIpRestrictionOn,
                           })
                         }
                         disabled={addBranchMutation.isPending || !newBranchName.trim()}
@@ -1199,6 +1392,34 @@ export default function SettingsPage() {
                       onStateChange={(v) => setNewBranch((p: any) => ({ ...p, state: v }))}
                       onCityChange={(v) => setNewBranch((p: any) => ({ ...p, city: v }))}
                     />
+                    {/* v3.9.9: per-branch attendance network policy */}
+                    <div className="rounded-lg border border-dashed border-border p-2 space-y-2 bg-muted/20">
+                      <p className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+                        Attendance network policy (optional — falls back to company settings)
+                      </p>
+                      <Input
+                        placeholder="Office Wi-Fi SSIDs (comma-separated)"
+                        value={newBranch.wifiSsids}
+                        onChange={(e) => setNewBranch((p: any) => ({ ...p, wifiSsids: e.target.value }))}
+                        className="h-8 text-sm"
+                      />
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <Input
+                          placeholder="Office IP (e.g. 103.21.58.66)"
+                          value={newBranch.officeIpAddress}
+                          onChange={(e) => setNewBranch((p: any) => ({ ...p, officeIpAddress: e.target.value }))}
+                          className="h-8 text-sm flex-1 min-w-[160px]"
+                        />
+                        <label className="flex items-center gap-1.5 text-xs text-slate-600 whitespace-nowrap">
+                          <input
+                            type="checkbox"
+                            checked={newBranch.isIpRestrictionOn}
+                            onChange={(e) => setNewBranch((p: any) => ({ ...p, isIpRestrictionOn: e.target.checked }))}
+                          />
+                          Verify office Wi-Fi/IP at this branch
+                        </label>
+                      </div>
+                    </div>
                     <select
                       value={newBranch.headEmployeeId}
                       onChange={(e) => setNewBranch((p: any) => ({ ...p, headEmployeeId: e.target.value }))}
@@ -1239,6 +1460,12 @@ export default function SettingsPage() {
                             {branch.latitude != null && branch.longitude != null
                               ? ` · 📍 ${branch.latitude}, ${branch.longitude}`
                               : ""}
+                            {(branch.wifiSsids?.length ?? 0) > 0
+                              ? ` · 📶 ${branch.wifiSsids.length} Wi-Fi network${branch.wifiSsids.length > 1 ? "s" : ""}`
+                              : ""}
+                            {branch.officeIpAddress
+                              ? ` · IP ${branch.officeIpAddress}${branch.isIpRestrictionOn ? " (verified)" : ""}`
+                              : ""}
                           </span>
                         </div>
                         <div className="flex items-center gap-1 shrink-0">
@@ -1256,6 +1483,10 @@ export default function SettingsPage() {
                                 allowedRadiusMeters: branch.allowedRadiusMeters ?? "",
                                 isHeadquarters: branch.isHeadquarters ?? false,
                                 headEmployeeId: branch.headEmployeeId || "",
+                                // v3.9.9: per-branch attendance network policy
+                                wifiSsids: (branch.wifiSsids ?? []).join(", "),
+                                officeIpAddress: branch.officeIpAddress || "",
+                                isIpRestrictionOn: branch.isIpRestrictionOn ?? false,
                               });
                             }}
                             title="Edit branch / location / head"
@@ -1341,6 +1572,34 @@ export default function SettingsPage() {
                             onStateChange={(v) => setEditingBranch((p: any) => ({ ...p, state: v }))}
                             onCityChange={(v) => setEditingBranch((p: any) => ({ ...p, city: v }))}
                           />
+                          {/* v3.9.9: per-branch attendance network policy */}
+                          <div className="rounded-lg border border-dashed border-border p-2 space-y-2 bg-muted/20">
+                            <p className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+                              Attendance network policy (optional — falls back to company settings)
+                            </p>
+                            <Input
+                              placeholder="Office Wi-Fi SSIDs (comma-separated)"
+                              value={editingBranch.wifiSsids}
+                              onChange={(e) => setEditingBranch((p: any) => ({ ...p, wifiSsids: e.target.value }))}
+                              className="h-8 text-sm"
+                            />
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <Input
+                                placeholder="Office IP (e.g. 103.21.58.66)"
+                                value={editingBranch.officeIpAddress}
+                                onChange={(e) => setEditingBranch((p: any) => ({ ...p, officeIpAddress: e.target.value }))}
+                                className="h-8 text-sm flex-1 min-w-[160px]"
+                              />
+                              <label className="flex items-center gap-1.5 text-xs text-slate-600 whitespace-nowrap">
+                                <input
+                                  type="checkbox"
+                                  checked={!!editingBranch.isIpRestrictionOn}
+                                  onChange={(e) => setEditingBranch((p: any) => ({ ...p, isIpRestrictionOn: e.target.checked }))}
+                                />
+                                Verify office Wi-Fi/IP at this branch
+                              </label>
+                            </div>
+                          </div>
                           <select
                             value={editingBranch.headEmployeeId}
                             onChange={(e) => setEditingBranch((p: any) => ({ ...p, headEmployeeId: e.target.value }))}
@@ -1392,6 +1651,15 @@ export default function SettingsPage() {
                                         : null,
                                     isHeadquarters: editingBranch.isHeadquarters,
                                     headEmployeeId: editingBranch.headEmployeeId || null,
+                                    // v3.9.9: per-branch attendance network policy
+                                    wifiSsids: editingBranch.wifiSsids
+                                      ? String(editingBranch.wifiSsids)
+                                          .split(",")
+                                          .map((s: string) => s.trim())
+                                          .filter(Boolean)
+                                      : [],
+                                    officeIpAddress: editingBranch.officeIpAddress || null,
+                                    isIpRestrictionOn: !!editingBranch.isIpRestrictionOn,
                                   },
                                 })
                               }

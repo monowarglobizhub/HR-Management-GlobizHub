@@ -19,9 +19,7 @@ import {
   CalendarIcon,
   Banknote,
   Calculator,
-  Shield,
   UserCheck,
-  LogOut,
   GraduationCap,
   Sparkles,
   Network,
@@ -37,6 +35,14 @@ import {
   BrainCircuit,
   ScanLine,
   BarChart3,
+  DoorOpen,
+  Building2,
+  BadgeCheck,
+  KeyRound,
+  Goal,
+  FileStack,
+  ScrollText,
+  FileSpreadsheet,
   PanelLeftClose,
   PanelLeftOpen,
   type LucideIcon,
@@ -108,8 +114,22 @@ export default function Sidebar({
     });
   };
 
-  // Navigation structure based on requested layout
+  // Navigation structure based on requested layout.
+  // v3.9.7: "Peer Talk" pinned to the very top of the sidebar; newer /
+  // add-on modules collected in a bottom "New & Add-ons" section.
   const sections: NavSection[] = [
+    {
+      title: "Communicate",
+      items: [
+        {
+          key: "messages",
+          name: "Peer Talk",
+          href: "/workspace/messages",
+          icon: MessageSquare,
+          planModuleKey: "messaging",
+        },
+      ],
+    },
     {
       title: "Workspace",
       items: [
@@ -130,22 +150,8 @@ export default function Sidebar({
       ],
     },
     {
-      title: "Intelligence",
+      title: "Feedback",
       items: [
-        {
-          key: "ai_studio",
-          name: "AI Studio",
-          href: "/workspace/ai",
-          icon: BrainCircuit,
-          badge: "New",
-        },
-        {
-          key: "ocr_assistant",
-          name: "OCR Assistant",
-          href: "/workspace/ocr",
-          icon: ScanLine,
-          badge: "New",
-        },
         {
           key: "surveys",
           name: "Employee Survey",
@@ -200,25 +206,19 @@ export default function Sidebar({
           key: "designations",
           name: "Designations",
           href: "/workspace/settings/designations",
-          icon: Shield,
+          icon: BadgeCheck,
         },
         {
           key: "user_access",
           name: "User Access",
           href: "/workspace/settings/user-access",
-          icon: Shield,
+          icon: KeyRound,
         },
         {
           key: "resignation",
           name: "Exit Management",
           href: "/workspace/resignation",
-          icon: LogOut,
-        },
-        {
-          key: "outsource",
-          name: "Outsource",
-          href: "/workspace/outsource",
-          icon: LogOut,
+          icon: DoorOpen,
         },
       ],
     },
@@ -249,7 +249,7 @@ export default function Sidebar({
           key: "leave_policies",
           name: "Leave Policies",
           href: "/workspace/leave/admin/settings",
-          icon: CalendarClock,
+          icon: ScrollText,
           adminOnly: true,
         },
         {
@@ -283,7 +283,9 @@ export default function Sidebar({
       ],
     },
     {
-      title: "Administration",
+      // v3.9.9: money-related modules grouped together — payroll, salary
+      // templates (previously buried in Settings → Payroll), expenses and loans
+      title: "Payroll & Money",
       items: [
         // For Admin: Payroll Processing; For Employee: My Payslips
         isAdminOrHR
@@ -311,17 +313,15 @@ export default function Sidebar({
                 icon: Wallet,
                 planModuleKey: "payroll",
               },
+              {
+                key: "salary_templates",
+                name: "Salary Templates",
+                href: "/workspace/settings/payroll",
+                icon: FileSpreadsheet,
+                adminOnly: true,
+              },
             ]
           : []),
-        // Loans & salary advances (admin console / employee self-service) —
-        // the page renders the right experience per role; plan-gated only
-        {
-          key: "loans",
-          name: "Loans & Advances",
-          href: "/workspace/loans",
-          icon: PiggyBank,
-          planModuleKey: "loans",
-        },
         // Expense claims (employee self-service) & approvals / reimbursement
         // console (HR, managers, owner) — the page switches per role
         {
@@ -330,20 +330,20 @@ export default function Sidebar({
           href: "/workspace/expenses",
           icon: Receipt,
         },
+        // Loans & salary advances (admin console / employee self-service) —
+        // the page renders the right experience per role; plan-gated only.
         {
-          key: "messages",
-          name: "Peer Talk",
-          href: "/workspace/messages",
-          icon: MessageSquare,
-          planModuleKey: "messaging",
+          key: "loans",
+          name: "Loans & Advances",
+          href: "/workspace/loans",
+          icon: PiggyBank,
+          planModuleKey: "loans",
         },
-        {
-          key: "assets",
-          name: "Asset Management",
-          href: "/workspace/assets",
-          icon: Boxes,
-          planModuleKey: "assets",
-        },
+      ],
+    },
+    {
+      title: "Performance",
+      items: [
         {
           key: "appraisal",
           name: "Performance Management",
@@ -355,8 +355,20 @@ export default function Sidebar({
           key: "performance_monthly",
           name: "Monthly Targets",
           href: "/workspace/performance-monthly",
-          icon: Target,
+          icon: Goal,
           planModuleKey: "appraisal",
+        },
+      ],
+    },
+    {
+      // v3.9.9: day-to-day operational modules grouped together
+      title: "Operations",
+      items: [
+        {
+          key: "tasks",
+          name: "Tasks",
+          href: "/workspace/tasks",
+          icon: CheckSquare,
         },
         // For Admin: Documents (Admin); For Employee: Documents
         isAdminOrHR
@@ -364,7 +376,7 @@ export default function Sidebar({
               key: "documents_admin",
               name: "Documents (Admin)",
               href: "/workspace/documents/admin",
-              icon: FolderOpen,
+              icon: FileStack,
             }
           : {
               key: "documents",
@@ -373,11 +385,24 @@ export default function Sidebar({
               icon: FolderOpen,
             },
         {
-          key: "tasks",
-          name: "Tasks",
-          href: "/workspace/tasks",
-          icon: CheckSquare,
+          key: "assets",
+          name: "Asset Management",
+          href: "/workspace/assets",
+          icon: Boxes,
+          planModuleKey: "assets",
         },
+        {
+          key: "outsource",
+          name: "Outsource",
+          href: "/workspace/outsource",
+          icon: Building2,
+        },
+      ],
+    },
+    {
+      // v3.9.9: system / configuration + AI add-ons at the bottom
+      title: "System & AI",
+      items: [
         {
           key: "billing",
           name: "Subscription & Billing",
@@ -390,6 +415,20 @@ export default function Sidebar({
           name: "Settings",
           href: "/workspace/settings",
           icon: Settings,
+        },
+        {
+          key: "ai_studio",
+          name: "AI Studio",
+          href: "/workspace/ai",
+          icon: BrainCircuit,
+          badge: "New",
+        },
+        {
+          key: "ocr_assistant",
+          name: "OCR Assistant",
+          href: "/workspace/ocr",
+          icon: ScanLine,
+          badge: "New",
         },
       ],
     },
@@ -468,6 +507,8 @@ export default function Sidebar({
         "manage_schedules",
         "payroll",
         "payroll_console",
+        // v3.9.9: salary templates now a first-class nav item (settings/payroll)
+        "salary_templates",
         "loans",
         "expenses",
         "documents_admin",
@@ -480,6 +521,10 @@ export default function Sidebar({
         "assets",
         "appraisal",
         "performance_monthly",
+        // v3.9.7: new add-ons + feedback module
+        "ai_studio",
+        "ocr_assistant",
+        "surveys",
       ];
       return adminKeys.includes(item.key);
     }

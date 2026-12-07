@@ -35,6 +35,7 @@ import { Switch } from "@/components/ui/switch";
 import ModuleGate from "@/components/ModuleGate";
 import { useToast } from "@/components/ToastProvider";
 import { useViewMode } from "@/context/ViewModeContext";
+import { useBranchStore } from "@/store/useBranchStore";
 import {
   loansApi,
   Loan,
@@ -340,7 +341,16 @@ function LoansPageInner() {
   };
 
   const summary = companyData?.summary ?? [];
-  const loans = companyData?.loans ?? [];
+  // v3.9.8: branch scoping — the navbar branch selector narrows the loan book
+  // to borrowers in the selected branch (branch comes with the payload).
+  const { selectedBranchId, selectedBranchName } = useBranchStore();
+  const loans = useMemo(() => {
+    const all = companyData?.loans ?? [];
+    if (selectedBranchId === "all") return all;
+    return (all as any[]).filter(
+      (l) => (l as any).employee?.department?.branch?.id === selectedBranchId,
+    );
+  }, [companyData, selectedBranchId]);
 
   const statCards = useMemo(() => {
     const pending = summary.find((s) => s.status === "PENDING");
@@ -371,10 +381,19 @@ function LoansPageInner() {
             <PiggyBank className="h-6 w-6 text-primary" />
             Loans &amp; Advances
           </h1>
-          <p className="text-sm text-muted-foreground mt-1">
+          <p className="text-sm text-muted-foreground mt-1 flex items-center gap-1.5 flex-wrap">
             {isAdmin
               ? "Company loan policy, approvals, repayment tracking and history"
               : "Your loans, advances and repayment schedule"}
+            {isAdmin && (
+              <span
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-muted border border-border text-[10px] font-semibold text-foreground"
+                title="Branch scope — change it from the navbar selector"
+              >
+                <Building2 className="h-3 w-3 text-primary" />
+                {selectedBranchId === "all" ? "All Branches" : selectedBranchName}
+              </span>
+            )}
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -425,6 +444,7 @@ function LoansPageInner() {
               <thead>
                 <tr className="text-left text-[11px] uppercase tracking-wide text-muted-foreground border-b border-border">
                   <th className="px-4 py-2.5 font-medium">Employee</th>
+                  <th className="px-4 py-2.5 font-medium">Branch</th>
                   <th className="px-4 py-2.5 font-medium">Type</th>
                   <th className="px-4 py-2.5 font-medium text-right">Principal</th>
                   <th className="px-4 py-2.5 font-medium text-right">EMI</th>
@@ -443,6 +463,11 @@ function LoansPageInner() {
                       <div className="text-[11px] text-muted-foreground">
                         {l.employee?.employeeCode ?? ""} {l.employee?.department?.name ? `• ${l.employee.department.name}` : ""}
                       </div>
+                    </td>
+                    <td className="px-4 py-3">
+                      <Badge variant="outline" className="text-[10px] font-medium bg-muted/40">
+                        {(l as any).employee?.department?.branch?.name || "—"}
+                      </Badge>
                     </td>
                     <td className="px-4 py-3">
                       <span className="text-xs">{TYPE_LABELS[l.type] ?? l.type}</span>

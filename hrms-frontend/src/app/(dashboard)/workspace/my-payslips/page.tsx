@@ -36,7 +36,8 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { CardGridSkeleton } from "@/components/skeletons";
 import { EmptyState } from "@/components/ui/empty-state";
 import { payrollApi } from "@/lib/api/payroll";
-import { generatePayslipPdf, downloadPdf } from "@/lib/pdf";
+import { generatePayslipPdf, downloadPdf, loadLogoDataUrl } from "@/lib/pdf";
+import { usePdfBranding } from "@/lib/use-pdf-branding";
 import { getCompanyCurrency } from "@/lib/currency";
 
 export default function EmployeePayslipPage() {
@@ -48,6 +49,8 @@ export default function EmployeePayslipPage() {
   const [form16ModalOpen, setForm16ModalOpen] = useState(false);
   const [form16Data, setForm16Data] = useState<any>(null);
   const [isForm16Loading, setIsForm16Loading] = useState(false);
+  // v3.9.8: branding for the PDF header/footer (logo, address, powered-by)
+  const branding = usePdfBranding();
 
   // ✅ Payslip PDF via jsPDF (real text PDF — no canvas capture). When
   // printView is true the generated PDF opens in a new tab instead.
@@ -71,6 +74,9 @@ export default function EmployeePayslipPage() {
         ? bd.deductions.map((e: any) => ({ label: e.label || e.name || "Deduction", amount: Number(e.amount ?? 0) }))
         : [{ label: "Total Deductions", amount: Number(payslip.deductions ?? 0) }];
       const emp = payslip.employee || {};
+      // v3.9.8 branding: prefer the (signed) payload logo, else the settings one
+      const logoDataUrl =
+        (await loadLogoDataUrl(payslip.company?.settings?.companyLogo)) ?? branding.logoDataUrl;
       const doc = generatePayslipPdf({
         month: payslip.month,
         year: payslip.year,
@@ -88,9 +94,15 @@ export default function EmployeePayslipPage() {
         paidDays: payslip.presentDays ?? bd.meta?.paidDays,
         currency,
         company: {
-          name: bd.meta?.companyName || payslip.company?.name,
-          address: bd.meta?.companyAddress || payslip.company?.address,
+          name: bd.meta?.companyName || payslip.company?.name || branding.companyName,
+          address:
+            bd.meta?.companyAddress ||
+            payslip.company?.address ||
+            payslip.company?.settings?.officeAddress ||
+            branding.address,
           logo: undefined,
+          logoDataUrl,
+          poweredBy: branding.poweredBy,
         },
         earnings,
         deductions,

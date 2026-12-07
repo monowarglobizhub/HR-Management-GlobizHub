@@ -57,6 +57,8 @@ export class NotificationService {
 
   // ========================================================
   // INTERNAL HELPER: Call this from LeaveService, AttendanceService, etc.
+  // `link` is an optional deep link — the app's notification bell opens
+  // this page when the notification is clicked (v3.9.7).
   // ========================================================
   async sendInternalNotification(
     companyId: string,
@@ -64,9 +66,10 @@ export class NotificationService {
     title: string,
     message: string,
     type: string = 'SYSTEM',
+    link?: string | null,
   ) {
     return this.prisma.notification.create({
-      data: { companyId, userId, title, message, type },
+      data: { companyId, userId, title, message, type, link: link ?? null },
     });
   }
 
@@ -157,6 +160,7 @@ export class NotificationService {
         title: finalTitle,
         message: dto.message,
         type: dto.type || 'ANNOUNCEMENT',
+        link: (dto as any).link ?? null,
         isRead: false,
       }));
 

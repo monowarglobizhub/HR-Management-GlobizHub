@@ -218,11 +218,24 @@ export class AttendanceService {
       settings.fieldStaffUnrestricted === true &&
       employeeRecord?.isFieldStaff === true;
 
-    let branch: { id: string; name: string; latitude: number | null; longitude: number | null; allowedRadiusMeters: number | null } | null = null;
+    let branch: {
+      id: string;
+      name: string;
+      latitude: number | null;
+      longitude: number | null;
+      allowedRadiusMeters: number | null;
+      wifiSsids: string[];
+      officeIpAddress: string | null;
+      isIpRestrictionOn: boolean | null;
+    } | null = null;
     if (dto.branchId) {
       branch = await this.prisma.branch.findFirst({
         where: { id: dto.branchId, companyId },
-        select: { id: true, name: true, latitude: true, longitude: true, allowedRadiusMeters: true },
+        select: {
+          id: true, name: true, latitude: true, longitude: true,
+          allowedRadiusMeters: true,
+          wifiSsids: true, officeIpAddress: true, isIpRestrictionOn: true,
+        },
       });
       if (!branch) {
         throw new BadRequestException('Selected branch does not exist in your organization.');
@@ -232,10 +245,27 @@ export class AttendanceService {
       if (deptBranchId) {
         branch = await this.prisma.branch.findUnique({
           where: { id: deptBranchId },
-          select: { id: true, name: true, latitude: true, longitude: true, allowedRadiusMeters: true },
+          select: {
+            id: true, name: true, latitude: true, longitude: true,
+            allowedRadiusMeters: true,
+            wifiSsids: true, officeIpAddress: true, isIpRestrictionOn: true,
+          },
         });
       }
     }
+
+    // v3.9.9: effective NETWORK policy — a branch with its own WiFi SSIDs /
+    // office IP / IP-restriction flag overrides the company-wide settings for
+    // punches at that branch; unset values fall back to company settings.
+    const effectiveIpRestriction =
+      branch?.isIpRestrictionOn ?? settings.isIpRestrictionOn;
+    const effectiveIpAddresses = [
+      ...(branch?.officeIpAddress ? [branch.officeIpAddress] : []),
+      ...(branch?.wifiSsids?.length ? branch.wifiSsids : []),
+      ...(!branch?.officeIpAddress && !branch?.wifiSsids?.length && settings.officeIpAddress
+        ? [settings.officeIpAddress]
+        : []),
+    ].filter((ip) => !!ip);
 
     const { startOfDay: today, endOfDay } = this.getTenantDayBounds(
       settings.timeZone || 'UTC',
@@ -298,9 +328,10 @@ export class AttendanceService {
       }
     }
 
-    // 4. Verification Method B: Network IP/WiFi
-    if (!isVerified && settings.isIpRestrictionOn && settings.officeIpAddress) {
-      if (userIp.includes(settings.officeIpAddress)) {
+    // 4. Verification Method B: Network IP/WiFi (branch policy overrides
+    // the company-wide office IP / SSIDs when the branch configures its own)
+    if (!isVerified && effectiveIpRestriction) {
+      if (effectiveIpAddresses.some((ip) => ip && userIp.includes(ip))) {
         isVerified = true;
         verificationMethod = 'WIFI_IP';
       }
@@ -313,9 +344,7 @@ export class AttendanceService {
         (branch?.latitude != null && branch?.longitude != null));
 
     const isIpConfigured =
-      settings.isIpRestrictionOn &&
-      settings.officeIpAddress !== null &&
-      settings.officeIpAddress !== '';
+      !!effectiveIpRestriction && effectiveIpAddresses.length > 0;
 
     if (!isGpsConfigured && !isIpConfigured) {
       isVerified = true;
@@ -912,6 +941,10 @@ export class AttendanceService {
             firstName: true,
             lastName: true,
             email: true,
+            // v3.9.9: branch context for approval cards
+            department: {
+              select: { id: true, name: true, branch: { select: { id: true, name: true } } },
+            },
           },
         },
         attendance: true,
@@ -1741,7 +1774,10 @@ export class AttendanceService {
         ...(query.departmentId ? { departmentId: query.departmentId } : {}),
       },
       include: {
-        department: { select: { id: true, name: true } },
+        // v3.9.9: branch context for the branch column in the register
+        department: {
+          select: { id: true, name: true, branch: { select: { id: true, name: true } } },
+        },
         designation: { select: { id: true, name: true } },
       },
       orderBy: [{ firstName: 'asc' }, { lastName: 'asc' }],
@@ -1800,6 +1836,8 @@ export class AttendanceService {
         role: emp.role,
         department: emp.department?.name || 'Unassigned',
         departmentId: emp.departmentId,
+        branch: emp.department?.branch?.name || null,
+        branchId: emp.department?.branch?.id || null,
         designation: emp.designation?.name || emp.role,
         date: targetDate.toISOString().split('T')[0],
         checkInTime: att?.checkInTime || null,

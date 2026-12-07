@@ -17,6 +17,67 @@ export function downloadPdf(doc: jsPDF, filename: string) {
   doc.save(filename);
 }
 
+// ── v3.9.8: Branding helpers ──────────────────────────────────────────────
+// Every generated PDF gets the org logo, branch/office address and a
+// "Powered by GlobizHR" footer. The footer is hidden on paid plans
+// (callers pass poweredBy=false) and when the company turns it off in
+// Settings → Branding.
+
+const logoCache = new Map<string, string | null>();
+
+/** Fetch a logo URL and normalise it to a PNG data URL jsPDF can embed.
+ * Private/unreachable URLs resolve to null so PDFs never break. */
+export async function loadLogoDataUrl(url?: string | null): Promise<string | null> {
+  if (!url) return null;
+  if (logoCache.has(url)) return logoCache.get(url) ?? null;
+  try {
+    const res = await fetch(url, { mode: "cors" });
+    if (!res.ok) throw new Error(`logo fetch ${res.status}`);
+    const blob = await res.blob();
+    const dataUrl = await new Promise<string | null>((resolve) => {
+      const img = new Image();
+      img.onload = () => {
+        try {
+          // Normalise to PNG (handles SVG/JPEG/WEBP uniformly, max 256px)
+          const max = 256;
+          const scale = Math.min(1, max / Math.max(img.width, img.height));
+          const canvas = document.createElement("canvas");
+          canvas.width = Math.max(1, Math.round(img.width * scale));
+          canvas.height = Math.max(1, Math.round(img.height * scale));
+          const ctx = canvas.getContext("2d");
+          if (!ctx) return resolve(null);
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+          resolve(canvas.toDataURL("image/png"));
+        } catch {
+          resolve(null);
+        }
+      };
+      img.onerror = () => resolve(null);
+      img.src = URL.createObjectURL(blob);
+    });
+    logoCache.set(url, dataUrl);
+    return dataUrl;
+  } catch {
+    logoCache.set(url, null);
+    return null;
+  }
+}
+
+/** Stamp "Powered by GlobizHR" on the bottom of every page (skip on paid plans). */
+function stampPoweredBy(doc: jsPDF, poweredBy?: boolean) {
+  if (poweredBy === false) return;
+  const pages = doc.getNumberOfPages();
+  for (let i = 1; i <= pages; i++) {
+    doc.setPage(i);
+    const w = doc.internal.pageSize.getWidth();
+    const h = doc.internal.pageSize.getHeight();
+    doc.setFont("helvetica", "italic");
+    doc.setFontSize(7.5);
+    doc.setTextColor(148, 163, 184);
+    doc.text("Powered by GlobizHR", w / 2, h - 5, { align: "center" });
+  }
+}
+
 /** Single or multi-line text block helper */
 function textLines(doc: jsPDF, text: string, maxChars: number): string[] {
   const words = String(text ?? "").split(/\s+/);
@@ -34,21 +95,50 @@ function textLines(doc: jsPDF, text: string, maxChars: number): string[] {
   return lines.length ? lines : [""];
 }
 
-/** Generic branded document header. Returns the y cursor. */
+/** Fit a string to a maximum width (measured, not char-counted) with an
+ * ellipsis — prevents text overflowing column/cell boundaries in PDFs. */
+function fitText(doc: jsPDF, text: string | number | undefined | null, maxW: number): string {
+  const s = String(text ?? "").replace(/\s+/g, " ").trim();
+  if (!s) return "";
+  if (doc.getTextWidth(s) <= maxW) return s;
+  let out = s;
+  while (out.length > 1 && doc.getTextWidth(`${out}…`) > maxW) out = out.slice(0, -1);
+  return `${out.trimEnd()}…`;
+}
+
+/** Generic branded document header (logo + title + org + subtitle). */
 function docHeader(
   doc: jsPDF,
-  opts: { title: string; orgName?: string; subtitle?: string; logoUrl?: string },
+  opts: {
+    title: string;
+    orgName?: string;
+    subtitle?: string;
+    logoDataUrl?: string | null;
+  },
 ): number {
   const pageWidth = doc.internal.pageSize.getWidth();
   doc.setFillColor(...BRAND);
   doc.rect(0, 0, pageWidth, 26, "F");
+  let textX = 14;
+  if (opts.logoDataUrl) {
+    // White plate + logo, centred in the header band
+    try {
+      doc.setFillColor(255, 255, 255);
+      doc.roundedRect(10, 4, 18, 18, 2, 2, "F");
+      doc.addImage(opts.logoDataUrl, "PNG", 11, 5, 16, 16, undefined, "FAST");
+      textX = 34;
+    } catch {
+      /* malformed image — fall back to text-only header */
+      textX = 14;
+    }
+  }
   doc.setTextColor(255, 255, 255);
   doc.setFont("helvetica", "bold");
   doc.setFontSize(14);
-  doc.text(opts.title, 14, 12);
+  doc.text(opts.title, textX, 12);
   doc.setFont("helvetica", "normal");
   doc.setFontSize(9);
-  if (opts.orgName) doc.text(opts.orgName, 14, 19);
+  if (opts.orgName) doc.text(fitText(doc, opts.orgName, pageWidth - textX - 60), textX, 19);
   if (opts.subtitle) {
     doc.text(opts.subtitle, pageWidth - 14, 12, { align: "right" });
     doc.text(new Date().toLocaleDateString("en-IN"), pageWidth - 14, 19, { align: "right" });
@@ -70,7 +160,7 @@ function infoGrid(
   items.forEach(([label, value], i) => {
     if (i > 0 && i % 2 === 0) {
       x = 14;
-      cursor += 12;
+      cursor += 11;
     }
     doc.setFont("helvetica", "bold");
     doc.setFontSize(8);
@@ -79,11 +169,12 @@ function infoGrid(
     doc.setFont("helvetica", "normal");
     doc.setFontSize(9);
     doc.setTextColor(...INK);
-    const lines = textLines(doc, String(value ?? "—"), Math.floor(colWidth / 2));
-    doc.text(lines.slice(0, 2), x, cursor + 5);
+    // Single measured line with ellipsis — never overflows the column,
+    // never silently drops the value (the old 2-line slice did).
+    doc.text(fitText(doc, String(value ?? "—"), colWidth - 4), x, cursor + 4.8);
     x += colWidth;
   });
-  return cursor + 14;
+  return cursor + 12;
 }
 
 /** Table with header row, zebra rows and automatic pagination */
@@ -140,9 +231,9 @@ function table(
         ? formatMoney(raw, opts?.currency || DEFAULT_CURRENCY, { decimals: 2 })
         : String(raw ?? "");
       const align = c.align || "left";
-      if (align === "right") doc.text(value, x + widths[i] - 4, cursor + 5, { align: "right" });
-      else if (align === "center") doc.text(value, x + widths[i] / 2, cursor + 5, { align: "center" });
-      else doc.text(textLines(doc, value, Math.floor(widths[i] / 1.9))[0] || "", x, cursor + 5);
+      if (align === "right") doc.text(fitText(doc, value, widths[i] - 6), x + widths[i] - 4, cursor + 5, { align: "right" });
+      else if (align === "center") doc.text(fitText(doc, value, widths[i] - 4), x + widths[i] / 2, cursor + 5, { align: "center" });
+      else doc.text(fitText(doc, value, widths[i] - 4), x, cursor + 5);
       x += widths[i];
     });
     doc.setDrawColor(226, 232, 240);
@@ -190,7 +281,15 @@ export interface PayslipPdfData {
   presentDays?: number;
   paidDays?: number;
   currency?: string;
-  company: { name?: string; address?: string; logo?: string };
+  company: {
+    name?: string;
+    address?: string;
+    logo?: string;
+    /** Pre-loaded PNG data URL (use loadLogoDataUrl) — v3.9.8 branding */
+    logoDataUrl?: string | null;
+    /** false hides the "Powered by GlobizHR" footer (paid plans / opt-out) */
+    poweredBy?: boolean;
+  };
   earnings: Array<{ label: string; amount: number }>;
   deductions: Array<{ label: string; amount: number }>;
   grossEarnings: number;
@@ -204,14 +303,34 @@ const MONTHS = ["January", "February", "March", "April", "May", "June", "July", 
 export function generatePayslipPdf(d: PayslipPdfData): jsPDF {
   const doc = new jsPDF({ unit: "mm", format: "a4" });
   const currency = d.currency || DEFAULT_CURRENCY;
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const pageHeight = doc.internal.pageSize.getHeight();
+  const margin = 14;
   const monthName = MONTHS[(d.month - 1 + 12) % 12];
-  let y = docHeader(doc, {
+
+  // ---- 1. Header band ------------------------------------------------------
+  docHeader(doc, {
     title: "Payslip",
     orgName: d.company?.name || "",
+    logoDataUrl: d.company?.logoDataUrl ?? null,
     subtitle: `${monthName} ${d.year}`,
   });
 
-  // Employee info grid
+  let y = 32;
+  // Company address + payslip number (fitted single lines, muted)
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(8);
+  doc.setTextColor(...MUTED);
+  doc.text(fitText(doc, d.company?.address || "", pageWidth / 2 - 20), margin, y);
+  if (d.payslipNumber) {
+    doc.text(`Payslip No: ${fitText(doc, d.payslipNumber, 60)}`, pageWidth - margin, y, { align: "right" });
+  }
+  y += 4;
+  doc.setDrawColor(226, 232, 240);
+  doc.line(margin, y, pageWidth - margin, y);
+  y += 6;
+
+  // ---- 2. Employee info grid ----------------------------------------------
   y = infoGrid(doc, y, [
     ["Employee", d.employeeName],
     ["Employee Code", d.employeeCode || "—"],
@@ -225,12 +344,19 @@ export function generatePayslipPdf(d: PayslipPdfData): jsPDF {
     ["Working Days", String(d.totalWorkingDays ?? "—")],
   ]);
 
-  // Earnings & Deductions side by side
-  const colWidth = (doc.internal.pageSize.getWidth() - 28) / 2;
+  // ---- 3. Earnings & Deductions side by side (overflow-safe) ---------------
+  const colWidth = (pageWidth - margin * 2) / 2;
   const leftRows = d.earnings.map((e) => [e.label, e.amount]);
   const rightRows = d.deductions.map((e) => [e.label, e.amount]);
   const maxRows = Math.max(leftRows.length, rightRows.length, 1);
-  const rowH = 6.4;
+
+  // Reserve room for totals box (8) + net box (12) + gaps (9) + footer (14)
+  // so the summary can never be pushed off the page by long component lists.
+  const reserved = 43;
+  const availForRows = pageHeight - margin - reserved - y - 7;
+  // Adaptive row height: shrink rows before spilling to page 2 (min 4.2mm,
+  // typical 6.4mm) — a payslip stays one clean page for any normal template.
+  const rowH = Math.min(6.4, Math.max(4.2, availForRows / Math.max(maxRows, 1)));
 
   const drawSideHeader = (x: number, title: string) => {
     doc.setFillColor(...BRAND);
@@ -242,62 +368,81 @@ export function generatePayslipPdf(d: PayslipPdfData): jsPDF {
     doc.setTextColor(...INK);
   };
 
-  drawSideHeader(14, "Earnings");
-  drawSideHeader(14 + colWidth, "Deductions");
+  drawSideHeader(margin, "Earnings");
+  drawSideHeader(margin + colWidth, "Deductions");
   let ry = y + 7;
   for (let i = 0; i < maxRows; i++) {
+    // If rows genuinely exceed one page (extreme templates), continue on a
+    // fresh page — but keep headers repeated so the sheet stays readable.
+    if (ry > pageHeight - reserved) {
+      doc.addPage();
+      ry = margin;
+      drawSideHeader(margin, "Earnings (contd.)");
+      drawSideHeader(margin + colWidth, "Deductions (contd.)");
+      ry += 7;
+    }
     if (i % 2 === 1) {
       doc.setFillColor(248, 250, 252);
-      doc.rect(14, ry, colWidth, rowH, "F");
-      doc.rect(14 + colWidth, ry, colWidth, rowH, "F");
+      doc.rect(margin, ry, colWidth, rowH, "F");
+      doc.rect(margin + colWidth, ry, colWidth, rowH, "F");
     }
-    doc.setFontSize(9);
+    doc.setFontSize(8.5);
     doc.setFont("helvetica", "normal");
     const le = leftRows[i];
     if (le) {
-      doc.text(String(le[0]), 16, ry + 4.5);
-      doc.text(formatMoney(le[1], currency, { decimals: 2 }), 14 + colWidth - 2, ry + 4.5, { align: "right" });
+      doc.text(fitText(doc, String(le[0]), colWidth / 2), margin + 2, ry + Math.min(4.5, rowH - 1.5));
+      doc.text(formatMoney(le[1], currency, { decimals: 2 }), margin + colWidth - 2, ry + Math.min(4.5, rowH - 1.5), { align: "right" });
     }
     const re = rightRows[i];
     if (re) {
-      doc.text(String(re[0]), 16 + colWidth, ry + 4.5);
-      doc.text(formatMoney(re[1], currency, { decimals: 2 }), 14 + colWidth * 2 - 2, ry + 4.5, { align: "right" });
+      doc.text(fitText(doc, String(re[0]), colWidth / 2), margin + colWidth + 2, ry + Math.min(4.5, rowH - 1.5));
+      doc.text(formatMoney(re[1], currency, { decimals: 2 }), margin + colWidth * 2 - 2, ry + Math.min(4.5, rowH - 1.5), { align: "right" });
     }
+    doc.setDrawColor(226, 232, 240);
+    doc.line(margin, ry + rowH, margin + colWidth, ry + rowH);
+    doc.line(margin + colWidth, ry + rowH, margin + colWidth * 2, ry + rowH);
     ry += rowH;
   }
 
-  // Totals + net pay
+  // ---- 4. Totals + net pay (always below the rows, never overlapping) ------
   const totalY = ry + 2;
   const boxH = 8;
   doc.setFillColor(236, 253, 245);
-  doc.rect(14, totalY, colWidth, boxH, "F");
+  doc.rect(margin, totalY, colWidth, boxH, "F");
   doc.setFont("helvetica", "bold");
-  doc.text("Gross Earnings", 16, totalY + 5.5);
-  doc.text(formatMoney(d.grossEarnings, currency, { decimals: 2 }), 14 + colWidth - 2, totalY + 5.5, { align: "right" });
+  doc.setFontSize(9);
+  doc.text("Gross Earnings", margin + 2, totalY + 5.5);
+  doc.text(formatMoney(d.grossEarnings, currency, { decimals: 2 }), margin + colWidth - 2, totalY + 5.5, { align: "right" });
 
   doc.setFillColor(254, 242, 242);
-  doc.rect(14 + colWidth, totalY, colWidth, boxH, "F");
-  doc.text("Total Deductions", 16 + colWidth, totalY + 5.5);
-  doc.text(formatMoney(d.totalDeductions, currency, { decimals: 2 }), 14 + colWidth * 2 - 2, totalY + 5.5, { align: "right" });
+  doc.rect(margin + colWidth, totalY, colWidth, boxH, "F");
+  doc.text("Total Deductions", margin + colWidth + 2, totalY + 5.5);
+  doc.text(formatMoney(d.totalDeductions, currency, { decimals: 2 }), margin + colWidth * 2 - 2, totalY + 5.5, { align: "right" });
 
   const netY = totalY + boxH + 5;
   doc.setFillColor(...INK);
-  doc.roundedRect(14, netY, doc.internal.pageSize.getWidth() - 28, 12, 2, 2, "F");
+  doc.roundedRect(margin, netY, pageWidth - margin * 2, 12, 2, 2, "F");
   doc.setTextColor(255, 255, 255);
   doc.setFontSize(11);
-  doc.text("NET SALARY", 16, netY + 8);
-  doc.text(formatMoney(d.netSalary, currency, { decimals: 2 }), doc.internal.pageSize.getWidth() - 16, netY + 8, { align: "right" });
+  doc.text("NET SALARY", margin + 2, netY + 8);
+  doc.text(formatMoney(d.netSalary, currency, { decimals: 2 }), pageWidth - margin - 2, netY + 8, { align: "right" });
 
-  // Footer note
+  // ---- 5. Footer note anchored to the bottom of the last page --------------
   doc.setTextColor(...MUTED);
   doc.setFont("helvetica", "normal");
   doc.setFontSize(8);
-  const footY = netY + 20;
-  textLines(
+  const footLines = textLines(
     doc,
     `This is a computer-generated payslip for ${monthName} ${d.year}${d.payslipNumber ? ` (${d.payslipNumber})` : ""} issued by ${d.company?.name || "the company"} and does not require a signature.`,
     110,
-  ).forEach((line, i) => doc.text(line, 14, footY + i * 4));
+  );
+  const lastPage = doc.getNumberOfPages();
+  doc.setPage(lastPage);
+  const footY = pageHeight - 16 - (footLines.length - 1) * 4;
+  footLines.forEach((line, i) => doc.text(line, margin, footY + i * 4));
+
+  // v3.9.8 branding: Powered by GlobizHR (auto-hidden on paid plans)
+  stampPoweredBy(doc, d.company?.poweredBy !== false);
 
   return doc;
 }
@@ -332,6 +477,10 @@ export interface InvoicePdfData {
   sellerEmail?: string | null;
   sellerStateCode?: string | null;
   sacCode?: string | null;
+  /** Pre-loaded logo PNG data URL (v3.9.8 branding) */
+  logoDataUrl?: string | null;
+  /** false hides the "Powered by GlobizHR" footer */
+  poweredBy?: boolean;
   buyer: { name?: string; email?: string; address?: string; gstin?: string; city?: string; state?: string };
   payments?: Array<{ gateway?: string; amount?: any; createdAt?: string | Date; status?: string }>;
 }
@@ -344,6 +493,7 @@ export function generateInvoicePdf(inv: InvoicePdfData): jsPDF {
     title: "TAX INVOICE",
     orgName: inv.sellerName || "GlobizHR",
     subtitle: inv.invoiceNumber,
+    logoDataUrl: inv.logoDataUrl ?? null,
   });
 
   const pageWidth = doc.internal.pageSize.getWidth();
@@ -366,13 +516,21 @@ export function generateInvoicePdf(inv: InvoicePdfData): jsPDF {
   doc.setFont("helvetica", "normal");
   doc.setFontSize(8.5);
   doc.setTextColor(...MUTED);
-  textLines(doc, inv.sellerAddress || "", 50).forEach((l, i) => doc.text(l, 14, y + i * 4));
-  if (inv.sellerGstin) doc.text(`GSTIN: ${inv.sellerGstin}`, 14, y + textLines(doc, inv.sellerAddress || "", 50).length * 4);
-  textLines(doc, [inv.buyer?.address, inv.buyer?.city, inv.buyer?.state].filter(Boolean).join(", "), 50).forEach((l, i) =>
-    doc.text(l, 14 + colWidth, y + i * 4),
-  );
-  if (inv.buyer?.gstin) doc.text(`GSTIN: ${inv.buyer.gstin}`, 14 + colWidth, y + 4 * 2);
-  y += 16;
+  const sellerAddrLines = textLines(doc, inv.sellerAddress || "", 50);
+  const buyerAddrLines = textLines(doc, [inv.buyer?.address, inv.buyer?.city, inv.buyer?.state].filter(Boolean).join(", "), 50);
+  sellerAddrLines.forEach((l, i) => doc.text(l, 14, y + i * 4));
+  buyerAddrLines.forEach((l, i) => doc.text(l, 14 + colWidth, y + i * 4));
+  let sellerBlockH = sellerAddrLines.length;
+  let buyerBlockH = buyerAddrLines.length;
+  if (inv.sellerGstin) {
+    doc.text(`GSTIN: ${inv.sellerGstin}`, 14, y + sellerBlockH * 4);
+    sellerBlockH += 1;
+  }
+  if (inv.buyer?.gstin) {
+    doc.text(`GSTIN: ${inv.buyer.gstin}`, 14 + colWidth, y + buyerBlockH * 4);
+    buyerBlockH += 1;
+  }
+  y += Math.max(sellerBlockH, buyerBlockH) * 4 + 4;
 
   // Meta row
   y = infoGrid(doc, y, [
@@ -456,6 +614,8 @@ export function generateInvoicePdf(inv: InvoicePdfData): jsPDF {
     doc.internal.pageSize.getHeight() - 10,
     { align: "center" },
   );
+  // v3.9.8 branding: Powered by GlobizHR (auto-hidden on paid plans)
+  stampPoweredBy(doc, inv.poweredBy !== false);
   return doc;
 }
 
@@ -473,12 +633,17 @@ export function generateTablePdf(opts: {
   rows: (string | number)[][];
   footerRow?: (string | number)[];
   moneyCols?: number[];
+  /** Pre-loaded logo PNG data URL (v3.9.8 branding) */
+  logoDataUrl?: string | null;
+  /** false hides the "Powered by GlobizHR" footer (paid plans / opt-out) */
+  poweredBy?: boolean;
 }): jsPDF {
   const doc = new jsPDF({ unit: "mm", format: "a4", orientation: opts.columns.length > 6 ? "landscape" : "portrait" });
   const y = docHeader(doc, {
     title: opts.title,
     orgName: opts.orgName,
     subtitle: opts.subtitle,
+    logoDataUrl: opts.logoDataUrl ?? null,
   });
   table(doc, y, opts.columns, opts.rows, {
     currency: opts.currency,
@@ -496,7 +661,10 @@ export function generateTablePdf(opts: {
     doc.setFont("helvetica", "normal");
     doc.setFontSize(7.5);
     doc.setTextColor(148, 163, 184);
-    doc.text(`${opts.orgName ?? ""} • Generated ${generated} • Powered by GlobizHR`, 14, h - 6);
+    const brandText = opts.poweredBy === false
+      ? `${opts.orgName ?? ""} • Generated ${generated}`
+      : `${opts.orgName ?? ""} • Generated ${generated} • Powered by GlobizHR`;
+    doc.text(brandText, 14, h - 6);
     doc.text(`Page ${i} of ${pages}`, w - 14, h - 6, { align: "right" });
   }
   return doc;

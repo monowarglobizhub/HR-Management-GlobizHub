@@ -57,13 +57,16 @@ import {
 } from "@/components/ui/table";
 import { TableSkeleton } from "@/components/skeletons";
 import { Badge } from "@/components/ui/badge";
-import { generatePayslipPdf, generateTablePdf, downloadPdf } from "@/lib/pdf";
+import { generatePayslipPdf, generateTablePdf, downloadPdf, loadLogoDataUrl } from "@/lib/pdf";
+import { usePdfBranding } from "@/lib/use-pdf-branding";
 import { getCompanyCurrency, useCurrency } from "@/lib/currency";
 import BatchPayrollPanel from "@/components/payroll/BatchPayrollPanel";
 import { ComingSoonStrip } from "@/components/common/ComingSoon";
 
 export default function HRPayrollDashboard() {
   const queryClient = useQueryClient();
+  // v3.9.8: branding for payslip PDFs (logo, office address, powered-by)
+  const branding = usePdfBranding();
 
   // State for Month/Year filtering
   const currentDate = new Date();
@@ -215,7 +218,7 @@ export default function HRPayrollDashboard() {
   };
 
   // ✅ Official payslip PDF via jsPDF (replaces window.print canvas flow)
-  const handleAdminPayslipPdf = (payslip: any) => {
+  const handleAdminPayslipPdf = async (payslip: any) => {
     const bd = payslip.breakdown || {};
     const currency =
       payslip.company?.settings?.currency ||
@@ -235,6 +238,9 @@ export default function HRPayrollDashboard() {
         .filter(([k, v]) => k !== "total" && Number(v) !== 0)
         .map(([k, v]) => ({ label: labels[k] || k, amount: Number(v) }));
     const emp = payslip.employee || {};
+    // v3.9.8 branding: signed payload logo, else the Settings → Branding one
+    const logoDataUrl =
+      (await loadLogoDataUrl(payslip.company?.settings?.companyLogo)) ?? branding.logoDataUrl;
     const doc = generatePayslipPdf({
       month: payslip.month,
       year: payslip.year,
@@ -247,8 +253,13 @@ export default function HRPayrollDashboard() {
       uanNumber: emp.uanNumber || emp.uanNumberValue,
       currency,
       company: {
-        name: bd.meta?.companyName || payslip.company?.name,
-        address: bd.meta?.companyAddress || payslip.company?.settings?.officeAddress,
+        name: bd.meta?.companyName || payslip.company?.name || branding.companyName,
+        address:
+          bd.meta?.companyAddress ||
+          payslip.company?.settings?.officeAddress ||
+          branding.address,
+        logoDataUrl,
+        poweredBy: branding.poweredBy,
       },
       earnings: pickEntries(bd.earnings, earningLabels),
       deductions: pickEntries(bd.deductions, deductionLabels),

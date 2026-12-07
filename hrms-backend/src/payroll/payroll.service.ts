@@ -53,17 +53,34 @@ export class PayrollService {
         const currentUrl = record.company?.settings?.payslipHeaderUrl;
         const sourceUrl = snapshotUrl || currentUrl;
 
-        if (!sourceUrl) return record;
+        // v3.9.8: sign the company logo too — payslip PDFs embed it in the
+        // branded header, and the raw S3 URL is private.
+        let settingsOut = record.company?.settings;
+        const logoUrl = settingsOut?.companyLogo;
+        if (settingsOut && logoUrl) {
+          try {
+            settingsOut = {
+              ...settingsOut,
+              companyLogo: await this.s3Service.getPresignedUrl(logoUrl),
+            };
+          } catch {
+            /* keep the raw URL — the client falls back to text-only header */
+          }
+        }
 
-        const viewUrl = await this.s3Service.getPresignedUrl(sourceUrl);
+        if (!sourceUrl && settingsOut === record.company?.settings) return record;
+
+        const viewUrl = sourceUrl ? await this.s3Service.getPresignedUrl(sourceUrl) : undefined;
         return {
           ...record,
           company: record.company
             ? {
                 ...record.company,
-                settings: record.company.settings
-                  ? { ...record.company.settings, payslipHeaderUrl: viewUrl }
-                  : record.company.settings,
+                settings: settingsOut
+                  ? viewUrl
+                    ? { ...settingsOut, payslipHeaderUrl: viewUrl }
+                    : settingsOut
+                  : settingsOut,
               }
             : record.company,
           breakdown: snapshotUrl

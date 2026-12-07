@@ -380,10 +380,30 @@ function getNotificationIcon(type?: string, title?: string) {
   }
 }
 
+// v3.9.7: notification deep links — every notification opens its respective
+// module page. Server-sent `link` wins; otherwise fall back by type so older
+// notifications navigate somewhere sensible too.
+const NOTIF_LINK_BY_TYPE: Record<string, string> = {
+  EXPENSE: "/workspace/expenses",
+  LEAVE: "/workspace/leave",
+  PAYROLL: "/workspace/my-payslips",
+  MESSAGE: "/workspace/messages",
+  ANNOUNCEMENT: "/workspace/messages",
+  ATTENDANCE: "/workspace/attendance",
+  APPRAISAL: "/workspace/performance-monthly",
+  SYSTEM: "/workspace/dashboard",
+};
+
+function notificationLink(notif: any): string {
+  if (notif?.link && String(notif.link).startsWith("/")) return notif.link;
+  return NOTIF_LINK_BY_TYPE[String(notif?.type || "").toUpperCase()] || "/workspace/dashboard";
+}
+
 function NotificationList() {
   const [filter, setFilter] = useState<"unread" | "all">("unread");
   const [selectedNotif, setSelectedNotif] = useState<any>(null);
   const queryClient = useQueryClient();
+  const router = useRouter();
 
   const { data: notifications, isLoading } = useQuery({
     queryKey: ["notifications", filter],
@@ -410,6 +430,18 @@ function NotificationList() {
     if (!notif.isRead) {
       readMutation.mutate(notif.id);
     }
+  };
+
+  // v3.9.7: open the respective detail page (expense claim, peer talk
+  // conversation, leave, payslips…), mark read and close the dropdown.
+  const openDetails = (notif: any) => {
+    if (!notif.isRead) readMutation.mutate(notif.id);
+    setSelectedNotif(null);
+    // radix DropdownMenu closes on Escape
+    document.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+    );
+    router.push(notificationLink(notif));
   };
 
   return (
@@ -487,6 +519,15 @@ function NotificationList() {
                       minute: "2-digit",
                     })}
                   </p>
+                  <button
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      openDetails(notif);
+                    }}
+                    className="text-[10px] font-semibold text-primary hover:underline cursor-pointer"
+                  >
+                    View details →
+                  </button>
                 </div>
 
                 <div className="flex items-center gap-1 shrink-0">
@@ -541,14 +582,23 @@ function NotificationList() {
               >
                 <Trash2 className="w-3.5 h-3.5" /> Delete
               </button>
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() => setSelectedNotif(null)}
-                className="text-xs h-8"
-              >
-                Close
-              </Button>
+              <div className="flex items-center gap-2">
+                <Button
+                  size="sm"
+                  onClick={() => openDetails(selectedNotif)}
+                  className="text-xs h-8"
+                >
+                  View details
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setSelectedNotif(null)}
+                  className="text-xs h-8"
+                >
+                  Close
+                </Button>
+              </div>
             </div>
           </div>
         </div>

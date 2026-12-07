@@ -30,7 +30,8 @@ export class OrganizationService {
         headEmployee: {
           select: { id: true, firstName: true, lastName: true, email: true },
         },
-        _count: { select: { departments: true } },
+        // v3.9.9: employees per branch — drives the seat-usage hover on billing
+        _count: { select: { departments: true, employees: true } },
       },
     });
   }
@@ -48,6 +49,10 @@ export class OrganizationService {
       allowedRadiusMeters?: number | null;
       isHeadquarters?: boolean;
       headEmployeeId?: string | null;
+      // v3.9.9: per-branch attendance network policy
+      wifiSsids?: string[] | null;
+      officeIpAddress?: string | null;
+      isIpRestrictionOn?: boolean | null;
     },
   ) {
     // Validate the branch head belongs to this company
@@ -75,6 +80,9 @@ export class OrganizationService {
         allowedRadiusMeters: data.allowedRadiusMeters ?? null,
         isHeadquarters: data.isHeadquarters ?? false,
         headEmployeeId,
+        wifiSsids: data.wifiSsids ?? [],
+        officeIpAddress: data.officeIpAddress ?? null,
+        isIpRestrictionOn: data.isIpRestrictionOn ?? null,
       },
       include: {
         headEmployee: {
@@ -98,6 +106,10 @@ export class OrganizationService {
       allowedRadiusMeters?: number | null;
       isHeadquarters?: boolean;
       headEmployeeId?: string | null;
+      // v3.9.9: per-branch attendance network policy
+      wifiSsids?: string[] | null;
+      officeIpAddress?: string | null;
+      isIpRestrictionOn?: boolean | null;
     },
   ) {
     const branch = await this.prisma.branch.findFirst({
@@ -133,6 +145,10 @@ export class OrganizationService {
         longitude: data.longitude,
         allowedRadiusMeters: data.allowedRadiusMeters,
         isHeadquarters: data.isHeadquarters,
+        // v3.9.9: per-branch attendance network policy (null wifi → clear list)
+        wifiSsids: data.wifiSsids === null ? { set: [] } : data.wifiSsids,
+        officeIpAddress: data.officeIpAddress,
+        isIpRestrictionOn: data.isIpRestrictionOn,
         ...(headEmployeeId !== undefined ? { headEmployeeId } : {}),
       },
       include: {

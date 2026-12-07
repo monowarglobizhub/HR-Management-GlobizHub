@@ -124,7 +124,9 @@ export class JobRequisitionService {
         updatedById: user.sub,
       },
       include: {
-        department: { select: { id: true, name: true } },
+        department: {
+          select: { id: true, name: true, branch: { select: { id: true, name: true } } },
+        },
         designation: { select: { id: true, name: true } },
         createdBy: {
           select: { id: true, firstName: true, lastName: true, email: true },
@@ -214,7 +216,9 @@ export class JobRequisitionService {
         updatedById: user.sub,
       },
       include: {
-        department: { select: { id: true, name: true } },
+        department: {
+          select: { id: true, name: true, branch: { select: { id: true, name: true } } },
+        },
         designation: { select: { id: true, name: true } },
         createdBy: {
           select: { id: true, firstName: true, lastName: true, email: true },
@@ -265,7 +269,9 @@ export class JobRequisitionService {
     return this.prisma.jobRequisition.findMany({
       where,
       include: {
-        department: { select: { id: true, name: true } },
+        department: {
+          select: { id: true, name: true, branch: { select: { id: true, name: true } } },
+        },
         designation: { select: { id: true, name: true } },
         manpowerRequisition: {
           select: {
@@ -291,7 +297,9 @@ export class JobRequisitionService {
     const job = await this.prisma.jobRequisition.findFirst({
       where: { id, companyId },
       include: {
-        department: { select: { id: true, name: true } },
+        department: {
+          select: { id: true, name: true, branch: { select: { id: true, name: true } } },
+        },
         designation: { select: { id: true, name: true } },
         manpowerRequisition: {
           select: {

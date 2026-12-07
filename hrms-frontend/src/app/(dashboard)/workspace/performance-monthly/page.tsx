@@ -23,7 +23,7 @@ function PageInner() {
 
   if (cyclesQ.isLoading) {
     return (
-      <ModuleGate moduleKey="appraisal">
+      <ModuleGate moduleKey="performance_monthly">
         <div className="flex justify-center p-10">
           <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
         </div>
@@ -35,7 +35,9 @@ function PageInner() {
   const selected = cycles.find((c) => c.id === cycleId) ?? cycles[0];
 
   return (
-    <ModuleGate moduleKey="appraisal">
+    // v3.9.7: gate on the self-service key, NOT "appraisal" — employees submit
+    // their own monthly targets here even without the full performance module.
+    <ModuleGate moduleKey="performance_monthly">
       <div className="p-4 md:p-8 max-w-6xl mx-auto space-y-5">
         <div className="flex items-center justify-between gap-3 flex-wrap">
           <div className="flex items-center gap-3">

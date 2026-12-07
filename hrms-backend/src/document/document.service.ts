@@ -437,9 +437,11 @@ export class DocumentService {
             firstName: true,
             lastName: true,
             employeeCode: true,
+            // v3.9.9: branch context for the branch column in the document list
             department: {
               select: {
                 name: true,
+                branch: { select: { id: true, name: true } },
               },
             },
           },

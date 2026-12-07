@@ -25,19 +25,18 @@ export class TaskController {
     @Request() req,
     @Body()
     body: {
-      employeeId: string;
+      // v3.9.9: assign to a person, branch, department or designation
+      assigneeType?: 'EMPLOYEE' | 'BRANCH' | 'DEPARTMENT' | 'DESIGNATION';
+      employeeId?: string;
+      branchId?: string;
+      departmentId?: string;
+      designationId?: string;
       title: string;
       description?: string;
       dueDate?: string;
     },
   ) {
-    return this.taskService.createTask(
-      req.user.companyId,
-      body.employeeId,
-      body.title,
-      body.description,
-      body.dueDate,
-    );
+    return this.taskService.createTask(req.user.companyId, body);
   }
 
   @Get('me')

@@ -21,7 +21,8 @@ const REVIEW_INCLUDE = {
       employeeCode: true,
       profilePhoto: true,
       designation: { select: { name: true } },
-      department: { select: { name: true } },
+      // v3.9.9: branch context for review lists
+      department: { select: { name: true, branch: { select: { id: true, name: true } } } },
     },
   },
   manager: {
@@ -65,7 +66,10 @@ export class AppraisalService {
 
   private async notify(companyId: string, employeeId: string, title: string, message: string) {
     try {
-      await this.notifications.sendInternalNotification(companyId, employeeId, title, message, 'SYSTEM');
+      // Deep-link to the monthly targets self-service page (v3.9.7)
+      await this.notifications.sendInternalNotification(
+        companyId, employeeId, title, message, 'SYSTEM', '/workspace/performance-monthly',
+      );
     } catch {
       // best-effort
     }

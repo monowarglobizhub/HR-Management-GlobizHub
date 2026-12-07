@@ -17,6 +17,7 @@ import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
 } from "@/components/ui/dialog";
 import { useViewMode } from "@/context/ViewModeContext";
+import { useBranchStore } from "@/store/useBranchStore";
 import api from "@/lib/api";
 import { employeesApi } from "@/lib/api/employees";
 import { organizationApi } from "@/lib/api/organization";
@@ -51,6 +52,9 @@ function UserAccessPageInner() {
   const { user } = useViewMode();
   const { toast } = useToast();
   const qc = useQueryClient();
+  // v3.9.8: honour the navbar branch selector — the list only shows people
+  // from the selected branch (server-side filter) instead of all branches.
+  const { selectedBranchId, selectedBranchName } = useBranchStore();
   const [editing, setEditing] = useState<Emp | null>(null);
   const [selected, setSelected] = useState<string[]>([]);
   const [copyFrom, setCopyFrom] = useState("");
@@ -59,9 +63,12 @@ function UserAccessPageInner() {
   const isAdmin = ADMIN_ROLES.includes(user?.role);
 
   const empsQ = useQuery({
-    queryKey: ["userAccessEmployees"],
+    queryKey: ["userAccessEmployees", selectedBranchId],
     queryFn: async () => {
-      const d = await employeesApi.getAll({ status: "ALL" });
+      const d = await employeesApi.getAll({
+        status: "ALL",
+        ...(selectedBranchId && selectedBranchId !== "all" ? { branchId: selectedBranchId } : {}),
+      });
       return (Array.isArray(d) ? d : d?.data ?? []) as Emp[];
     },
     enabled: isAdmin,
@@ -189,6 +196,13 @@ function UserAccessPageInner() {
           <p className="text-sm text-label-secondary">
             Branch access comes first — a user only ever sees data for their allowed branches, then their module
             permissions apply. Empty list = unrestricted (all branches).
+          </p>
+          <p className="text-xs text-label-secondary mt-1 flex items-center gap-1.5 flex-wrap">
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-muted border border-border text-[10px] font-semibold text-foreground">
+              <Building2 className="h-3 w-3 text-primary" />
+              Showing: {selectedBranchId === "all" ? "All Branches" : selectedBranchName}
+            </span>
+            <span className="hidden sm:inline">— switch branches from the navbar selector.</span>
           </p>
         </div>
         <Input

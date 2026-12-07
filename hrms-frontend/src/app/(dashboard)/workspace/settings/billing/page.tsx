@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useState, useCallback } from "react";
+import { useQuery } from "@tanstack/react-query";
 import Link from "next/link";
 import {
   CheckCircle2,
@@ -188,6 +189,22 @@ export default function WorkspaceBillingPage() {
   useEffect(() => {
     fetchOverview();
   }, [fetchOverview]);
+
+  // v3.9.9: per-branch seat usage — plan/billing is org-level, but the seat
+  // hover shows how the active employees are distributed across branches.
+  const { data: branchSeatRows } = useQuery({
+    queryKey: ["billingBranchSeats"],
+    queryFn: () => organizationApi.getBranches(),
+    staleTime: 5 * 60 * 1000,
+  });
+  const seatBranches = (branchSeatRows as any[] | undefined)?.filter(
+    (b) => (b._count?.employees ?? 0) > 0,
+  ) ?? [];
+  const seatUsageTooltip = seatBranches.length
+    ? `Seats by branch — ${seatBranches
+        .map((b) => `${b.name}: ${b._count.employees}`)
+        .join(" · ")}`
+    : undefined;
 
   const loadBillingMeta = useCallback(async () => {
     try {
@@ -568,11 +585,14 @@ export default function WorkspaceBillingPage() {
                   {sub?.billingCycle === "ANNUAL" ? "Annual contract" : sub?.billingCycle || "—"}
                 </p>
               </div>
-              <div className="rounded-xl bg-card border border-border p-3">
+              <div className="rounded-xl bg-card border border-border p-3" title={seatUsageTooltip}>
                 <p className="text-[10px] text-muted-foreground font-medium">Seats</p>
                 <p className="text-xs font-bold text-foreground mt-0.5">
                   {data.usage?.activeEmployees ?? 0} / {data.usage?.maxEmployees ?? "—"}
                 </p>
+                {seatUsageTooltip && (
+                  <p className="text-[9px] text-muted-foreground mt-0.5">Hover for branch split</p>
+                )}
               </div>
             </div>
           </div>
@@ -582,9 +602,12 @@ export default function WorkspaceBillingPage() {
         <div className="space-y-4">
           <div className="rounded-2xl border border-border bg-card p-5 shadow-xs">
             <div className="flex items-center justify-between mb-2">
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2" title={seatUsageTooltip}>
                 <Users className="h-4 w-4 text-primary" />
                 <span className="text-xs font-semibold text-foreground">Employee Seats</span>
+                {seatUsageTooltip && (
+                  <span className="text-[9px] text-muted-foreground">(hover for branch split)</span>
+                )}
               </div>
               <span className="text-xs font-mono font-bold text-foreground">
                 {data.usage?.activeEmployees ?? 0} / {data.usage?.maxEmployees ?? "—"}

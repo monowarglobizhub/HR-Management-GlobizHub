@@ -67,7 +67,9 @@ export default function HeaderBranchControl() {
           const b = branches.find((x: any) => x.id === id);
           setSelectedBranch(id, id === "all" ? "All Branches" : b?.name || "Branch");
         }}
-        className="bg-transparent text-muted-foreground font-medium text-[11px] py-0.5 pr-1 max-w-[170px] focus:outline-none cursor-pointer"
+        // appearance-none: the native <select> chevron rendered a SECOND arrow
+        // next to our ChevronDown icon — hide the native one, keep ours.
+        className="appearance-none bg-transparent text-muted-foreground font-medium text-[11px] py-0.5 pr-1 max-w-[170px] focus:outline-none cursor-pointer"
       >
         <option value="all">All Branches</option>
         {branches.map((b: any) => (

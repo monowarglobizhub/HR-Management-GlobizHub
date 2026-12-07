@@ -123,7 +123,7 @@ export class LeaveService {
 
         for (const a of allApprovers) {
           await this.notifications
-            .sendInternalNotification(companyId, a.id, titleBy[key], msg, 'LEAVE')
+            .sendInternalNotification(companyId, a.id, titleBy[key], msg, 'LEAVE', '/workspace/leave/admin')
             .catch(() => undefined);
           if (a.email) {
             await this.email
@@ -140,7 +140,7 @@ export class LeaveService {
       }
 
       await this.notifications
-        .sendInternalNotification(companyId, employeeId, titleBy[key], msg, 'LEAVE')
+        .sendInternalNotification(companyId, employeeId, titleBy[key], msg, 'LEAVE', '/workspace/leave')
         .catch(() => undefined);
       if (employee.email) {
         await this.email
@@ -714,7 +714,7 @@ export class LeaveService {
 
       for (const m of management) {
         await this.notifications
-          .sendInternalNotification(companyId, m.id, title, msg, 'LEAVE')
+          .sendInternalNotification(companyId, m.id, title, msg, 'LEAVE', '/workspace/leave/admin')
           .catch(() => undefined);
       }
     } catch {
@@ -1040,7 +1040,10 @@ export class LeaveService {
             lastName: true,
             employeeCode: true,
             email: true,
-            department: { select: { id: true, name: true } },
+            // v3.9.9: branch context for the branch column in leave lists
+            department: {
+              select: { id: true, name: true, branch: { select: { id: true, name: true } } },
+            },
           },
         },
       },
@@ -1089,7 +1092,10 @@ export class LeaveService {
             lastName: true,
             employeeCode: true,
             email: true,
-            department: { select: { id: true, name: true } },
+            // v3.9.9: branch context for the branch column in leave lists
+            department: {
+              select: { id: true, name: true, branch: { select: { id: true, name: true } } },
+            },
           },
         },
       },

@@ -123,7 +123,13 @@ export class AssetService {
         include: {
           category: { select: { id: true, name: true } },
           currentAssignee: {
-            select: { id: true, firstName: true, lastName: true, email: true, employeeCode: true },
+            // v3.9.8: branch context so the UI can scope assets per branch
+            select: {
+              id: true, firstName: true, lastName: true, email: true, employeeCode: true,
+              department: {
+                select: { branchId: true, branch: { select: { id: true, name: true } } },
+              },
+            },
           },
         },
         orderBy: { createdAt: 'desc' },

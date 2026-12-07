@@ -121,8 +121,11 @@ export const employeesApi = {
     return res.data;
   },
 
-  getOrgChart: async () => {
-    const res = await api.get("/employees/org-chart");
+  // v3.9.8: optional branchId — the navbar branch selector re-scopes the chart
+  getOrgChart: async (branchId?: string) => {
+    const res = await api.get("/employees/org-chart", {
+      params: branchId && branchId !== "all" ? { branchId } : undefined,
+    });
     return res.data;
   },
 };

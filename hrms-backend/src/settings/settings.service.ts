@@ -1,12 +1,14 @@
-import { Injectable, ForbiddenException } from '@nestjs/common';
+import { Injectable, ForbiddenException, BadRequestException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
+import { S3Service } from '../s3/s3.service';
 import { UpdateCompanySettingsDto } from './dto/update-company-settings.dto';
 import { detectTimeFormat } from '../common/utils/time-format.util';
 
 const ALLOWED_SETTINGS_FIELDS = new Set([
   'companyName',
   'companyLogo',
+  'showPoweredBy',
   'officeAddress',
   'timeZone',
   'timeFormat',
@@ -91,6 +93,7 @@ export class SettingsService {
   constructor(
     private prisma: PrismaService,
     private auditService: AuditService,
+    private s3Service: S3Service,
   ) {}
 
   // Get company settings (auto-creates default if missing)
@@ -231,5 +234,65 @@ export class SettingsService {
     );
 
     return newSettings;
+  }
+
+  // ── v3.9.8: Company logo (branding) ─────────────────────────────────────
+  // file=null clears the logo ("no logo — org name only" mode). Admins only.
+  async updateCompanyLogo(
+    companyId: string,
+    file: any | null,
+    userRole: string,
+    actorId?: string,
+  ) {
+    if (
+      userRole !== 'SUPER_ADMIN' &&
+      userRole !== 'OWNER' &&
+      userRole !== 'HR_HEAD' &&
+      userRole !== 'MANAGER'
+    ) {
+      throw new ForbiddenException(
+        'Only Admins or Managers can change company branding.',
+      );
+    }
+
+    const oldSettings = await this.prisma.companySettings.findUnique({
+      where: { companyId },
+    });
+
+    let logoUrl: string | null = null;
+    if (file) {
+      const okTypes = ['image/png', 'image/jpeg', 'image/webp', 'image/svg+xml'];
+      if (!okTypes.includes(file.mimetype)) {
+        throw new BadRequestException(
+          'Logo must be a PNG, JPG, WEBP or SVG image.',
+        );
+      }
+      if (file.size > 2 * 1024 * 1024) {
+        throw new BadRequestException('Logo must be 2 MB or smaller.');
+      }
+      logoUrl = await this.s3Service.uploadFile(file, 'company-logos');
+    }
+
+    const settings = await this.prisma.companySettings.upsert({
+      where: { companyId },
+      update: { companyLogo: logoUrl },
+      create: {
+        companyId,
+        workingDays: ['MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY'],
+        companyLogo: logoUrl,
+      },
+    });
+
+    await this.auditService.logAction(
+      companyId,
+      actorId || null,
+      'UPDATE',
+      'CompanySettings',
+      settings.id,
+      { companyLogo: oldSettings?.companyLogo ?? null },
+      { companyLogo: logoUrl },
+    );
+
+    return settings;
   }
 }

@@ -26,6 +26,11 @@
  *     and Accounts staff via custom Role records named "HR" / "ACCOUNTS"
  *     (linked through Employee.roleId), regular employees with BOTH
  *     branchId and departmentId.
+ *   - v3.9.7: designations with per-designation page access (User Access
+ *     demo), salary templates per band, previous-month PAID payroll records
+ *     (payslips + reports), assets & assignments, loans, documents, tasks,
+ *     training programs, outsource clients & placements, and 12-weekday
+ *     branch-geofenced attendance history (incl. late/absent days).
  *   - Hierarchy: Owner → Branch Heads → HR Head → department heads.
  *   - NO-EMAIL STAFF DEMO: security guard with email=null who logs in with
  *     loginUsername "guard001" (or employee code GZ-007) — see
@@ -1029,6 +1034,480 @@ async function seedDemoCompany() {
       console.log(`  Performance demo ..... progressed (${targetEmps[0].employeeCode} acknowledged + self-assessed — ready for officer review)`);
     }
   }
+
+  // ── 14. Designations (job titles + per-designation page access) ─────────
+  // v3.9.7: designations double as the permission sets edited in
+  // Settings → User Access. Seeding them demonstrates "admin can grant
+  // each page to each employee" and fills the designation field on payslips.
+  const DESIG = [
+    { name: 'Director & CEO', base: 'OWNER', color: '#F97316', employees: ['GZ-001'] },
+    { name: 'Branch Head', base: 'MANAGER', color: '#3B82F6', employees: ['GZ-002', 'GZ-008', 'GZ-012'] },
+    { name: 'HR Head', base: 'HR_HEAD', color: '#8B5CF6', employees: ['GZ-003'] },
+    { name: 'HR Executive', base: 'EMPLOYEE', color: '#6366F1', employees: ['GZ-004', 'GZ-009', 'GZ-013'] },
+    { name: 'Accounts Executive', base: 'EMPLOYEE', color: '#14B8A6', employees: ['GZ-005', 'GZ-010'] },
+    { name: 'Operations Executive', base: 'EMPLOYEE', color: '#F59E0B', employees: ['GZ-006', 'GZ-015'] },
+    { name: 'Sales Executive', base: 'EMPLOYEE', color: '#EC4899', employees: ['GZ-011'] },
+    { name: 'Technical Support Engineer', base: 'EMPLOYEE', color: '#06B6D4', employees: ['GZ-014'] },
+    { name: 'Security Officer', base: 'EMPLOYEE', color: '#64748B', employees: [GUARD_DEMO_CODE] },
+  ];
+  const viewFor = (base) => {
+    const selfService = ['dashboard', 'attendance', 'leave', 'payslips', 'expenses', 'tasks', 'documents', 'messages', 'performance_monthly', 'surveys', 'org_chart', 'shift_swaps', 'shift_swaps_request', 'loans'];
+    const admin = ['employees', 'leave_approvals', 'reports', 'schedules', 'onboarding', 'recruitment', 'training', 'payroll', 'payroll_console', 'ai_studio', 'ocr_assistant', 'designations', 'user_access', 'leave_policies', 'manage_schedules', 'documents_admin', 'appraisal', 'assets', 'outsource', 'resignation', 'settings'];
+    const mods = [...selfService];
+    if (base === 'MANAGER' || base === 'HR_HEAD' || base === 'OWNER' || base === 'SUPER_ADMIN') mods.push(...admin);
+    if (base === 'OWNER' || base === 'SUPER_ADMIN') mods.push('billing');
+    const perms = {};
+    for (const k of mods) perms[k] = (base === 'HR_HEAD' || base === 'OWNER' || base === 'SUPER_ADMIN') ? ['view', 'create', 'edit', 'delete'] : ['view'];
+    for (const k of ['leave', 'expenses', 'tasks', 'documents', 'messages', 'performance_monthly']) {
+      perms[k] = ['view', 'create', 'edit'];
+    }
+    return perms;
+  };
+  const widgetsFor = (base) => base === 'EMPLOYEE'
+    ? ['leave_balance', 'team_overview', 'quick_reports']
+    : ['welcome_banner', 'clock_in_widget', 'attendance_stats', 'employee_stats', 'team_activity', 'announcements', 'quick_actions', 'payroll_summary'];
+  const desigIds = {};
+  for (const d1 of DESIG) {
+    const rec = await prisma.designation.upsert({
+      where: { companyId_name: { companyId: company.id, name: d1.name } },
+      create: {
+        companyId: company.id,
+        name: d1.name,
+        description: `${d1.name} — seeded demo designation`,
+        baseRole: d1.base,
+        color: d1.color,
+        isDefault: d1.base === 'EMPLOYEE',
+        sidebarModules: Object.keys(viewFor(d1.base)),
+        modulePermissions: viewFor(d1.base),
+        dashboardWidgets: widgetsFor(d1.base),
+      },
+      update: {
+        baseRole: d1.base,
+        sidebarModules: Object.keys(viewFor(d1.base)),
+        modulePermissions: viewFor(d1.base),
+        dashboardWidgets: widgetsFor(d1.base),
+      },
+    });
+    desigIds[d1.name] = rec.id;
+    for (const code of d1.employees) {
+      await prisma.employee.updateMany({
+        where: { id: employeeIds[code], companyId: company.id },
+        data: { designationId: rec.id },
+      });
+    }
+  }
+  console.log(`  Designations ......... ensured (${DESIG.length} designation(s) with per-designation page access, linked to all employees)`);
+
+  // ── 15. Salary templates per designation band (payroll template mgmt) ───
+  const SALARY_TEMPLATES = [
+    { name: 'Entry Level Band', basic: 40, hra: 20, conveyance: 1600, medical: 1250, special: 0 },
+    { name: 'Mid-Senior Band', basic: 45, hra: 20, conveyance: 2400, medical: 1500, special: 2000 },
+    { name: 'Leadership Band', basic: 35, hra: 25, conveyance: 4000, medical: 2000, special: 5000 },
+  ];
+  for (const t of SALARY_TEMPLATES) {
+    // SalaryTemplate has no unique constraint on name — find-or-create
+    const existingTemplate = await prisma.salaryTemplate.findFirst({
+      where: { companyId: company.id, name: t.name },
+    });
+    const templateData = {
+      description: `${t.name} salary structure (Basic ${t.basic}%, HRA ${t.hra}% of CTC)`,
+      basicPercentOfCtc: t.basic,
+      hraPercentOfCtc: t.hra,
+      pfPercentOfBasic: 12,
+      conveyanceFixed: t.conveyance,
+      medicalFixed: t.medical,
+      profTaxFixed: 200,
+    };
+    if (existingTemplate) {
+      await prisma.salaryTemplate.update({ where: { id: existingTemplate.id }, data: templateData });
+    } else {
+      await prisma.salaryTemplate.create({
+        data: {
+          companyId: company.id,
+          name: t.name,
+          ...templateData,
+          customComponents: t.special
+            ? [{ id: `sp-${t.name.toLowerCase().replace(/[^a-z]/g, '')}`, name: 'Special Allowance', type: 'EARNING', calculationType: 'FIXED', value: t.special }]
+            : [],
+        },
+      });
+    }
+  }
+  console.log(`  Salary templates ..... ensured (${SALARY_TEMPLATES.length} reusable band(s) for Payroll → Templates)`);
+
+  // ── 16. Payroll history (previous month, PAID) so payslips & reports work ─
+  const today = new Date();
+  const prevMonth = today.getMonth() === 0 ? 12 : today.getMonth();
+  const prevYear = today.getMonth() === 0 ? today.getFullYear() - 1 : today.getFullYear();
+  const paidEmpRows = await prisma.employee.findMany({
+    where: { companyId: company.id, employmentStatus: 'ACTIVE', employeeCode: { in: DEMO_EMPLOYEES.map((e) => e.code) } },
+    select: { id: true, employeeCode: true, designation: { select: { name: true } } },
+    orderBy: { employeeCode: 'asc' },
+  });
+  const CTC_BY_INDEX = [85000, 62000, 54000, 50000, 46000, 42000, 38000, 35000, 32000, 30000, 28000, 26000, 24000, 22000];
+  const processedBy = (ownerEmp && ownerEmp.id) || null;
+  const monthCtc = (i) => CTC_BY_INDEX[i % CTC_BY_INDEX.length];
+  let payrollCreated = 0;
+  for (let idx = 0; idx < Math.min(paidEmpRows.length, 8); idx++) {
+    const emp = paidEmpRows[idx];
+    const exists = await prisma.payrollRecord.findFirst({
+      where: { employeeId: emp.id, month: prevMonth, year: prevYear },
+    });
+    if (exists) continue;
+    const ctc = monthCtc(idx);
+    const band = ctc >= 70000 ? SALARY_TEMPLATES[2] : ctc >= 45000 ? SALARY_TEMPLATES[1] : SALARY_TEMPLATES[0];
+    const basic = Math.round((ctc * band.basic) / 100);
+    const hra = Math.round((ctc * band.hra) / 100);
+    const special = band.special;
+    const pf = Math.round((basic * 12) / 100);
+    const profTax = 200;
+    const totalDays = 22;
+    const earnings = {
+      basic,
+      hra,
+      conveyance: band.conveyance,
+      medical: band.medical,
+      ...(special ? { special } : {}),
+      total: basic + hra + band.conveyance + band.medical + special,
+    };
+    const deductions = { pf, professionalTax: profTax, total: pf + profTax };
+    await prisma.payrollRecord.create({
+      data: {
+        companyId: company.id,
+        employeeId: emp.id,
+        month: prevMonth,
+        year: prevYear,
+        totalWorkingDays: totalDays,
+        presentDays: totalDays,
+        unpaidLeaves: 0,
+        overtimeHours: 0,
+        basicPay: basic,
+        allowances: earnings.total - basic,
+        deductions: deductions.total,
+        netSalary: earnings.total - deductions.total,
+        arrearsPay: 0,
+        status: 'PAID',
+        processedById: processedBy,
+        processedDate: new Date(prevYear, prevMonth - 1, 28),
+        breakdown: {
+          earnings,
+          deductions,
+          meta: {
+            companyName: 'Globiz Demo Co',
+            companyAddress: 'Office No. 402, Tech Park One, Pune, Maharashtra 411004',
+            totalWorkingDays: totalDays,
+            paidDays: totalDays,
+          },
+        },
+      },
+    });
+    payrollCreated++;
+  }
+  console.log(`  Payroll history ...... ensured (previous month ${prevMonth}/${prevYear}, PAID — ${payrollCreated} newly created for payslips & reports)`);
+
+  // ── 17. Assets + assignments ────────────────────────────────────────────
+  const ASSETS = [
+    { tag: 'GZ-AST-001', name: 'Dell XPS 15 Laptop', brand: 'Dell', model: 'XPS 15 9530', cost: 165000, status: 'ASSIGNED' },
+    { tag: 'GZ-AST-002', name: 'MacBook Air M3', brand: 'Apple', model: 'MacBook Air 13"', cost: 114900, status: 'ASSIGNED' },
+    { tag: 'GZ-AST-003', name: 'ThinkPad T14', brand: 'Lenovo', model: 'T14 Gen 4', cost: 92000, status: 'AVAILABLE' },
+    { tag: 'GZ-AST-004', name: 'iPhone 14', brand: 'Apple', model: 'A2882', cost: 79900, status: 'ASSIGNED' },
+    { tag: 'GZ-AST-005', name: 'Ergonomic Desk Chair', brand: 'Green Soul', model: 'Berlin', cost: 14500, status: 'AVAILABLE' },
+    { tag: 'GZ-AST-006', name: 'Epson Projector', brand: 'Epson', model: 'EB-X06', cost: 52000, status: 'AVAILABLE' },
+  ];
+  const assignable = paidEmpRows.slice(0, 3);
+  let assetIdx = 0;
+  for (const a of ASSETS) {
+    const existing = await prisma.asset.findUnique({
+      where: { companyId_assetTag: { companyId: company.id, assetTag: a.tag } },
+    });
+    if (existing) { assetIdx++; continue; }
+    const assignee = a.status === 'ASSIGNED' ? assignable[assetIdx % Math.max(assignable.length, 1)] : null;
+    const asset = await prisma.asset.create({
+      data: {
+        companyId: company.id,
+        assetTag: a.tag,
+        name: a.name,
+        brand: a.brand,
+        model: a.model,
+        serialNumber: `SN-${a.tag}`,
+        purchaseDate: new Date(today.getFullYear(), 0, 15),
+        purchaseCost: a.cost,
+        status: a.status,
+        condition: 'NEW',
+        location: 'Head Office – Pune',
+        currentAssigneeId: assignee ? assignee.id : null,
+      },
+    });
+    if (assignee) {
+      await prisma.assetAssignment.create({
+        data: {
+          companyId: company.id,
+          assetId: asset.id,
+          employeeId: assignee.id,
+          assignedById: processedBy,
+          dueReturnDate: new Date(today.getTime() + 180 * 24 * 60 * 60 * 1000),
+          status: 'ASSIGNED',
+        },
+      });
+    }
+    assetIdx++;
+  }
+  console.log(`  Assets ............... ensured (${ASSETS.length} asset(s), 3 assigned to employees)`);
+
+  // ── 18. Loans & advances ────────────────────────────────────────────────
+  const loanCandidates = paidEmpRows.slice(3, 5);
+  const LOANS = [
+    { type: 'SALARY_ADVANCE', principal: 30000, emi: 10000, months: 3, status: 'ACTIVE', reason: 'Family medical expense' },
+    { type: 'PERSONAL_LOAN', principal: 60000, emi: 5500, months: 12, status: 'PENDING', reason: 'Home renovation' },
+  ];
+  for (let li = 0; li < LOANS.length; li++) {
+    const l = LOANS[li];
+    const emp = loanCandidates[li % Math.max(loanCandidates.length, 1)];
+    if (!emp) break;
+    const exists = await prisma.employeeLoan.findFirst({
+      where: { employeeId: emp.id, type: l.type, status: { in: ['PENDING', 'APPROVED', 'ACTIVE'] } },
+    });
+    if (exists) continue;
+    await prisma.employeeLoan.create({
+      data: {
+        companyId: company.id,
+        employeeId: emp.id,
+        type: l.type,
+        principalAmount: l.principal,
+        interestRate: 0,
+        tenureMonths: l.months,
+        monthlyEmi: l.emi,
+        disbursedDate: l.status === 'ACTIVE' ? new Date(today.getFullYear(), today.getMonth() - 1, 5) : null,
+        deductionStartMonth: l.status === 'ACTIVE' ? today.getMonth() + 1 : null,
+        deductionStartYear: l.status === 'ACTIVE' ? today.getFullYear() : null,
+        status: l.status,
+        remainingBalance: l.status === 'ACTIVE' ? l.principal - l.emi : l.principal,
+        totalPaid: l.status === 'ACTIVE' ? l.emi : 0,
+        reason: l.reason,
+        approvedById: l.status === 'ACTIVE' ? processedBy : null,
+      },
+    });
+  }
+  console.log(`  Loans & advances ..... ensured (1 active salary advance EMI + 1 pending personal loan)`);
+
+  // ── 19. Documents (company policies + personal doc) ─────────────────────
+  const DOC_POLICY_HR = employeeIds['GZ-003'] || processedBy;
+  const POLICIES = [
+    { name: 'Employee Handbook 2026', cat: 'COMPANY' },
+    { name: 'Leave & Attendance Policy', cat: 'COMPANY' },
+    { name: 'Code of Conduct', cat: 'COMPANY' },
+  ];
+  for (const p of POLICIES) {
+    const exists = await prisma.document.findFirst({
+      where: { companyId: company.id, name: p.name },
+    });
+    if (exists) continue;
+    await prisma.document.create({
+      data: {
+        name: p.name,
+        category: p.cat,
+        status: 'VERIFIED',
+        fileUrl: null,
+        requiresSign: true,
+        isSigned: false,
+        companyId: company.id,
+        uploadedById: DOC_POLICY_HR,
+      },
+    });
+  }
+  const emp0 = paidEmpRows[0];
+  if (emp0) {
+    const existsPersonal = await prisma.document.findFirst({
+      where: { employeeId: emp0.id, name: 'Degree Certificate' },
+    });
+    if (!existsPersonal) {
+      await prisma.document.create({
+        data: {
+          name: 'Degree Certificate',
+          category: 'PERSONAL',
+          status: 'SUBMITTED',
+          employeeId: emp0.id,
+          companyId: company.id,
+          uploadedById: emp0.id,
+        },
+      });
+    }
+  }
+  console.log(`  Documents ............ ensured (3 company policies + 1 personal document)`);
+
+  // ── 20. Tasks ───────────────────────────────────────────────────────────
+  const TASKS = [
+    { code: 'GZ-006', title: 'Prepare monthly ops report', status: 'IN_PROGRESS', due: 7 },
+    { code: 'GZ-011', title: 'Follow up with Zenith Fintech renewal', status: 'PENDING', due: 4 },
+    { code: 'GZ-014', title: 'Resolve ticket backlog (BR-2)', status: 'PENDING', due: 3 },
+    { code: 'GZ-005', title: 'Reconcile branch expense claims', status: 'COMPLETED', due: -2 },
+  ];
+  for (const t of TASKS) {
+    const emp = employeeIds[t.code];
+    if (!emp) continue;
+    const exists = await prisma.task.findFirst({
+      where: { employeeId: emp, title: t.title, companyId: company.id },
+    });
+    if (exists) continue;
+    await prisma.task.create({
+      data: {
+        companyId: company.id,
+        employeeId: emp,
+        title: t.title,
+        description: 'Seeded demo task — visible in the Tasks module and dashboard.',
+        status: t.status,
+        dueDate: new Date(today.getTime() + t.due * 24 * 60 * 60 * 1000),
+        source: 'MANUAL',
+      },
+    });
+  }
+  console.log(`  Tasks ................ ensured (4 demo tasks across branches)`);
+
+  // ── 21. Training: categories, competencies, programs ────────────────────
+  const TCATS = [
+    { code: 'ONB', name: 'Onboarding & Compliance', color: '#6366F1' },
+    { code: 'TECH', name: 'Technical Skills', color: '#06B6D4' },
+  ];
+  for (const c of TCATS) {
+    await prisma.trainingCategory.upsert({
+      where: { companyId_code: { companyId: company.id, code: c.code } },
+      create: { companyId: company.id, name: c.name, code: c.code, description: `${c.name} training track`, color: c.color },
+      update: {},
+    });
+  }
+  const COMPS = [
+    { code: 'C-COMPL', name: 'Statutory Compliance', cat: 'Compliance' },
+    { code: 'C-SUPPORT', name: 'Customer Support Handling', cat: 'Operational' },
+  ];
+  for (const c of COMPS) {
+    await prisma.competency.upsert({
+      where: { companyId_code: { companyId: company.id, code: c.code } },
+      create: { companyId: company.id, name: c.name, code: c.code, category: c.cat, description: `${c.name} competency` },
+      update: {},
+    });
+  }
+  const PROGS = [
+    { code: 'TP-POSH', title: 'POSH Awareness & Prevention', cat: 'ONB', hours: 4, aud: 'All employees' },
+    { code: 'TP-SUPPORT-L1', title: 'Support Desk Level 1 Certification', cat: 'TECH', hours: 16, aud: 'Technical Support team' },
+  ];
+  for (const p of PROGS) {
+    const cat = await prisma.trainingCategory.findUnique({
+      where: { companyId_code: { companyId: company.id, code: p.cat } },
+    });
+    await prisma.trainingProgram.upsert({
+      where: { companyId_programCode: { companyId: company.id, programCode: p.code } },
+      create: {
+        companyId: company.id,
+        programCode: p.code,
+        title: p.title,
+        categoryId: cat ? cat.id : null,
+        description: `${p.title} — seeded demo program`,
+        objectives: 'Complete the assessment with a passing score.',
+        deliveryMethod: 'HYBRID',
+        plannedHours: p.hours,
+        passingScore: 70,
+        targetAudience: p.aud,
+        status: 'PUBLISHED',
+      },
+      update: { status: 'PUBLISHED', plannedHours: p.hours },
+    });
+  }
+  console.log(`  Training ............. ensured (2 categories, 2 competencies, 2 published programs)`);
+
+  // ── 22. Outsource clients + placements ──────────────────────────────────
+  const OUT_CLIENTS = [
+    { name: 'Acme Retail Pvt Ltd', person: 'Rohit Sharma', email: 'rohit@acmeretail.example', industry: 'Retail', gstin: '27AACCA1234A1Z5' },
+    { name: 'Zenith Fintech LLP', person: 'Meera Joshi', email: 'meera@zenithfintech.example', industry: 'Fintech', gstin: '29AAGCZ9876B1Z2' },
+  ];
+  const outClientIds = {};
+  for (const c of OUT_CLIENTS) {
+    const exists = await prisma.outsourceClient.findFirst({
+      where: { companyId: company.id, name: c.name },
+    });
+    const rec = exists
+      ? await prisma.outsourceClient.update({ where: { id: exists.id }, data: { contactPerson: c.person, email: c.email, industry: c.industry, gstin: c.gstin } })
+      : await prisma.outsourceClient.create({
+          data: {
+            companyId: company.id,
+            name: c.name,
+            contactPerson: c.person,
+            email: c.email,
+            phone: '+91 90000 00000',
+            address: 'Business Bay, India',
+            gstin: c.gstin,
+            industry: c.industry,
+            status: 'ACTIVE',
+          },
+        });
+    outClientIds[c.name] = rec.id;
+  }
+  const placementEmps = paidEmpRows.slice(5, 7);
+  const PLACE = [
+    { client: 'Acme Retail Pvt Ltd', roleAtClient: 'Store Operations Lead', rate: 45000 },
+    { client: 'Zenith Fintech LLP', roleAtClient: 'KYC Analyst', rate: 52000 },
+  ];
+  for (let pi = 0; pi < PLACE.length; pi++) {
+    const emp = placementEmps[pi % Math.max(placementEmps.length, 1)];
+    if (!emp) break;
+    const exists = await prisma.outsourcePlacement.findFirst({
+      where: { companyId: company.id, employeeId: emp.id, clientId: outClientIds[PLACE[pi].client], status: 'ACTIVE' },
+    });
+    if (exists) continue;
+    await prisma.outsourcePlacement.create({
+      data: {
+        companyId: company.id,
+        clientId: outClientIds[PLACE[pi].client],
+        employeeId: emp.id,
+        roleAtClient: PLACE[pi].roleAtClient,
+        startDate: new Date(today.getFullYear(), Math.max(today.getMonth() - 2, 0), 1),
+        billingRate: PLACE[pi].rate,
+        billingType: 'MONTHLY',
+        status: 'ACTIVE',
+        notes: 'Seeded demo placement — visible in the Outsource module.',
+      },
+    });
+  }
+  console.log(`  Outsource ............ ensured (2 clients, 2 active placements)`);
+
+  // ── 23. Richer attendance history for report generation ────────────────
+  const workdaysLong = lastWeekdays(12);
+  let longCreated = 0;
+  for (const row of empRows) {
+    const b = branchByKey[codeToBranchKey[row.employeeCode]];
+    const i = parseInt(row.employeeCode.slice(-2), 10) || 0;
+    for (const day of workdaysLong) {
+      const exists = await prisma.attendance.findFirst({
+        where: { employeeId: row.id, date: day },
+      });
+      if (exists) continue;
+      const isLate = (day.getDate() + i) % 9 === 0;
+      const checkInH = isLate ? 3 * 60 + 45 : 3 * 60 + 5 + (i % 6) * 2;
+      const absent = (day.getDate() + i) % 29 === 0;
+      const checkIn = new Date(day.getTime() + checkInH * 60000);
+      const checkOut = absent ? null : new Date(day.getTime() + (12 * 60 + 35 + (i % 4) * 5) * 60000);
+      await prisma.attendance.create({
+        data: {
+          date: day,
+          employeeId: row.id,
+          companyId: company.id,
+          branchId: row.branchId,
+          checkInTime: absent ? null : checkIn,
+          checkOutTime: checkOut,
+          checkInLatitude: b.latitude,
+          checkInLongitude: b.longitude,
+          checkOutLatitude: b.latitude,
+          checkOutLongitude: b.longitude,
+          verificationMethod: 'GPS_OR_WIFI',
+          status: absent ? 'ABSENT' : isLate ? 'LATE' : 'PRESENT',
+          workingHours: checkOut ? Number(((checkOut - checkIn) / 3600000).toFixed(2)) : 0,
+          overtimeHours: 0,
+          isLate,
+        },
+      });
+      longCreated++;
+    }
+  }
+  console.log(`  Attendance (extended)  ensured (last 12 weekdays incl. late/absent days — ${longCreated} newly created, feeds all attendance reports)`);
 }
 
 /**

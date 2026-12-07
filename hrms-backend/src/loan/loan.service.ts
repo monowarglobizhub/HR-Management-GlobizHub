@@ -696,7 +696,10 @@ export class LoanService {
             lastName: true,
             email: true,
             employeeCode: true,
-            department: { select: { name: true } },
+            department: {
+              // v3.9.8: branch context so the UI can scope loans per branch
+              select: { name: true, branchId: true, branch: { select: { id: true, name: true } } },
+            },
           },
         },
         _count: { select: { repayments: true } },
