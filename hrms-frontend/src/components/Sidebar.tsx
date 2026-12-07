@@ -34,6 +34,9 @@ import {
   Boxes,
   Target,
   Receipt,
+  BrainCircuit,
+  ScanLine,
+  BarChart3,
   PanelLeftClose,
   PanelLeftOpen,
   type LucideIcon,
@@ -127,24 +130,50 @@ export default function Sidebar({
       ],
     },
     {
+      title: "Intelligence",
+      items: [
+        {
+          key: "ai_studio",
+          name: "AI Studio",
+          href: "/workspace/ai",
+          icon: BrainCircuit,
+          badge: "New",
+        },
+        {
+          key: "ocr_assistant",
+          name: "OCR Assistant",
+          href: "/workspace/ocr",
+          icon: ScanLine,
+          badge: "New",
+        },
+        {
+          key: "surveys",
+          name: "Employee Survey",
+          href: "/workspace/surveys",
+          icon: BarChart3,
+          badge: "New",
+        },
+      ],
+    },
+    {
       title: "Talent Management",
       items: [
         {
           key: "onboarding",
-          name: "Onboarding",
+          name: "Employee Onboarding",
           href: "/workspace/onboarding",
           icon: UserCheck,
         },
         {
           key: "recruitment",
-          name: "Recruitment",
+          name: "Recruitment Management",
           href: "/workspace/recruitment",
           icon: Briefcase,
           planModuleKey: "recruitment",
         },
         {
           key: "training",
-          name: "Training & Development",
+          name: "Learning Management",
           href: "/workspace/training",
           icon: GraduationCap,
           adminOnly: true,
@@ -157,7 +186,7 @@ export default function Sidebar({
       items: [
         {
           key: "employees",
-          name: "Employees",
+          name: "Core HR",
           href: "/workspace/employees",
           icon: Users,
         },
@@ -181,7 +210,7 @@ export default function Sidebar({
         },
         {
           key: "resignation",
-          name: "Resignations",
+          name: "Exit Management",
           href: "/workspace/resignation",
           icon: LogOut,
         },
@@ -198,7 +227,7 @@ export default function Sidebar({
       items: [
         {
           key: "attendance",
-          name: "Clock ins/outs",
+          name: "Attendance",
           href: "/workspace/attendance",
           icon: Clock,
         },
@@ -260,7 +289,7 @@ export default function Sidebar({
         isAdminOrHR
           ? {
               key: "payroll",
-              name: "Payroll Processing",
+              name: "Payroll Management",
               href: "/workspace/payroll/admin",
               icon: Calculator,
               planModuleKey: "payroll",
@@ -297,27 +326,27 @@ export default function Sidebar({
         // console (HR, managers, owner) — the page switches per role
         {
           key: "expenses",
-          name: "Expenses",
+          name: "Expense Management",
           href: "/workspace/expenses",
           icon: Receipt,
         },
         {
           key: "messages",
-          name: "Messages",
+          name: "Peer Talk",
           href: "/workspace/messages",
           icon: MessageSquare,
           planModuleKey: "messaging",
         },
         {
           key: "assets",
-          name: "Assets",
+          name: "Asset Management",
           href: "/workspace/assets",
           icon: Boxes,
           planModuleKey: "assets",
         },
         {
           key: "appraisal",
-          name: "Performance",
+          name: "Performance Management",
           href: "/workspace/appraisal",
           icon: Target,
           planModuleKey: "appraisal",
@@ -388,6 +417,12 @@ export default function Sidebar({
     // Org Chart rides on the Employees module (it was previously unreachable)
     if (item.key === "org_chart") {
       return isAdminOrHR || sidebarModuleKeys.includes("employees");
+    }
+
+    // Intelligence suite (AI Studio, OCR Assistant, Surveys) is self-service
+    // for every signed-in role — no plan gating or permission grant needed.
+    if (["ai_studio", "ocr_assistant", "surveys"].includes(item.key)) {
+      return true;
     }
 
     // Loans self-service is available to everyone (plan gate still applies);
@@ -652,14 +687,14 @@ export default function Sidebar({
       >
         <Link
           href="/workspace/support"
-          title={collapsed ? "Help & Support" : undefined}
+          title={collapsed ? "Employee Helpdesk" : undefined}
           className={cn(
             "flex items-center w-full min-h-[36px] px-2.5 py-1.5 text-[13.5px] font-medium text-muted-foreground hover:bg-muted/60 hover:text-foreground rounded-[10px] transition-all duration-150 active:scale-[0.98] outline-none focus-visible:ring-2 focus-visible:ring-primary",
             collapsed && "justify-center px-0"
           )}
         >
           <HelpCircle className="size-[18px] shrink-0 text-muted-foreground stroke-[1.6]" />
-          {!collapsed && <span className="ml-2.5">Help & Support</span>}
+          {!collapsed && <span className="ml-2.5">Employee Helpdesk</span>}
         </Link>
       </div>
     </aside>

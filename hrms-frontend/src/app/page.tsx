@@ -16,6 +16,7 @@ import { SiteSection, SiteConfig } from "@/lib/cms-types";
  */
 import LandingNavbar from "@/components/landing-v1/LandingNavbar";
 import LandingHero from "@/components/landing-v1/LandingHero";
+import LandingModules from "@/components/landing-v1/LandingModules";
 import LandingHowItWorks from "@/components/landing-v1/LandingHowItWorks";
 import LandingCoreHR from "@/components/landing-v1/LandingCoreHR";
 import LandingAttendance from "@/components/landing-v1/LandingAttendance";
@@ -145,6 +146,11 @@ export default async function LandingPage() {
 
       {/* 2. Hero Section + Interactive Window Mockup + 5 Feature Tiles */}
       <LandingHero data={hero} />
+
+      {/* 2b. All modules in one place (12-module grid + Intelligence Suite).
+          Rendered unconditionally (like hero/footer) so it shows on every
+          instance regardless of the CMS section list stored in the DB. */}
+      <LandingModules />
 
       {/* Ordered, editable sections (exact v1 order in the seeded default) */}
       {sections.map((s: SiteSection, idx: number) =>

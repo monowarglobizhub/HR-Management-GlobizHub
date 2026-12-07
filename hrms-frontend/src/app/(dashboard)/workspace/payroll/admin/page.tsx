@@ -60,6 +60,7 @@ import { Badge } from "@/components/ui/badge";
 import { generatePayslipPdf, generateTablePdf, downloadPdf } from "@/lib/pdf";
 import { getCompanyCurrency, useCurrency } from "@/lib/currency";
 import BatchPayrollPanel from "@/components/payroll/BatchPayrollPanel";
+import { ComingSoonStrip } from "@/components/common/ComingSoon";
 
 export default function HRPayrollDashboard() {
   const queryClient = useQueryClient();
@@ -528,7 +529,7 @@ export default function HRPayrollDashboard() {
       <div className="flex flex-col md:flex-row justify-between items-start md:items-end gap-4">
         {/* Header */}
         <div>
-          <h1 className="type-large-title font-bold text-foreground tracking-tight">Payroll Administration</h1>
+          <h1 className="type-large-title font-bold text-foreground tracking-tight">Payroll Management</h1>
           <p className="type-subhead text-label-secondary mt-1">Review, approve, and print employee payslips.</p>
         </div>
 
@@ -583,6 +584,14 @@ export default function HRPayrollDashboard() {
           </div>
         </div>
       </div>
+
+      {/* AI Studio cross-link: pre-disbursement anomaly checks (v3.9.6) */}
+      <ComingSoonStrip
+        title="AI payroll anomaly guard"
+        description="EPF-applicability, gross-variance, duplicate-payout and impossible-paid-days checks — try the live detector in AI Studio; auto-run during Review & Approve ships next."
+        href="/workspace/ai"
+        hrefLabel="Open AI Studio"
+      />
 
       {/* STATS CARDS */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-6">

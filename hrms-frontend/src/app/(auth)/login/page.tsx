@@ -93,7 +93,7 @@ export default function LoginPage() {
             <Logo variant="emblem" size="lg" />
           </div>
           <h1 className="type-title-2 font-black text-foreground text-center tracking-tight">
-            Sign in to <span className="text-[#0066B2] dark:text-[#38BDF8]">Globiz</span><span className="text-[#F7941D]">Hr</span>
+            Sign in to <span className="text-[#0066B2] dark:text-[#38BDF8]">Globiz</span><span className="text-[#F7941D]">Hr</span><span className="align-top text-[10px] font-bold text-muted-foreground/80 leading-none ml-0.5">™</span>
           </h1>
           <p className="type-subhead text-label-secondary text-center mt-1">
             A complete HR management solution

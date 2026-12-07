@@ -35,6 +35,7 @@ import {
 } from "@/components/ui/dialog";
 import ModuleGate from "@/components/ModuleGate";
 import { useToast } from "@/components/ToastProvider";
+import { ComingSoonStrip } from "@/components/common/ComingSoon";
 import { useViewMode } from "@/context/ViewModeContext";
 import {
   appraisalApi,
@@ -504,7 +505,7 @@ function AppraisalPageInner() {
               <Target className="h-5 w-5 text-primary" />
             </div>
             <div>
-              <h1 className="text-xl font-semibold tracking-tight">Performance & Appraisal</h1>
+              <h1 className="text-xl font-semibold tracking-tight">Performance Management</h1>
               <p className="text-sm text-muted-foreground">
                 Goals, reviews, 360 feedback and outcomes
               </p>
@@ -530,6 +531,14 @@ function AppraisalPageInner() {
             )}
           </div>
         </div>
+
+        {/* AI Studio cross-links: goal suggestions + calibration preview (v3.9.6) */}
+        <ComingSoonStrip
+          title="AI goal & KRA suggestions + calibration toolkit"
+          description="SMART goal suggestions per department/seniority, plus a 9-box calibration and bell-curve normalisation workspace — both preview in AI Studio today."
+          href="/workspace/ai"
+          hrefLabel="Open AI Studio"
+        />
 
         {cycles.length === 0 ? (
           <Card>

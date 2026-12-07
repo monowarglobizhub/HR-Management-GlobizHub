@@ -35,6 +35,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { EmptyState } from "@/components/ui/empty-state";
+import { ComingSoonStrip } from "@/components/common/ComingSoon";
 import api from "@/lib/api";
 import { organizationApi } from "@/lib/api";
 import { useViewMode } from "@/context/ViewModeContext";
@@ -334,13 +335,21 @@ export default function ExpensesPage() {
         <div>
           <h1 className="type-large-title font-bold text-foreground tracking-tight flex items-center">
             <Receipt className="size-8 mr-3 text-primary stroke-[1.5]" />
-            Expenses
+            Expense Management
           </h1>
           <p className="type-subhead text-label-secondary mt-1">
             Submit expense claims with bills, track multi-level approvals, and monitor reimbursements.
           </p>
         </div>
       </div>
+
+      {/* OCR Assistant cross-link: receipt scanning preview (v3.9.6) */}
+      <ComingSoonStrip
+        title="OCR receipt scanning"
+        description="Snap a receipt — vendor, amount, date and GST breakup auto-fill your claim. Preview the extraction flow in the OCR Assistant."
+        href="/workspace/ocr"
+        hrefLabel="Open OCR Assistant"
+      />
 
       <Tabs value={activeTab} onValueChange={setActiveTab}>
         <TabsList className="bg-slate-100 p-1 rounded-xl flex-wrap h-auto">

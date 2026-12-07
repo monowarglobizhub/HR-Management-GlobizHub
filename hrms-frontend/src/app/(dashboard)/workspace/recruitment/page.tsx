@@ -67,6 +67,7 @@ import { RequisitionHistoryModal } from "@/components/recruitment/RequisitionHis
 import { CreateJobModal } from "@/components/recruitment/CreateJobModal";
 import { ApplicationDetailModal } from "@/components/recruitment/ApplicationDetailModal";
 import { ConfigurePipelineModal } from "@/components/recruitment/ConfigurePipelineModal";
+import { ComingSoonStrip } from "@/components/common/ComingSoon";
 
 
 export default function RecruitmentPage() {
@@ -259,7 +260,7 @@ export default function RecruitmentPage() {
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h1 className="type-large-title font-bold text-foreground tracking-tight">
-            Recruitment & Hiring
+            Recruitment Management
           </h1>
           <p className="type-subhead text-label-secondary mt-1">
             Enterprise requisition governance: Manpower justification &rarr; Budget review &rarr; Job vacancies.
@@ -291,6 +292,14 @@ export default function RecruitmentPage() {
           </Button>
         </div>
       </div>
+
+      {/* AI Studio cross-link: resume screening preview (v3.9.6) */}
+      <ComingSoonStrip
+        title="AI Resume Screening & fit scoring"
+        description="Paste any resume into the on-device parser to extract skills, experience and a fit score against this job's must-haves — candidate ranking ships next."
+        href="/workspace/ai"
+        hrefLabel="Open AI Studio"
+      />
 
       {/* KPI Cards (4 Metric Cards matching requirement #10) */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">

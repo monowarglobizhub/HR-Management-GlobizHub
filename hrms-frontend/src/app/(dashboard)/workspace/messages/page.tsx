@@ -456,9 +456,9 @@ function MessagesPageInner() {
               <MessageSquare className="h-5 w-5 text-primary" />
             </div>
             <div>
-              <h1 className="text-xl font-semibold tracking-tight">Messages</h1>
+              <h1 className="text-xl font-semibold tracking-tight">Peer Talk</h1>
               <p className="text-sm text-muted-foreground">
-                Internal chat with colleagues — direct, groups, emoji, reactions and file sharing
+                Peer talk with colleagues — direct, groups, emoji, reactions and file sharing
               </p>
             </div>
           </div>

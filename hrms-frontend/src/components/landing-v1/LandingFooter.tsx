@@ -99,6 +99,7 @@ export default function LandingFooter({ config }: { config?: Record<string, any>
                 <div className="flex items-center gap-1.5">
                   <span className="text-2xl font-black text-slate-900 tracking-tight leading-tight">
                     Globiz<span className="text-[#F97316]">HR</span>
+                    <span className="align-top text-xs font-bold text-slate-400 leading-none ml-0.5">™</span>
                   </span>
                   <span className="text-[10px] font-black px-1.5 py-0.5 bg-orange-100 text-[#F97316] rounded-md border border-orange-200 uppercase tracking-wide">
                     HRMS

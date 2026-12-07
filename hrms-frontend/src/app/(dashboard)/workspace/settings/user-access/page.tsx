@@ -8,7 +8,7 @@
 
 import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Building2, Loader2, Save, ShieldCheck } from "lucide-react";
+import { Building2, Copy, KeyRound, Loader2, RefreshCw, Save, ShieldCheck } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -31,11 +31,20 @@ interface Emp {
   lastName: string;
   employeeCode: string | null;
   role: string;
+  email?: string | null;
   branchId?: string | null;
   branch?: { id: string; name: string; isHeadquarters?: boolean } | null;
   department?: { name?: string } | null;
   branchAccess?: string[];
   employmentStatus?: string;
+}
+
+interface LoginAccessState {
+  loginUsername: string | null;
+  suggestedUsername: string;
+  hasEmail: boolean;
+  pendingInvite: boolean;
+  employmentStatus: string | null;
 }
 
 function UserAccessPageInner() {
@@ -92,6 +101,68 @@ function UserAccessPageInner() {
     setEditing(e);
     setSelected(e.branchAccess ?? []);
     setCopyFrom("");
+  };
+
+  // ── Employee logins: issue username + password (admin-issued credentials).
+  // Backend: GET/PUT /employees/:id/login-access — password is returned
+  // exactly once when auto-generated.
+  const [loginEmp, setLoginEmp] = useState<Emp | null>(null);
+  const [loginState, setLoginState] = useState<LoginAccessState | null>(null);
+  const [loginLoading, setLoginLoading] = useState(false);
+  const [loginUsername, setLoginUsername] = useState("");
+  const [loginPassword, setLoginPassword] = useState("");
+  const [autoGenerate, setAutoGenerate] = useState(true);
+  const [issuedPassword, setIssuedPassword] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+
+  const openLogin = async (e: Emp) => {
+    setLoginEmp(e);
+    setIssuedPassword(null);
+    setCopied(false);
+    setLoginPassword("");
+    setAutoGenerate(true);
+    setLoginLoading(true);
+    try {
+      const d = await employeesApi.getLoginAccess(e.id);
+      const s = d as LoginAccessState;
+      setLoginState(s);
+      setLoginUsername(s.suggestedUsername || "");
+    } catch (err) {
+      toast({ title: "Could not load login access", description: err(err, ""), variant: "destructive" });
+      setLoginEmp(null);
+    } finally {
+      setLoginLoading(false);
+    }
+  };
+
+  const saveLogin = useMutation({
+    mutationFn: (p: { id: string; loginUsername?: string; password?: string; autoGenerate?: boolean }) =>
+      employeesApi.updateLoginAccess(p.id, {
+        loginUsername: p.loginUsername || undefined,
+        password: p.autoGenerate ? undefined : p.password || undefined,
+        autoGenerate: p.autoGenerate,
+      }),
+    onSuccess: (res: any) => {
+      setIssuedPassword(res?.generatedPassword ?? null);
+      if (!res?.generatedPassword) {
+        toast({ title: "Login updated", description: "The employee can log in with the password you set." });
+        setLoginEmp(null);
+      } else {
+        toast({ title: "Login issued", description: "Copy the password now — it is shown only once." });
+      }
+      qc.invalidateQueries({ queryKey: ["userAccessEmployees"] });
+    },
+    onError: (e) => toast({ title: "Could not save login", description: err(e, ""), variant: "destructive" }),
+  });
+
+  const copyPassword = async () => {
+    if (!issuedPassword) return;
+    try {
+      await navigator.clipboard.writeText(issuedPassword);
+      setCopied(true);
+    } catch {
+      /* clipboard unavailable — user can select manually */
+    }
   };
 
   if (!isAdmin) {
@@ -176,6 +247,61 @@ function UserAccessPageInner() {
         </CardContent>
       </Card>
 
+      {/* Employee logins — issue username + password without email */}
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base flex items-center gap-2">
+            <KeyRound className="h-4 w-4 text-primary" /> Employee logins (username &amp; password)
+          </CardTitle>
+        </CardHeader>
+        <CardContent>
+          <p className="text-xs text-muted-foreground mb-3">
+            Issue or reset the username and password an employee uses to sign in. Employees without an office email
+            (e.g. field staff) log in with their username or employee code. Auto-generated passwords are shown once.
+          </p>
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm min-w-[560px]">
+              <thead>
+                <tr className="text-left text-muted-foreground text-xs">
+                  <th className="py-2">Employee</th>
+                  <th className="py-2">Email</th>
+                  <th className="py-2">Status</th>
+                  <th className="py-2"></th>
+                </tr>
+              </thead>
+              <tbody>
+                {filtered.map((e) => (
+                  <tr key={e.id} className="border-t">
+                    <td className="py-2">
+                      <span className="font-medium">{e.firstName} {e.lastName}</span>
+                      <span className="text-xs text-muted-foreground ml-1">({e.employeeCode})</span>
+                    </td>
+                    <td className="py-2 text-xs text-muted-foreground">{e.email || "—"}</td>
+                    <td className="py-2">
+                      {e.employmentStatus === "INVITED" ? (
+                        <Badge variant="outline" className="bg-amber-500/15 text-amber-600 border-amber-500/30">Invite pending</Badge>
+                      ) : e.employmentStatus === "ACTIVE" ? (
+                        <Badge variant="outline" className="bg-emerald-500/15 text-emerald-600 border-emerald-500/30">Active</Badge>
+                      ) : (
+                        <Badge variant="outline">{e.employmentStatus || "—"}</Badge>
+                      )}
+                    </td>
+                    <td className="py-2 text-right">
+                      <Button size="sm" variant="outline" onClick={() => openLogin(e)}>
+                        <KeyRound className="h-3.5 w-3.5 mr-1.5" /> Set login
+                      </Button>
+                    </td>
+                  </tr>
+                ))}
+                {filtered.length === 0 && (
+                  <tr><td colSpan={4} className="py-6 text-center text-muted-foreground">No employees match.</td></tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </CardContent>
+      </Card>
+
       <Dialog open={!!editing} onOpenChange={(v) => !v && setEditing(null)}>
         <DialogContent className="sm:max-w-[520px] max-h-[85vh] overflow-y-auto">
           <DialogHeader>
@@ -226,6 +352,106 @@ function UserAccessPageInner() {
               {saveM.isPending ? <Loader2 className="h-4 w-4 animate-spin mr-1.5" /> : <Save className="h-4 w-4 mr-1.5" />}
               Save access
             </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Employee login dialog */}
+      <Dialog open={!!loginEmp} onOpenChange={(v) => !v && setLoginEmp(null)}>
+        <DialogContent className="sm:max-w-[480px] max-h-[85vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>Login access — {loginEmp?.firstName} {loginEmp?.lastName}</DialogTitle>
+            <DialogDescription>
+              {loginLoading
+                ? "Loading current login access…"
+                : issuedPassword
+                  ? "Share these credentials securely — the password is shown only once."
+                  : "Set the username and password this employee uses to sign in."}
+            </DialogDescription>
+          </DialogHeader>
+
+          {issuedPassword ? (
+            <div className="space-y-3">
+              <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/5 p-3 space-y-2">
+                <div className="flex items-center justify-between text-sm">
+                  <span className="text-muted-foreground">Username</span>
+                  <span className="font-mono font-semibold">{loginUsername}</span>
+                </div>
+                <div className="flex items-center justify-between text-sm">
+                  <span className="text-muted-foreground">Password</span>
+                  <span className="font-mono font-semibold">{issuedPassword}</span>
+                </div>
+              </div>
+              <div className="flex gap-2">
+                <Button variant="outline" size="sm" onClick={copyPassword}>
+                  <Copy className="h-3.5 w-3.5 mr-1.5" /> {copied ? "Copied" : "Copy password"}
+                </Button>
+                <Button size="sm" onClick={() => setLoginEmp(null)}>Done</Button>
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {loginState && (
+                <div className="text-xs text-muted-foreground space-y-1">
+                  <div>
+                    Email: {loginState.hasEmail ? "on file" : "none — username login"}
+                    {loginState.pendingInvite && " · invite still pending (issuing a password activates the account)"}
+                  </div>
+                </div>
+              )}
+              <div className="space-y-1">
+                <label className="text-xs text-muted-foreground">Login username</label>
+                <Input
+                  value={loginUsername}
+                  onChange={(e) => setLoginUsername(e.target.value)}
+                  placeholder="e.g. rahul.k or EMP014"
+                />
+              </div>
+              <label className="flex items-center gap-2 text-sm cursor-pointer">
+                <input
+                  type="checkbox"
+                  className="h-4 w-4 accent-[var(--primary)]"
+                  checked={autoGenerate}
+                  onChange={(ev) => setAutoGenerate(ev.target.checked)}
+                />
+                Auto-generate a strong password (recommended)
+              </label>
+              {!autoGenerate && (
+                <div className="space-y-1">
+                  <label className="text-xs text-muted-foreground">Password (min 6 characters)</label>
+                  <Input
+                    type="text"
+                    value={loginPassword}
+                    onChange={(e) => setLoginPassword(e.target.value)}
+                    placeholder="Set a password to share with the employee"
+                  />
+                </div>
+              )}
+              <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                <RefreshCw className="h-3.5 w-3.5" /> Issuing credentials re-activates any pending invite immediately.
+              </div>
+            </div>
+          )}
+          <DialogFooter>
+            {!issuedPassword && (
+              <>
+                <Button variant="outline" onClick={() => setLoginEmp(null)}>Cancel</Button>
+                <Button
+                  disabled={saveLogin.isPending || loginLoading || (!autoGenerate && loginPassword.length < 6)}
+                  onClick={() =>
+                    saveLogin.mutate({
+                      id: loginEmp!.id,
+                      loginUsername,
+                      password: loginPassword,
+                      autoGenerate,
+                    })
+                  }
+                >
+                  {saveLogin.isPending ? <Loader2 className="h-4 w-4 animate-spin mr-1.5" /> : <KeyRound className="h-4 w-4 mr-1.5" />}
+                  Issue login
+                </Button>
+              </>
+            )}
           </DialogFooter>
         </DialogContent>
       </Dialog>

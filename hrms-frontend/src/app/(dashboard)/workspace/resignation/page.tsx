@@ -59,6 +59,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { useToast } from "@/components/ToastProvider";
+import { ComingSoonStrip } from "@/components/common/ComingSoon";
 import { useViewMode } from "@/context/ViewModeContext";
 
 
@@ -306,7 +307,7 @@ export default function ResignationModulePage() {
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <div className="flex items-center gap-2">
-            <h1 className="text-2xl font-bold tracking-tight text-foreground">Employee Resignation & Exit</h1>
+            <h1 className="text-2xl font-bold tracking-tight text-foreground">Exit Management</h1>
             <Badge variant="outline" className="text-xs bg-primary/10 text-primary border-primary/20">
               Offboarding Hub
             </Badge>
@@ -336,6 +337,14 @@ export default function ResignationModulePage() {
           )}
         </div>
       </div>
+
+      {/* AI Studio cross-link: exit intelligence preview (v3.9.6) */}
+      <ComingSoonStrip
+        title="Exit intelligence & sentiment analytics"
+        description="Attrition-risk radar and exit-reason sentiment analysis are live in AI Studio; auto-triggered exit interviews and predictive retention insights ship next."
+        href="/workspace/ai"
+        hrefLabel="Open AI Studio"
+      />
 
       {/* Admin / Manager KPI Stats Bar */}
       {canManage && stats && (

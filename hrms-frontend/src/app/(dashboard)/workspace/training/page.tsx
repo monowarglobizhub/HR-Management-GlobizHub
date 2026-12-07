@@ -383,7 +383,7 @@ export default function TrainingModulePage() {
             </div>
             <div>
               <h1 className="text-2xl font-bold tracking-tight text-foreground flex items-center gap-2">
-                Training, Competency & Career Governance
+                Learning Management
                 <span className="text-xs font-semibold px-2 py-0.5 rounded-full bg-secondary text-primary uppercase tracking-wider">
                   Enterprise HRMS
                 </span>

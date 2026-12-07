@@ -13,21 +13,48 @@ import { UpdateEntitlementsDto } from './dto/update-entitlements.dto';
 import { AssignSubscriptionDto } from './dto/assign-subscription.dto';
 import { addMonths } from '../../common/time';
 
+/**
+ * Entitlements catalog shown in Platform Admin -> Plans -> Manage
+ * Entitlements. Names match the workspace sidebar (v3.9.6: "Core HR",
+ * "Peer Talk", "Performance Management", …).
+ *
+ * v3.9.6 fixes: every plan-gated key from module-registry.ALL_MODULE_KEYS
+ * now has a catalog entry — previously schedules/shift-swaps/loans/reports/
+ * onboarding/resignation/support/organization/settings/audit/outsource had
+ * no entitlement rows, so tenants with a plan matrix had those features
+ * plan-gated OFF by default (`analytics` was also orphaned — the sidebar
+ * gates on `reports`).
+ */
 export const ALL_HRMS_MODULES = [
   {
     key: 'employees',
-    name: 'Employee Directory & Profiles',
-    description: 'Core staff directory, records & custom fields',
+    name: 'Core HR',
+    description: 'Employee directory, org chart, documents & self-service',
   },
   {
     key: 'attendance',
-    name: 'Attendance & Clock-In',
-    description: 'Web, mobile GPS, geo-fencing & shift rosters',
+    name: 'Attendance & Shifts',
+    description: 'Web, mobile GPS & geo-fencing clock-in with rosters',
   },
   {
     key: 'leave',
     name: 'Leave Management',
     description: 'Leave requests, quota balance & approval workflows',
+  },
+  {
+    key: 'schedules',
+    name: 'Schedules & Rosters',
+    description: 'Shift schedules, publish & manage team rosters',
+  },
+  {
+    key: 'shift-swaps',
+    name: 'Shift Swaps',
+    description: 'Peer shift swap requests and approvals',
+  },
+  {
+    key: 'onboarding',
+    name: 'Employee Onboarding',
+    description: 'Digital onboarding, KYC verification & checklists',
   },
   {
     key: 'documents',
@@ -46,8 +73,8 @@ export const ALL_HRMS_MODULES = [
   },
   {
     key: 'messaging',
-    name: 'Staff Messaging & File Sharing',
-    description: 'Internal 1:1 & group chat with attachments',
+    name: 'Peer Talk',
+    description: 'Internal 1:1 & group chat with file sharing',
   },
   {
     key: 'assets',
@@ -56,28 +83,63 @@ export const ALL_HRMS_MODULES = [
   },
   {
     key: 'appraisal',
-    name: 'Performance & Appraisal',
-    description: 'Cycles, goals/KRAs, reviews, 360 feedback & outcomes',
+    name: 'Performance Management',
+    description: 'Goals/KRAs, appraisal cycles, 360 feedback & outcomes',
   },
   {
     key: 'payroll',
-    name: 'Payroll & Compensation',
+    name: 'Payroll Management',
     description: 'Salary structures, monthly pay runs, deductions & payslips',
   },
   {
     key: 'recruitment',
-    name: 'Recruitment & ATS',
+    name: 'Recruitment Management',
     description: 'Requisitions, candidate pipelines, scorecards & offers',
   },
   {
     key: 'training',
-    name: 'Training & Development',
-    description: 'Universal training plans, competencies & assessments',
+    name: 'Learning Management',
+    description: 'Training plans, competencies, sessions & assessments',
   },
   {
-    key: 'analytics',
-    name: 'Advanced Reporting & Analytics',
+    key: 'loans',
+    name: 'Loans & Salary Advances',
+    description: 'Loan requests, approvals & salary advances',
+  },
+  {
+    key: 'resignation',
+    name: 'Exit Management',
+    description: 'Resignations, notice periods & clearance workflows',
+  },
+  {
+    key: 'support',
+    name: 'Employee Helpdesk',
+    description: 'Ticketing, SLA tracking & knowledge base',
+  },
+  {
+    key: 'reports',
+    name: 'Reports & Analytics',
     description: 'Executive dashboards, churn, turnover & heatmaps',
+  },
+  {
+    key: 'organization',
+    name: 'Organization Settings',
+    description: 'Branches, departments & company configuration',
+  },
+  {
+    key: 'settings',
+    name: 'Workspace Settings',
+    description: 'Payroll, holidays, billing & access settings',
+  },
+  {
+    key: 'audit',
+    name: 'Audit Logs',
+    description: 'Security-relevant action audit trail',
+  },
+  {
+    key: 'outsource',
+    name: 'Outsource Management',
+    description: 'Outsourced staff records & access',
   },
 ];
 

@@ -160,6 +160,8 @@ export default function Logo({
         <div className={cn("font-black tracking-tight", cfg.text)}>
           <span className="text-[#0066B2] dark:text-[#38BDF8]">Globiz</span>
           <span className="text-[#F7941D]">Hr</span>
+          {/* Registered trademark notice — superscript TM on the wordmark */}
+          <span className="align-top text-[0.45em] font-semibold leading-none opacity-80 ml-px">™</span>
         </div>
         {showTagline && (
           <span className={cn("text-muted-foreground font-medium tracking-tight mt-0.5", cfg.tagline)}>

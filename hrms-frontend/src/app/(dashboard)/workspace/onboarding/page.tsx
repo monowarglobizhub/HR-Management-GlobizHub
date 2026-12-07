@@ -43,6 +43,7 @@ import {
   DialogFooter,
 } from "@/components/ui/dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { ComingSoonStrip } from "@/components/common/ComingSoon";
 import Link from "next/link";
 
 interface OnboardingTask {
@@ -381,6 +382,14 @@ export default function OnboardingPage() {
           </div>
         )}
       </div>
+
+      {/* OCR Assistant cross-link: document verification preview (v3.9.6) */}
+      <ComingSoonStrip
+        title="OCR document verification"
+        description="PAN/Aadhaar/IFSC/GSTIN checksum validation is live in the OCR Assistant today — scanned-document extraction and liveness verification ship next."
+        href="/workspace/ocr"
+        hrefLabel="Open OCR Assistant"
+      />
 
       {/* Navigation Tabs */}
       <Tabs
