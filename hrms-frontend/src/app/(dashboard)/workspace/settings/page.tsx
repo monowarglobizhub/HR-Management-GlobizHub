@@ -753,44 +753,48 @@ export default function SettingsPage() {
       </div>
 
       <Tabs defaultValue="general" className="w-full">
-        <TabsList className="flex flex-row overflow-x-auto max-w-full w-full justify-start gap-1 p-1.5 bg-card border-0 dark:border dark:border-hairline dark:border-separator rounded-[14px] apple-shadow-card lg:grid lg:grid-cols-11 lg:h-auto whitespace-nowrap scrollbar-none flex-nowrap h-auto shrink-0">
-          <TabsTrigger value="general" className="flex-none flex-shrink-0 min-w-0 px-4 py-2.5 text-xs sm:text-sm">
+        {/* v3.9.10: was lg:grid lg:grid-cols-11 + whitespace-nowrap — fixed-width
+            columns (~100px) were narrower than labels like "Organization", so
+            each tab's content spilled into the next cell and painted over it.
+            A wrapping flex row keeps every tab fully visible at any width. */}
+        <TabsList className="flex flex-row flex-wrap max-w-full w-full justify-start gap-1 p-1.5 bg-card border-0 dark:border dark:border-hairline dark:border-separator rounded-[14px] apple-shadow-card">
+          <TabsTrigger value="general" className="flex-none whitespace-nowrap px-4 py-2.5 text-xs sm:text-sm">
             <Building className="mr-1.5 h-4 w-4 shrink-0" /> General
           </TabsTrigger>
-          <TabsTrigger value="branding" className="flex-none flex-shrink-0 min-w-0 px-4 py-2.5 text-xs sm:text-sm">
+          <TabsTrigger value="branding" className="flex-none whitespace-nowrap px-4 py-2.5 text-xs sm:text-sm">
             <Sparkles className="mr-1.5 h-4 w-4 shrink-0" /> Branding
           </TabsTrigger>
-          <TabsTrigger value="organization" className="flex-none flex-shrink-0 min-w-0 px-4 py-2.5 text-xs sm:text-sm">
+          <TabsTrigger value="organization" className="flex-none whitespace-nowrap px-4 py-2.5 text-xs sm:text-sm">
             <Network className="mr-1.5 h-4 w-4 shrink-0" /> Organization
           </TabsTrigger>
-          <TabsTrigger value="attendance" className="flex-none flex-shrink-0 min-w-0 px-4 py-2.5 text-xs sm:text-sm">
+          <TabsTrigger value="attendance" className="flex-none whitespace-nowrap px-4 py-2.5 text-xs sm:text-sm">
             <MapPin className="mr-1.5 h-4 w-4 shrink-0" /> Attendance
           </TabsTrigger>
-          <TabsTrigger value="shifts" className="flex-none flex-shrink-0 min-w-0 px-4 py-2.5 text-xs sm:text-sm">
+          <TabsTrigger value="shifts" className="flex-none whitespace-nowrap px-4 py-2.5 text-xs sm:text-sm">
             <Clock className="mr-1.5 h-4 w-4 shrink-0" /> Shifts
           </TabsTrigger>
-          <TabsTrigger value="leaves" className="flex-none flex-shrink-0 min-w-0 px-4 py-2.5 text-xs sm:text-sm">
+          <TabsTrigger value="leaves" className="flex-none whitespace-nowrap px-4 py-2.5 text-xs sm:text-sm">
             <Wifi className="mr-1.5 h-4 w-4 shrink-0" /> Leaves
           </TabsTrigger>
-          <TabsTrigger value="payroll" className="flex-none flex-shrink-0 min-w-0 px-4 py-2.5 text-xs sm:text-sm">
+          <TabsTrigger value="payroll" className="flex-none whitespace-nowrap px-4 py-2.5 text-xs sm:text-sm">
             <Banknote className="mr-1.5 h-4 w-4 shrink-0" /> Payroll
           </TabsTrigger>
-          <TabsTrigger value="security" className="flex-none flex-shrink-0 min-w-0 px-4 py-2.5 text-xs sm:text-sm">
+          <TabsTrigger value="security" className="flex-none whitespace-nowrap px-4 py-2.5 text-xs sm:text-sm">
             <Shield className="mr-1.5 h-4 w-4 shrink-0" /> Security
           </TabsTrigger>
           {canManageEmail && (
-            <TabsTrigger value="email" className="flex-none flex-shrink-0 min-w-0 px-4 py-2.5 text-xs sm:text-sm">
+            <TabsTrigger value="email" className="flex-none whitespace-nowrap px-4 py-2.5 text-xs sm:text-sm">
               <Mail className="mr-1.5 h-4 w-4 shrink-0" /> Email
             </TabsTrigger>
           )}
           {canManageDataImport && (
-            <TabsTrigger value="import" className="flex-none flex-shrink-0 min-w-0 px-4 py-2.5 text-xs sm:text-sm">
+            <TabsTrigger value="import" className="flex-none whitespace-nowrap px-4 py-2.5 text-xs sm:text-sm">
               <Database className="mr-1.5 h-4 w-4 shrink-0" /> Data Import
             </TabsTrigger>
           )}
           <Link
             href="/workspace/settings/billing"
-            className="flex-none flex-shrink-0 min-w-0 px-4 py-2.5 text-xs sm:text-sm inline-flex items-center justify-center font-medium rounded-lg text-muted-foreground hover:text-foreground hover:bg-muted/50 transition-colors"
+            className="flex-none whitespace-nowrap min-w-0 px-4 py-2.5 text-xs sm:text-sm inline-flex items-center justify-center font-medium rounded-lg text-muted-foreground hover:text-foreground hover:bg-muted/50 transition-colors"
           >
             <CreditCard className="mr-1.5 h-4 w-4 shrink-0 text-violet-500" /> Billing
           </Link>

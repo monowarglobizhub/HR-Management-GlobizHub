@@ -19,6 +19,7 @@ import {
   Settings2,
   Pencil,
   Trash2,
+  Building2,
 } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
