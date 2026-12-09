@@ -45,6 +45,10 @@ export const organizationApi = {
     allowedRadiusMeters?: number | null;
     isHeadquarters?: boolean;
     headEmployeeId?: string | null;
+    // v3.9.9: per-branch attendance network policy
+    wifiSsids?: string[];
+    officeIpAddress?: string | null;
+    isIpRestrictionOn?: boolean;
   }): Promise<Branch> => {
     const res = await api.post("/organization/branches", data);
     return res.data;
@@ -59,6 +63,9 @@ export const organizationApi = {
       allowedRadiusMeters?: number | null;
       isHeadquarters?: boolean;
       headEmployeeId?: string | null;
+      wifiSsids?: string[];
+      officeIpAddress?: string | null;
+      isIpRestrictionOn?: boolean;
     }
   ): Promise<Branch> => {
     const res = await api.patch(`/organization/branches/${id}`, data);
@@ -106,10 +113,6 @@ export const organizationApi = {
   // Subscription & Billing (Tenant Self-Service)
   getSubscriptionOverview: async (): Promise<any> => {
     const res = await api.get("/organization/subscription");
-    return res.data;
-  },
-  getInvoices: async (): Promise<any[]> => {
-    const res = await api.get("/organization/billing/invoices");
     return res.data;
   },
   getInvoiceById: async (id: string): Promise<any> => {

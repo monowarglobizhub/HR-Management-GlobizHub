@@ -13,6 +13,7 @@ import {
   BadRequestException,
   ForbiddenException,
 } from '@nestjs/common';
+import { RequirePlanModule } from '../platform/subscriptions/guards/module-entitlement.guard';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { DocumentService } from './document.service';
 import { S3Service } from '../s3/s3.service';
@@ -26,6 +27,7 @@ import { UpdateDocumentStatusDto } from './dto/update-document-status.dto';
 import { EditDocumentDto } from './dto/edit-document.dto';
 
 @Controller('documents')
+@RequirePlanModule('documents')
 @UseGuards(AuthGuard)
 export class DocumentController {
   constructor(

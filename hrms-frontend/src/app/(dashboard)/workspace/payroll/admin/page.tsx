@@ -28,6 +28,7 @@ import {
   UserMinus,
   Check,
   X,
+  Gift,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -58,13 +59,22 @@ import {
 import { TableSkeleton } from "@/components/skeletons";
 import { Badge } from "@/components/ui/badge";
 import { generatePayslipPdf, generateTablePdf, downloadPdf, loadLogoDataUrl } from "@/lib/pdf";
+import { SectionCard, twoCol } from "@/components/ui/kit";
+import { AreaTrend, DonutChart, compact } from "@/components/ui/charts";
 import { usePdfBranding } from "@/lib/use-pdf-branding";
 import { getCompanyCurrency, useCurrency } from "@/lib/currency";
 import BatchPayrollPanel from "@/components/payroll/BatchPayrollPanel";
 import { ComingSoonStrip } from "@/components/common/ComingSoon";
 
+// Month names for the statutory Register of Wages (Excel) download filename
+const MONTH_LABELS = [
+  "January", "February", "March", "April", "May", "June",
+  "July", "August", "September", "October", "November", "December",
+];
+
 export default function HRPayrollDashboard() {
   const queryClient = useQueryClient();
+
   // v3.9.8: branding for payslip PDFs (logo, office address, powered-by)
   const branding = usePdfBranding();
 
@@ -76,6 +86,13 @@ export default function HRPayrollDashboard() {
   const [selectedYear, setSelectedYear] = useState(
     currentDate.getFullYear().toString(),
   );
+
+  // v3.13.0: graphical payroll insights (12-month trend + department split)
+  const { data: insights } = useQuery({
+    queryKey: ["payrollInsights", selectedYear],
+    queryFn: () => payrollApi.insights(Number(selectedYear)),
+  });
+
 
   // State for the Payslip View Modal
   const [selectedPayslip, setSelectedPayslip] = useState<any>(null);
@@ -263,6 +280,12 @@ export default function HRPayrollDashboard() {
       },
       earnings: pickEntries(bd.earnings, earningLabels),
       deductions: pickEntries(bd.deductions, deductionLabels),
+      employerContribs: {
+        epfEr: Number(emp.salaryStructure?.pfContribution ?? 0) || undefined,
+        eps: Number(emp.salaryStructure?.pfContribution ?? 0) ? Math.round(Number(emp.salaryStructure.pfContribution) * 8.33 / 12) : undefined,
+        edli: Number(emp.salaryStructure?.basicSalary ?? 0) ? Math.round(Math.min(Number(emp.salaryStructure.basicSalary), 25000) * 0.005) : undefined,
+        esicEr: Number(emp.salaryStructure) && (Number(payslip.basicPay ?? 0) + Number(payslip.allowances ?? 0)) <= 21000 ? Math.ceil((Number(payslip.basicPay ?? 0) + Number(payslip.allowances ?? 0)) * 0.0325) : undefined,
+      },
       grossEarnings: Number(bd.earnings?.total ?? (Number(payslip.basicPay ?? 0) + Number(payslip.allowances ?? 0))),
       totalDeductions: Number(bd.deductions?.total ?? payslip.deductions ?? 0),
       netSalary: Number(payslip.netSalary ?? 0),
@@ -745,6 +768,40 @@ export default function HRPayrollDashboard() {
               <Download className="w-3.5 h-3.5 mr-1.5 text-emerald-600" /> Salary Sheet (ECR)
             </Button>
 
+            {/* STATUTORY REGISTER OF WAGES (EXCEL) — mirrors the business payroll template */}
+            <Button
+              variant="outline"
+              className="h-9 text-slate-700 border-slate-200 hover:border-emerald-300 hover:bg-emerald-50/50 text-xs font-semibold cursor-pointer"
+              onClick={async () => {
+                try {
+                  const res = await payrollApi.getSalaryRegisterXlsx(Number(selectedMonth), Number(selectedYear));
+                  const url = window.URL.createObjectURL(new Blob([res.data], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }));
+                  const link = document.createElement("a");
+                  const monthName = MONTH_LABELS[Number(selectedMonth) - 1] || selectedMonth;
+                  link.href = url;
+                  link.setAttribute("download", `Payroll_Register_${monthName}_${selectedYear}.xlsx`);
+                  document.body.appendChild(link);
+                  link.click();
+                  link.remove();
+                  window.URL.revokeObjectURL(url);
+                } catch (err: any) {
+                  let msg = "No payroll records found for this period. Please process payroll first.";
+                  if (err.response?.data instanceof Blob) {
+                    try {
+                      const text = await err.response.data.text();
+                      const parsed = JSON.parse(text);
+                      if (parsed.message) msg = parsed.message;
+                    } catch {}
+                  } else if (err.response?.data?.message) {
+                    msg = err.response.data.message;
+                  }
+                  alert(msg);
+                }
+              }}
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5 mr-1.5 text-emerald-600" /> Register (Excel)
+            </Button>
+
             {/* ACCOUNTING JOURNAL VOUCHER (JV) EXPORT */}
             <Button
               variant="outline"
@@ -832,6 +889,48 @@ export default function HRPayrollDashboard() {
             >
               <UserMinus className="w-3.5 h-3.5 mr-1.5" /> F&F Settlement
             </Button>
+
+            {/* PAYROLL INSIGHTS — v3.13.0: graphical year overview */}
+            <div className="w-full basis-full">
+              <SectionCard
+                title={`Payroll Insights — ${selectedYear}`}
+                subtitle="Net payout trend, department-wise cost split and YTD totals (generated payroll only)"
+              >
+                {insights ? (
+                  <div className={twoCol}>
+                    <div>
+                      <p className="mb-2 text-xs font-semibold text-slate-600">
+                        Net payout by month (₹) · peak month {insights.totals.peakMonth}
+                      </p>
+                      <AreaTrend
+                        data={insights.monthly.map((m: any) => ({ label: m.label, value: m.net }))}
+                        format={compact}
+                      />
+                    </div>
+                    <div>
+                      <p className="mb-2 text-xs font-semibold text-slate-600">Department-wise net cost (YTD)</p>
+                      <DonutChart
+                        data={insights.byDepartment.map((d: any) => ({ label: d.name, value: d.total }))}
+                        format={compact}
+                        centerValue={compact(insights.totals.ytdNet)}
+                        centerLabel="YTD net"
+                      />
+                    </div>
+                  </div>
+                ) : (
+                  <p className="text-xs text-slate-400">Loading insights…</p>
+                )}
+              </SectionCard>
+            </div>
+
+            {/* GRATUITY (INDIA) — v3.15.0: moved to its own page
+                (/workspace/payroll/gratuity); quick link kept here */}
+            <Link
+              href="/workspace/payroll/gratuity"
+              className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-3 text-xs sm:text-sm font-semibold text-amber-800 shadow-xs hover:bg-amber-100"
+            >
+              <Gift className="w-4 h-4" /> Open Gratuity
+            </Link>
 
             {/* NEW SET SALARY BUTTON (MODIFIED & RESPONSIVE) */}
             <Dialog

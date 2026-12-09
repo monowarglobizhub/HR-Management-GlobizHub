@@ -2,7 +2,7 @@
 
 import api, { API_BASE_URL } from "@/lib/api";
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import axios from "axios";
 import { CheckSquare, Plus, Loader2, Calendar, ClipboardList, Clock, CheckCircle2, User, Play, ListTodo, Building2, Users2, Briefcase } from "lucide-react";
@@ -17,6 +17,8 @@ import { TableSkeleton } from "@/components/skeletons";
 import { useViewMode } from "@/context/ViewModeContext";
 import { organizationApi } from "@/lib/api/organization";
 import { designationsApi } from "@/lib/api/designations";
+import { btn, PageHeader, SectionCard, StatCard, statsGrid } from "@/components/ui/kit";
+import { DonutChart, HBars } from "@/components/ui/charts";
 
 // v3.9.9: a task can target a specific employee, an entire branch, a
 // department or a designation — everyone in the target group sees it under
@@ -202,6 +204,30 @@ export default function TasksPage() {
     (taskForm.assigneeType === "DEPARTMENT" && !!taskForm.departmentId) ||
     (taskForm.assigneeType === "DESIGNATION" && !!taskForm.designationId);
 
+  // v3.14.0: task insights derived from the already-loaded task lists
+  const isOverdue = (t: any) =>
+    !!t.dueDate && t.status !== "COMPLETED" && new Date(t.dueDate).getTime() < Date.now();
+
+  const myStats = useMemo(() => {
+    const tasks = myTasks || [];
+    return {
+      open: tasks.filter((t: any) => t.status === "PENDING").length,
+      inProgress: tasks.filter((t: any) => t.status === "IN_PROGRESS").length,
+      completed: tasks.filter((t: any) => t.status === "COMPLETED").length,
+      overdue: tasks.filter(isOverdue).length,
+    };
+  }, [myTasks]);
+
+  const companyStats = useMemo(() => {
+    const tasks = companyTasks || [];
+    const count = (s: string) => tasks.filter((t: any) => t.status === s).length;
+    return [
+      { label: "pending", value: count("PENDING") },
+      { label: "in progress", value: count("IN_PROGRESS") },
+      { label: "completed", value: count("COMPLETED") },
+    ];
+  }, [companyTasks]);
+
   if (loadingProfile || loadingMyTasks || (isAdmin && loadingCompanyTasks)) {
     return (
       <div className="p-8 max-w-6xl mx-auto">
@@ -212,18 +238,14 @@ export default function TasksPage() {
 
   return (
     <div className="p-8 max-w-6xl mx-auto space-y-8 font-sans">
-      <div className="flex justify-between items-center">
-        <div>
-          <h1 className="text-3xl font-bold text-slate-900 flex items-center">
-            <CheckSquare className="w-8 h-8 mr-3 text-indigo-600" /> Tasks Dashboard
-          </h1>
-          <p className="text-slate-500 mt-1">Manage, assign, and track workspace operations.</p>
-        </div>
-
-        {isAdmin && (
+      <PageHeader
+        icon={CheckSquare}
+        title="Tasks Dashboard"
+        description="Manage, assign, and track workspace operations."
+        actions={isAdmin && (
           <Dialog open={isAssignOpen} onOpenChange={setIsAssignOpen}>
-            <DialogTrigger className="inline-flex items-center justify-center rounded-xl text-sm font-semibold transition-colors bg-primary hover:bg-primary/90 text-primary-foreground h-10 px-4 py-2 shadow-sm">
-              <Plus className="w-4 h-4 mr-2" /> Assign Task
+            <DialogTrigger className={btn.primary}>
+              <Plus className="w-4 h-4" /> Assign Task
             </DialogTrigger>
             <DialogContent className="bg-card rounded-2xl">
               <DialogHeader>
@@ -361,6 +383,38 @@ export default function TasksPage() {
             </DialogContent>
           </Dialog>
         )}
+      />
+
+      {/* Task insights (v3.14.0) — derived from the loaded task lists */}
+      <div className="space-y-4">
+        <div className={statsGrid}>
+          <StatCard icon={ListTodo} label="My open tasks" value={String(myStats.open + myStats.inProgress)} hint={`${myStats.inProgress} in progress`} />
+          <StatCard icon={Clock} label="My overdue" value={String(myStats.overdue)} hint="past due date" tone={myStats.overdue > 0 ? "rose" : "slate"} />
+          <StatCard icon={CheckCircle2} label="My completed" value={String(myStats.completed)} tone="emerald" />
+          {isAdmin && (
+            <StatCard icon={ClipboardList} label="Company roster" value={String((companyTasks || []).length)} hint={`${companyStats[2].value} completed`} tone="violet" />
+          )}
+        </div>
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+          {(myTasks || []).length > 0 && (
+            <SectionCard title="My tasks by status" subtitle="Your current workload">
+              <DonutChart
+                data={[
+                  { label: "Pending", value: myStats.open },
+                  { label: "In progress", value: myStats.inProgress },
+                  { label: "Completed", value: myStats.completed },
+                ].filter((d) => d.value > 0)}
+                centerValue={String(myStats.open + myStats.inProgress)}
+                centerLabel="open"
+              />
+            </SectionCard>
+          )}
+          {isAdmin && (companyTasks || []).length > 0 && (
+            <SectionCard title="Company roster by status" subtitle={`${(companyTasks || []).length} task(s) across the company`}>
+              <HBars data={companyStats} />
+            </SectionCard>
+          )}
+        </div>
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">

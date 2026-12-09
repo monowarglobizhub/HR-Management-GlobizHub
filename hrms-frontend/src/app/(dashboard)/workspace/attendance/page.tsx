@@ -1,7 +1,8 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useSearchParams } from "next/navigation";
 import { attendanceApi, adminAttendanceApi } from "@/lib/api/attendance";
 import {
   CalendarClock,
@@ -10,6 +11,7 @@ import {
   Search,
   Users,
   UserCheck,
+  UserX,
   AlertCircle,
   FileSpreadsheet,
   CheckCircle,
@@ -23,6 +25,16 @@ import {
   CalendarDays,
   Wrench,
   RotateCcw,
+  MapPinned,
+  Activity,
+  BarChart3,
+  Filter,
+  Moon,
+  X,
+  History,
+  Loader2,
+  AlarmClock,
+  Timer,
 } from "lucide-react";
 import {
   Card,
@@ -55,6 +67,10 @@ import { TableSkeleton } from "@/components/skeletons";
 import { EmptyState } from "@/components/ui/empty-state";
 import { useModulePermission } from "@/context/PermissionContext";
 import { useToast } from "@/components/ToastProvider";
+import { FieldApprovalsCard } from "@/components/dashboard/FieldApprovalsCard";
+import { useViewMode } from "@/context/ViewModeContext";
+import { StatCard, StatusChip, SectionCard, statsGrid, DataTableShell, th, td } from "@/components/ui/kit";
+import { BarChart, CHART_COLORS } from "@/components/ui/charts";
 import Link from "next/link";
 
 // Status Badge with Apple HIG styling
@@ -82,6 +98,14 @@ const getStatusBadge = (status: string) => {
       return <Badge variant="secondary">Shift Given</Badge>;
     case "PROXY_SHIFT_SWAP":
       return <Badge variant="default">Proxy Present</Badge>;
+    case "PENDING":
+      return (
+        <Badge className="bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300 border-amber-200">
+          Pending approval
+        </Badge>
+      );
+    case "REJECTED":
+      return <Badge variant="destructive">Rejected</Badge>;
     default:
       return <Badge variant="outline">{status}</Badge>;
   }
@@ -117,11 +141,16 @@ const getVerificationBadge = (method?: string | null) => {
   }
 };
 
+// Clock punch times render as h:mm AM/PM in the viewer's (tenant) timezone.
+// No punch (absent / leave / not yet clocked out) reads as "—".
 const formatTime = (dateString?: string | null) => {
-  if (!dateString) return "--:--";
-  return new Date(dateString).toLocaleTimeString([], {
-    hour: "2-digit",
+  if (!dateString) return "—";
+  const date = new Date(dateString);
+  if (isNaN(date.getTime())) return "—";
+  return date.toLocaleTimeString("en-US", {
+    hour: "numeric",
     minute: "2-digit",
+    hour12: true,
   });
 };
 
@@ -131,6 +160,17 @@ export default function AttendanceHubPage() {
   const canEdit = useModulePermission("attendance", "edit");
   const canView = useModulePermission("attendance", "view");
   const isPrivileged = canEdit || canView;
+  const { user } = useViewMode();
+  const searchParams = useSearchParams();
+
+  // FIELD / DEPUTATION APPROVALS: visible to HR Heads / Owners / Super Admins
+  // and Managers (the backend scopes Managers to the department they head).
+  const canReviewFieldAttendance =
+    isPrivileged &&
+    (!user ||
+      ["HR_HEAD", "OWNER", "SUPER_ADMIN", "MANAGER"].includes(
+        String(user.role || "")
+      ));
 
   // Tabs state
   const [activeTab, setActiveTab] = useState(isPrivileged ? "register" : "personal");
@@ -142,6 +182,17 @@ export default function AttendanceHubPage() {
   const [selectedDepartment, setSelectedDepartment] = useState<string>("");
   const [selectedStatus, setSelectedStatus] = useState<string>("ALL");
   const [searchTerm, setSearchTerm] = useState<string>("");
+
+  // CROSS-LINK from Schedules ("On Shift Now" → "View attendance"):
+  // /workspace/attendance?date=YYYY-MM-DD&shift=<shiftId> opens the register
+  // on that day prefilters to the employees assigned that shift (client-side
+  // filter of the loaded rows) and highlights them.
+  const [shiftFilter, setShiftFilter] = useState<string>("");
+  useEffect(() => {
+    const dateParam = searchParams.get("date");
+    if (dateParam) setSelectedDate(dateParam);
+    setShiftFilter(searchParams.get("shift") || "");
+  }, [searchParams]);
 
   // Regularization Dialog State
   const [isRegularizeOpen, setIsRegularizeOpen] = useState(false);
@@ -164,6 +215,15 @@ export default function AttendanceHubPage() {
   const [reissueRecord, setReissueRecord] = useState<any>(null);
   const [reissueReason, setReissueReason] = useState("");
   const [reissueError, setReissueError] = useState("");
+
+  // Correction audit trail (History) dialog state
+  const [historyRecord, setHistoryRecord] = useState<any>(null);
+  const [historyRows, setHistoryRows] = useState<any[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
+
+  // Fix dialog mode: "replace" = admin manual set (POST /attendance/admin/manual),
+  // "edit" = in-place edit of the existing record (PATCH /attendance/admin/records/:id)
+  const [fixMode, setFixMode] = useState<"replace" | "edit">("replace");
 
   // 1. Fetch Personal Attendance History (My Attendance)
   const {
@@ -203,6 +263,59 @@ export default function AttendanceHubPage() {
       }),
     enabled: isPrivileged,
   });
+
+  // 3b. "On duty now" totals from the schedules live roster (CEO cross-link:
+  // shift management and attendance correlate). Fails soft when the viewer
+  // lacks schedule.view permission — the tile simply shows "—".
+  const { data: onShiftNow } = useQuery({
+    queryKey: ["onShiftNowTotals"],
+    queryFn: async () => {
+      try {
+        return await attendanceApi.getOnShiftNow();
+      } catch {
+        return null;
+      }
+    },
+    enabled: isPrivileged,
+    refetchInterval: 60000,
+    staleTime: 30000,
+  });
+
+  // 3c. Per-day attendance intensity (last 14 days) for the insight strip
+  // chart — attendance % per day = (present + late) ÷ records marked.
+  const { data: intensity } = useQuery({
+    queryKey: ["attendanceIntensity", 14],
+    queryFn: () =>
+      attendanceApi.getWorkingIntensity({ scope: "company", days: 14 }),
+    enabled: isPrivileged,
+    retry: false,
+  });
+
+  // 3d. v3.18.0 — Monthly late-coming summary (admin): GET /attendance/late-summary
+  // ?month=&year= → [{ employeeId, employeeName, employeeCode, lateDays,
+  // totalLateMinutes, worstLateMinutes }]. Month/year follow the register's
+  // selected date. Fails soft — the card shows an "unavailable" note instead.
+  const lateMonth = Number(selectedDate.slice(5, 7));
+  const lateYear = Number(selectedDate.slice(0, 4));
+  const { data: lateSummary, isLoading: lateSummaryLoading } = useQuery({
+    queryKey: ["attendanceLateSummary", lateMonth, lateYear],
+    queryFn: async () => {
+      try {
+        const data = await attendanceApi.getLateSummary(lateMonth, lateYear);
+        return Array.isArray(data) ? data : [];
+      } catch {
+        return null;
+      }
+    },
+    enabled: isPrivileged,
+  });
+
+  const lateRows: any[] = Array.isArray(lateSummary) ? lateSummary : [];
+  const lateTotals = {
+    days: lateRows.reduce((s, r) => s + (Number(r.lateDays) || 0), 0),
+    minutes: lateRows.reduce((s, r) => s + (Number(r.totalLateMinutes) || 0), 0),
+    repeatOffenders: lateRows.filter((r) => (Number(r.lateDays) || 0) >= 3).length,
+  };
 
   // 4. Regularization Mutation
   const regularizeMutation = useMutation({
@@ -309,11 +422,65 @@ export default function AttendanceHubPage() {
     },
   });
 
+  // Admin: in-place edit of an existing attendance record (PATCH /attendance/admin/records/:id)
+  const editFixMutation = useMutation({
+    mutationFn: async (payload: {
+      id: string;
+      checkInTime?: string;
+      checkOutTime?: string;
+      status?: string;
+      reason: string;
+    }) =>
+      adminAttendanceApi.updateAttendance(payload.id, {
+        checkInTime: payload.checkInTime,
+        checkOutTime: payload.checkOutTime,
+        status: payload.status,
+        reason: payload.reason,
+      }),
+    onSuccess: (data: any) => {
+      queryClient.invalidateQueries({ queryKey: ["companyAttendanceRecords"] });
+      setFixError("");
+      setFixRecord(null);
+      setFixReason("");
+      setFixMode("replace");
+      toast({
+        title: "Record edited",
+        description: data?.message || "The attendance record was updated in place.",
+        variant: "success",
+      });
+    },
+    onError: (err: any) => {
+      setFixError(
+        err.response?.data?.message || "Failed to edit the attendance record."
+      );
+    },
+  });
+
+  // Admin: correction audit trail for one employee (GET /attendance/admin/audit/:employeeId)
+  const openHistory = async (record: any) => {
+    setHistoryRecord(record);
+    setHistoryRows([]);
+    setHistoryLoading(true);
+    try {
+      const d: any = await adminAttendanceApi.auditTrail(record.employeeId);
+      setHistoryRows(Array.isArray(d) ? d : d?.entries ?? d?.items ?? d?.data ?? []);
+    } catch (err: any) {
+      toast({
+        title: "Could not load audit trail",
+        description: err?.response?.data?.message ?? err?.message,
+        variant: "destructive",
+      });
+    } finally {
+      setHistoryLoading(false);
+    }
+  };
+
   const openFixDialog = (record: any) => {
     setFixError("");
     setFixRecord(record);
     setFixStatus("AUTO");
     setFixReason("");
+    setFixMode("replace");
     setFixCheckIn(
       record.checkInTime
         ? new Date(record.checkInTime).toLocaleTimeString("en-GB", {
@@ -346,14 +513,21 @@ export default function AttendanceHubPage() {
     const checkOutIso = fixCheckOut
       ? `${selectedDate}T${fixCheckOut}:00`
       : undefined;
-    fixMutation.mutate({
-      employeeId: fixRecord.employeeId,
-      date: selectedDate,
+    const common = {
       checkInTime: fixStatus === "ABSENT" || fixStatus === "ON_LEAVE" ? undefined : checkInIso,
       checkOutTime: fixStatus === "ABSENT" || fixStatus === "ON_LEAVE" ? undefined : checkOutIso,
       status: fixStatus === "AUTO" ? undefined : fixStatus,
       reason: fixReason.trim(),
-    });
+    };
+    if (fixMode === "edit" && fixRecord?.id && !String(fixRecord.id).startsWith("virt-")) {
+      editFixMutation.mutate({ id: String(fixRecord.id), ...common });
+    } else {
+      fixMutation.mutate({
+        employeeId: fixRecord.employeeId,
+        date: selectedDate,
+        ...common,
+      });
+    }
   };
 
   const handleReissueSubmit = () => {
@@ -391,6 +565,47 @@ export default function AttendanceHubPage() {
     }
   };
 
+  // 5b. Export the monthly attendance workbook (Excel) for the register's
+  // month — GET /attendance/report-xlsx?month=&year= streamed as a Blob.
+  const [exportingExcel, setExportingExcel] = useState(false);
+  const handleExportExcel = async () => {
+    setExportingExcel(true);
+    try {
+      const month = Number(selectedDate.slice(5, 7));
+      const year = Number(selectedDate.slice(0, 4));
+      const res = await adminAttendanceApi.getReportXlsx(month, year);
+      const monthName = new Date(year, month - 1, 1).toLocaleString("en-US", {
+        month: "long",
+      });
+      const url = window.URL.createObjectURL(
+        new Blob([res.data], {
+          type:
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        })
+      );
+      const link = document.createElement("a");
+      link.href = url;
+      link.setAttribute("download", `Attendance-${monthName}-${year}.xlsx`);
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.URL.revokeObjectURL(url);
+    } catch (err: any) {
+      toast({
+        title: "Excel export failed",
+        description:
+          err?.response?.status === 404
+            ? "The monthly workbook service is not available yet."
+            : err?.response?.data?.message ||
+              "Could not download the attendance Excel report.",
+        variant: "destructive",
+      });
+      console.error("Excel export failed", err);
+    } finally {
+      setExportingExcel(false);
+    }
+  };
+
   // Date stepper
   const handleStepDay = (days: number) => {
     const current = new Date(selectedDate);
@@ -406,6 +621,31 @@ export default function AttendanceHubPage() {
         .filter((d: string) => d && d !== "Unassigned")
     )
   );
+
+  // ── Shift-aware register derivation ────────────────────────────────────────
+  // Client-side prefilter for the ?shift=<shiftId> cross-link: rows carry the
+  // employee's assigned shift for the day (shiftId / shiftName / shiftTime
+  // joined from the Schedule roster by the backend).
+  const allRecords: any[] = companyData?.records || [];
+  const filteredRecords = shiftFilter
+    ? allRecords.filter((r) => r.shiftId === shiftFilter)
+    : allRecords;
+  const activeShiftRecord = shiftFilter
+    ? allRecords.find((r: any) => r.shiftId === shiftFilter)
+    : null;
+  const activeShiftName = activeShiftRecord?.shiftName || "selected shift";
+  const activeShiftTime = activeShiftRecord?.shiftTime || null;
+
+  // Attendance % by day for the insight strip (present + late ÷ marked).
+  const attendanceSeries = ((intensity?.series as any[]) || [])
+    .slice(-14)
+    .filter((d) => (d.present || 0) + (d.late || 0) + (d.absent || 0) > 0)
+    .map((d) => ({
+      label: `${Number(d.date.slice(8, 10))}/${Number(d.date.slice(5, 7))}`,
+      value: Math.round(
+        ((d.present + d.late) / (d.present + d.late + d.absent)) * 100
+      ),
+    }));
 
   return (
     <div className="max-w-[1300px] mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 space-y-6">
@@ -430,6 +670,27 @@ export default function AttendanceHubPage() {
             <CalendarDays className="w-4 h-4 text-primary" />
             Request Regularization
           </Button>
+
+          {isPrivileged && (
+            <Button
+              onClick={handleExportExcel}
+              disabled={exportingExcel}
+              variant="outline"
+              className="flex items-center gap-1.5 shadow-sm"
+              title={`Download the monthly attendance workbook for ${new Date(
+                Number(selectedDate.slice(0, 4)),
+                Number(selectedDate.slice(5, 7)) - 1,
+                1
+              ).toLocaleString("en-US", { month: "long", year: "numeric" })}`}
+            >
+              {exportingExcel ? (
+                <Loader2 className="w-4 h-4 animate-spin text-primary" />
+              ) : (
+                <FileSpreadsheet className="w-4 h-4 text-emerald-600" />
+              )}
+              Export Excel
+            </Button>
+          )}
 
           {isPrivileged && (
             <Button
@@ -463,6 +724,12 @@ export default function AttendanceHubPage() {
               Pending Approvals
             </TabsTrigger>
           )}
+          {canReviewFieldAttendance && (
+            <TabsTrigger value="field-approvals" className="flex items-center gap-2 rounded-lg font-medium text-sm">
+              <MapPinned className="w-4 h-4" />
+              Field Approvals
+            </TabsTrigger>
+          )}
         </TabsList>
 
         {/* ========================================================================= */}
@@ -470,6 +737,160 @@ export default function AttendanceHubPage() {
         {/* ========================================================================= */}
         {isPrivileged && (
           <TabsContent value="register" className="space-y-6">
+            {/* SHIFT ↔ ATTENDANCE INSIGHT STRIP (CEO cross-link): live roster
+                totals from /schedules/on-shift-now + attendance % by day. */}
+            <SectionCard
+              title="Shift & attendance insights"
+              icon={BarChart3}
+              subtitle="Today's shift roster and attendance, connected live — late arrivals are measured against each employee's assigned shift start"
+            >
+              <div className={statsGrid}>
+                <StatCard
+                  label="Present today"
+                  value={companyData?.stats?.present ?? "—"}
+                  hint="incl. late & proxy clock-ins"
+                  icon={UserCheck}
+                  tone="emerald"
+                />
+                <StatCard
+                  label="Absent"
+                  value={companyData?.stats?.absent ?? "—"}
+                  hint="no clock-in record for the day"
+                  icon={UserX}
+                  tone="rose"
+                />
+                <StatCard
+                  label="Late arrivals"
+                  value={companyData?.stats?.late ?? "—"}
+                  hint="checked in past shift start + grace"
+                  icon={AlertCircle}
+                  tone="amber"
+                />
+                <StatCard
+                  label="On duty now"
+                  value={onShiftNow ? onShiftNow.totalOnDutyEmployees : "—"}
+                  hint={
+                    onShiftNow
+                      ? `across ${onShiftNow.totalShifts} scheduled shift${onShiftNow.totalShifts === 1 ? "" : "s"}`
+                      : "from the live shift roster"
+                  }
+                  icon={Activity}
+                  tone="indigo"
+                />
+              </div>
+              {attendanceSeries.length > 0 && (
+                <div className="mt-4 border-t border-slate-100 pt-3">
+                  <div className="mb-2 flex items-center justify-between">
+                    <p className="text-xs font-semibold text-slate-700">
+                      Attendance % by day (last 14 active days)
+                    </p>
+                    <p className="text-[11px] text-slate-400">
+                      (present + late) ÷ records marked
+                    </p>
+                  </div>
+                  <BarChart
+                    data={attendanceSeries}
+                    height={110}
+                    color={CHART_COLORS[1]}
+                    format={(n: number) => `${n}%`}
+                  />
+                </div>
+              )}
+            </SectionCard>
+
+            {/* v3.18.0 — LATE COMING MONTH SUMMARY (admin view) */}
+            <SectionCard
+              title="Late coming"
+              subtitle={`Monthly summary for ${new Date(lateYear, lateMonth - 1, 1).toLocaleString("en-US", { month: "long", year: "numeric" })} — lateness is measured against each employee's shift start`}
+              icon={AlarmClock}
+            >
+              {lateSummaryLoading ? (
+                <div className="flex items-center justify-center py-6 text-sm text-slate-400">
+                  <Loader2 className="mr-2 h-4 w-4 animate-spin" /> Loading late-coming summary…
+                </div>
+              ) : lateRows.length === 0 ? (
+                <div className="py-6 text-center">
+                  <AlarmClock className="mx-auto mb-2 h-9 w-9 text-slate-300" />
+                  <p className="text-sm font-semibold text-slate-700">
+                    {lateSummary === null
+                      ? "Late-coming summary is unavailable right now"
+                      : "No late arrivals recorded this month"}
+                  </p>
+                  <p className="mt-1 text-xs text-slate-400">
+                    {lateSummary === null
+                      ? "The summary service did not respond — try again shortly."
+                      : "On-time starts across the register month — nothing to review."}
+                  </p>
+                </div>
+              ) : (
+                <>
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                    <StatCard
+                      label="Total late days"
+                      value={lateTotals.days}
+                      hint="sum across all employees"
+                      icon={AlarmClock}
+                      tone="amber"
+                    />
+                    <StatCard
+                      label="Total late minutes"
+                      value={lateTotals.minutes}
+                      hint="minutes past shift start"
+                      icon={Timer}
+                      tone="rose"
+                    />
+                    <StatCard
+                      label="Late ≥ 3 days"
+                      value={lateTotals.repeatOffenders}
+                      hint="employees to watch this month"
+                      icon={Users}
+                      tone="indigo"
+                    />
+                  </div>
+                  <div className="mt-4">
+                    <DataTableShell>
+                      <thead>
+                        <tr>
+                          <th className={th}>Employee</th>
+                          <th className={th}>Code</th>
+                          <th className={`${th} text-right`}>Late Days</th>
+                          <th className={`${th} text-right`}>Total Minutes</th>
+                          <th className={`${th} text-right`}>Worst</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {lateRows.map((row: any) => (
+                          <tr key={row.employeeId} className="hover:bg-slate-50/70">
+                            <td className={`${td} font-semibold text-slate-900`}>
+                              {row.employeeName || "—"}
+                            </td>
+                            <td className={`${td} font-mono text-xs text-slate-500`}>
+                              {row.employeeCode || "—"}
+                            </td>
+                            <td className={`${td} text-right tabular-nums`}>
+                              <span
+                                className={
+                                  (Number(row.lateDays) || 0) >= 3
+                                    ? "font-bold text-amber-700"
+                                    : "text-slate-700"
+                                }
+                              >
+                                {row.lateDays ?? 0}
+                              </span>
+                            </td>
+                            <td className={`${td} text-right tabular-nums`}>{row.totalLateMinutes ?? 0}</td>
+                            <td className={`${td} text-right tabular-nums text-rose-600`}>
+                              {row.worstLateMinutes ?? 0}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </DataTableShell>
+                  </div>
+                </>
+              )}
+            </SectionCard>
+
             {/* KPI Cards Row */}
             <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
               <Card className="bg-card shadow-sm border-border/60">
@@ -619,6 +1040,7 @@ export default function AttendanceHubPage() {
                     <option value="HALF_DAY">Half-Day</option>
                     <option value="ABSENT">Absent</option>
                     <option value="ON_LEAVE">On Leave</option>
+                    <option value="PENDING">Pending Approval (Field)</option>
                   </select>
 
                   <Button
@@ -634,6 +1056,32 @@ export default function AttendanceHubPage() {
               </CardContent>
             </Card>
 
+            {/* SHIFT FILTER BANNER (cross-link from Schedules "On Shift Now") */}
+            {shiftFilter && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-200 bg-indigo-50/70 px-4 py-2.5">
+                <div className="flex items-center gap-2 text-xs text-indigo-900">
+                  <Filter className="h-3.5 w-3.5 shrink-0" />
+                  <span>
+                    Showing attendance for shift{" "}
+                    <strong className="font-semibold">{activeShiftName}</strong>
+                    {activeShiftTime ? (
+                      <span className="tabular-nums"> · {activeShiftTime}</span>
+                    ) : null}{" "}
+                    — {filteredRecords.length} employee
+                    {filteredRecords.length === 1 ? "" : "s"}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShiftFilter("")}
+                  className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-white px-2 py-1 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-50"
+                >
+                  <X className="h-3 w-3" />
+                  Show all shifts
+                </button>
+              </div>
+            )}
+
             {/* Daily Register Table */}
             <Card className="shadow-sm border-border/60">
               <CardContent className="p-0">
@@ -646,23 +1094,28 @@ export default function AttendanceHubPage() {
                       showAvatar={true}
                     />
                   </div>
-                ) : companyData?.records?.length === 0 ? (
+                ) : companyData?.records?.length === 0 || (shiftFilter && filteredRecords.length === 0) ? (
                   <EmptyState
-                    icon={Users}
-                    title="No Attendance Records"
-                    description="No employees matched your current date or filter criteria."
+                    icon={shiftFilter ? Filter : Users}
+                    title={shiftFilter ? "No Employees On This Shift" : "No Attendance Records"}
+                    description={
+                      shiftFilter
+                        ? "No employees are assigned to this shift on the selected date, or they are outside the current filters."
+                        : "No employees matched your current date or filter criteria."
+                    }
                   />
                 ) : (
                   <div className="overflow-x-auto">
-                    <Table className="min-w-[950px]">
+                    <Table className="min-w-[1080px]">
                       <TableHeader>
                         <TableRow>
                           <TableHead>Employee</TableHead>
                           <TableHead>Department & Role</TableHead>
                           <TableHead>Branch</TableHead>
+                          <TableHead>Assigned Shift</TableHead>
                           <TableHead>Status</TableHead>
-                          <TableHead>Check In</TableHead>
-                          <TableHead>Check Out</TableHead>
+                          <TableHead>Clock In</TableHead>
+                          <TableHead>Clock Out</TableHead>
                           <TableHead>Work Hours</TableHead>
                           <TableHead>Overtime</TableHead>
                           <TableHead>Verification</TableHead>
@@ -670,8 +1123,15 @@ export default function AttendanceHubPage() {
                         </TableRow>
                       </TableHeader>
                       <TableBody>
-                        {companyData?.records?.map((record: any) => (
-                          <TableRow key={record.id} className="hover:bg-muted/40">
+                        {filteredRecords.map((record: any) => (
+                          <TableRow
+                            key={record.id}
+                            className={
+                              shiftFilter && record.shiftId === shiftFilter
+                                ? "bg-indigo-50/50 hover:bg-indigo-50"
+                                : "hover:bg-muted/40"
+                            }
+                          >
                             {/* Employee Info */}
                             <TableCell>
                               <div className="flex items-center gap-3">
@@ -711,16 +1171,53 @@ export default function AttendanceHubPage() {
                               </Badge>
                             </TableCell>
 
+                            {/* Assigned Shift (CEO cross-link: shifts ↔ attendance) */}
+                            <TableCell>
+                              {record.isDayOff ? (
+                                <StatusChip tone="neutral">Day Off</StatusChip>
+                              ) : record.shiftId ? (
+                                <div
+                                  className="flex flex-col items-start gap-0.5"
+                                  title={`${record.shiftName} (${record.shiftTime || "—"})`}
+                                >
+                                  <StatusChip
+                                    tone={record.shiftIsNightShift ? "violet" : "info"}
+                                  >
+                                    {record.shiftIsNightShift && (
+                                      <Moon className="h-3 w-3" />
+                                    )}
+                                    {record.shiftName}
+                                  </StatusChip>
+                                  {record.shiftTime && (
+                                    <span className="text-[10px] tabular-nums text-slate-400">
+                                      {record.shiftTime}
+                                    </span>
+                                  )}
+                                </div>
+                              ) : (
+                                <span className="text-xs text-slate-400">
+                                  {record.shiftName || "Standard"}
+                                </span>
+                              )}
+                            </TableCell>
+
                             {/* Status Badge */}
                             <TableCell>{getStatusBadge(record.status)}</TableCell>
 
-                            {/* Punch In */}
+                            {/* Punch In — v3.18.0: "(+Xm late)" suffix when lateMinutes > 0 */}
                             <TableCell className="tabular-nums text-sm text-foreground">
                               {formatTime(record.checkInTime)}
+                              {record.isLate && record.lateMinutes ? (
+                                <span
+                                  className="ml-1.5 whitespace-nowrap text-[10px] font-semibold text-amber-600"
+                                  title={`Checked in ${record.lateMinutes} min after shift start (${record.shiftStartTime || "09:00"})`}
+                                >
+                                  (+{record.lateMinutes}m late)
+                                </span>
+                              ) : null}
                             </TableCell>
 
-                            {/* Punch Out */}
-                            <TableCell className="tabular-nums text-sm text-foreground">
+                            {/* Punch Out */}                            <TableCell className="tabular-nums text-sm text-foreground">
                               {formatTime(record.checkOutTime)}
                             </TableCell>
 
@@ -746,6 +1243,16 @@ export default function AttendanceHubPage() {
                             {canEdit && (
                               <TableCell className="text-right">
                                 <div className="flex justify-end gap-1.5">
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    className="h-8 px-2.5 text-xs"
+                                    onClick={() => openHistory(record)}
+                                    title="Correction audit trail for this employee"
+                                  >
+                                    <History className="w-3.5 h-3.5 mr-1" />
+                                    History
+                                  </Button>
                                   <Button
                                     size="sm"
                                     variant="outline"
@@ -802,6 +1309,26 @@ export default function AttendanceHubPage() {
               </DialogDescription>
             </DialogHeader>
             <div className="space-y-3 py-1">
+              {fixRecord?.id && !String(fixRecord.id).startsWith("virt-") && (
+                <div className="flex gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setFixMode("replace")}
+                    className={`flex-1 rounded-md border px-2 py-1.5 text-xs font-medium ${fixMode === "replace" ? "border-primary bg-primary/10 text-primary" : "border-border text-muted-foreground"}`}
+                    title="Recreate the day's record from scratch (POST /attendance/admin/manual)"
+                  >
+                    Set / replace record
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setFixMode("edit")}
+                    className={`flex-1 rounded-md border px-2 py-1.5 text-xs font-medium ${fixMode === "edit" ? "border-primary bg-primary/10 text-primary" : "border-border text-muted-foreground"}`}
+                    title="Edit this existing record in place (PATCH /attendance/admin/records/:id)"
+                  >
+                    Edit record
+                  </button>
+                </div>
+              )}
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="text-xs font-medium text-muted-foreground">
@@ -932,6 +1459,67 @@ export default function AttendanceHubPage() {
           </DialogContent>
         </Dialog>
 
+        {/* ADMIN: CORRECTION AUDIT TRAIL (HISTORY) DIALOG */}
+        <Dialog open={historyRecord !== null} onOpenChange={(o) => !o && setHistoryRecord(null)}>
+          <DialogContent className="sm:max-w-lg max-h-[85vh] overflow-y-auto">
+            <DialogHeader>
+              <DialogTitle className="flex items-center gap-2">
+                <History className="w-4 h-4 text-primary" />
+                Correction history — {historyRecord?.name}
+              </DialogTitle>
+              <DialogDescription>
+                Audit trail of corrections made to this employee&apos;s attendance — who changed what and when.
+              </DialogDescription>
+            </DialogHeader>
+            <div className="space-y-2 py-1">
+              {historyLoading ? (
+                <div className="flex justify-center py-8">
+                  <Loader2 className="w-5 h-5 animate-spin text-primary" />
+                </div>
+              ) : historyRows.length === 0 ? (
+                <p className="py-6 text-center text-sm text-muted-foreground">
+                  No corrections recorded for this employee yet.
+                </p>
+              ) : (
+                <ul className="space-y-1.5">
+                  {historyRows.map((h: any, i: number) => {
+                    const when = h.at || h.createdAt || h.changedAt || h.timestamp;
+                    const changeText =
+                      h.change ||
+                      h.description ||
+                      h.details ||
+                      h.reason ||
+                      (h.previous !== undefined || h.after !== undefined
+                        ? `${JSON.stringify(h.previous ?? h.before ?? null)} → ${JSON.stringify(h.after ?? h.new ?? null)}`
+                        : JSON.stringify(h));
+                    return (
+                      <li key={h.id ?? i} className="rounded-md border px-3 py-2 text-sm">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-medium">
+                            {h.actor?.firstName || h.actorName || h.changedBy || h.by || "Admin"}
+                          </span>
+                          <span className="text-xs text-muted-foreground tabular-nums">
+                            {when && !isNaN(new Date(when).getTime())
+                              ? new Date(when).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" })
+                              : "—"}
+                          </span>
+                        </div>
+                        <p className="mt-0.5 break-words text-xs text-muted-foreground">{changeText}</p>
+                        {h.date ? (
+                          <p className="mt-0.5 text-[11px] text-muted-foreground">For date: {h.date}</p>
+                        ) : null}
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </div>
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setHistoryRecord(null)}>Close</Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+
         {/* ========================================================================= */}
         {/* TAB 2: MY ATTENDANCE (PERSONAL 30-DAY LOG) */}
         {/* ========================================================================= */}
@@ -944,7 +1532,13 @@ export default function AttendanceHubPage() {
                   Today's Status
                 </span>
                 <div className="mt-2">
-                  {getStatusBadge(myStats?.todayStatus || "PENDING")}
+                  {myStats?.todayFieldApprovalStatus === "PENDING" ? (
+                    getStatusBadge("PENDING")
+                  ) : myStats?.todayStatus ? (
+                    getStatusBadge(myStats.todayStatus)
+                  ) : (
+                    <Badge variant="outline">Not Clocked In</Badge>
+                  )}
                 </div>
               </CardContent>
             </Card>
@@ -1023,8 +1617,8 @@ export default function AttendanceHubPage() {
                         <TableHead>Date</TableHead>
                         <TableHead>Shift</TableHead>
                         <TableHead>Status</TableHead>
-                        <TableHead>Check In</TableHead>
-                        <TableHead>Check Out</TableHead>
+                        <TableHead>Clock In</TableHead>
+                        <TableHead>Clock Out</TableHead>
                         <TableHead className="text-right">Total Hours</TableHead>
                       </TableRow>
                     </TableHeader>
@@ -1114,6 +1708,15 @@ export default function AttendanceHubPage() {
                 </Link>
               </CardContent>
             </Card>
+          </TabsContent>
+        )}
+
+        {/* ========================================================================= */}
+        {/* TAB 4: FIELD / DEPUTATION ATTENDANCE APPROVALS */}
+        {/* ========================================================================= */}
+        {canReviewFieldAttendance && (
+          <TabsContent value="field-approvals" className="space-y-6">
+            <FieldApprovalsCard />
           </TabsContent>
         )}
       </Tabs>

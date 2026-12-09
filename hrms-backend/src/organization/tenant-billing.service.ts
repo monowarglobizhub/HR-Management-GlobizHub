@@ -13,7 +13,14 @@ import { PlatformSettingsService } from '../platform/settings/platform-settings.
 import { RazorpayService } from '../platform/billing/razorpay.service';
 import { PlatformBillingService } from '../platform/billing/platform-billing.service';
 import { SubscriptionGuard } from '../platform/subscriptions/guards/subscription.guard';
-import { FREEMIUM_CORE_MODULES } from '../platform/subscriptions/module-registry';
+import {
+  FREEMIUM_CORE_MODULES,
+  MODULE_REGISTRY,
+  PLAN_TIER_LADDER,
+  TIER_DEFAULT_MODULES,
+  tierDefaultSet,
+  resolveEffectiveModules,
+} from '../platform/subscriptions/module-registry';
 import { computeGst } from '../common/gst';
 import { renderTaxInvoicePdf } from '../common/pdf/tax-invoice-pdf';
 import { loadLogoBuffer, loadGlobizhrLogo } from '../common/pdf/pdf.util';
@@ -59,9 +66,15 @@ export class TenantBillingService {
    * Effective module availability for the tenant's plan — used by the
    * frontend to filter navigation and show upgrade prompts.
    * Order: org overrides > plan entitlements > tier defaults.
+   *
+   * v3.14: returns an entry for EVERY canonical registry key (sidebar key)
+   * plus all legacy stored keys, merging stored plan modules with the
+   * registry so newly added modules never come back undefined. Also returns
+   * the full registry (names/descriptions/groups) additively so any page can
+   * render plan/module details.
    */
   async getCompanyModules(companyId: string) {
-    const [subscription, overrides] = await Promise.all([
+    const [subscription, overrides, ladderPlans] = await Promise.all([
       this.prisma.subscription.findUnique({
         where: { companyId },
         include: { plan: { include: { entitlements: true } } },
@@ -69,6 +82,10 @@ export class TenantBillingService {
       this.prisma.organizationFeatureOverride.findMany({
         where: { companyId },
         select: { moduleKey: true, isEnabled: true },
+      }),
+      this.prisma.platformPlan.findMany({
+        where: { code: { in: [...PLAN_TIER_LADDER] } },
+        select: { code: true, name: true, monthlyPrice: true },
       }),
     ]);
 
@@ -81,7 +98,6 @@ export class TenantBillingService {
     for (const e of plan?.entitlements ?? []) {
       entitlementMap.set(e.moduleKey.toLowerCase(), e.isEnabled);
     }
-    const planHasMatrix = entitlementMap.size > 0;
 
     const freemiumEndsAt = subscription?.freemiumEndsAt ?? null;
     const freemiumActive =
@@ -89,32 +105,46 @@ export class TenantBillingService {
       !!freemiumEndsAt &&
       new Date(freemiumEndsAt) > new Date();
 
-    const allKeys = new Set<string>([
-      ...overrideMap.keys(),
-      ...entitlementMap.keys(),
-      ...FREEMIUM_CORE_MODULES,
-      'payroll',
-      'recruitment',
-      'training',
-      'credentials',
-      'india',
-    ]);
+    // Shared resolver (identical to the ModuleEntitlementGuard): overrides >
+    // plan entitlement rows (canonical or legacy spelling) > tier defaults.
+    const resolved = resolveEffectiveModules({
+      overrideMap,
+      entitlementMap,
+      planCode: plan?.code ?? null,
+      isPaidPlan,
+    });
 
-    const modules = [...allKeys]
+    // Legacy parity: the pre-registry response always carried the statutory
+    // add-on keys below (resolved the historical way: override > row >
+    // plan-matrix default). Registry keys supersede them; these stay so
+    // existing frontends keep seeing them.
+    const planHasMatrix = entitlementMap.size > 0;
+    for (const legacyKey of ['credentials', 'india']) {
+      if (!resolved.has(legacyKey)) {
+        const enabled = overrideMap.has(legacyKey)
+          ? overrideMap.get(legacyKey)!
+          : entitlementMap.has(legacyKey)
+            ? entitlementMap.get(legacyKey)!
+            : planHasMatrix
+              ? false
+              : isPaidPlan || FREEMIUM_CORE_MODULES.has(legacyKey);
+        resolved.set(legacyKey, enabled);
+      }
+    }
+
+    const modules = [...resolved.keys()]
       .sort()
-      .map((key) => {
-        let enabled: boolean;
-        if (overrideMap.has(key)) {
-          enabled = overrideMap.get(key)!;
-        } else if (entitlementMap.has(key)) {
-          enabled = entitlementMap.get(key)!;
-        } else {
-          enabled = planHasMatrix
-            ? false
-            : isPaidPlan || FREEMIUM_CORE_MODULES.has(key);
-        }
-        return { key, enabled };
-      });
+      .map((key) => ({ key, enabled: resolved.get(key)! }));
+
+    // Additive (v3.17): upgrade-prompt details. Deterministic — always derived
+    // from the plan CODE tier defaults (TIER_DEFAULT_MODULES), never from this
+    // org's custom overrides, so the UI and enforcement can never diverge.
+    const planTiers = this.buildPlanTiers(ladderPlans);
+    const nextPlan = this.buildNextPlan(
+      plan?.code ?? null,
+      tierDefaultSet(plan?.code ?? null, isPaidPlan),
+      planTiers,
+    );
 
     return {
       plan: plan
@@ -130,6 +160,113 @@ export class TenantBillingService {
       freemiumEndsAt,
       freemiumActive,
       modules,
+      // Additive: canonical registry with details so the UI can render every
+      // module with name/group/description and its plan availability.
+      registry: MODULE_REGISTRY.map((m) => ({
+        ...m,
+        enabled: resolved.get(m.key) ?? true,
+      })),
+      // Additive: the full ordered plan ladder for upgrade details.
+      planTiers,
+      // Additive: next tier above the current plan (null when already at the
+      // ladder top or on a structural PLAN_TRIAL) with the registry modules
+      // its tier defaults enable over the current tier defaults.
+      nextPlan,
+    };
+  }
+
+  /**
+   * The ordered plan ladder (PLAN_FREE → PLAN_STARTER → PLAN_PRO →
+   * PLAN_ENTERPRISE). Only tiers provisioned in this environment are listed,
+   * always in the fixed ladder order; prices come from the live plan rows.
+   */
+  private buildPlanTiers(
+    ladderPlans: Array<{ code: string; name: string; monthlyPrice: unknown }>,
+  ): Array<{
+    code: string;
+    name: string;
+    monthlyPrice: number;
+    isPaid: boolean;
+  }> {
+    const byCode = new Map(ladderPlans.map((p) => [p.code, p]));
+    return PLAN_TIER_LADDER.filter((code) => byCode.has(code)).map((code) => {
+      const row = byCode.get(code)!;
+      const monthlyPrice = Number(row.monthlyPrice);
+      return {
+        code,
+        name: row.name,
+        monthlyPrice,
+        isPaid: monthlyPrice > 0,
+      };
+    });
+  }
+
+  /**
+   * Next tier ABOVE the current plan in PLAN_TIER_LADDER with `unlocks`:
+   * registry modules disabled under the current tier defaults but enabled
+   * under the next tier's defaults (names from MODULE_REGISTRY, sorted by
+   * group then name). alwaysOn modules are excluded — resolveEffectiveModules
+   * forces them open for every plan, so they can never be part of an unlock.
+   *
+   * PLAN_TRIAL is not purchasable, so it is resolved against its underlying
+   * paid tier: the lowest PAID ladder tier whose tier defaults unlock
+   * anything disabled under the trial's tier defaults. tierDefaultSet
+   * resolves PLAN_TRIAL to the full registry set (TIER_ALL_KEYS, same as the
+   * top tiers), so nothing is left to unlock and this deterministically
+   * yields null — a trial already showcases every module.
+   */
+  private buildNextPlan(
+    planCode: string | null,
+    currentTierSet: ReadonlySet<string>,
+    planTiers: Array<{
+      code: string;
+      name: string;
+      monthlyPrice: number;
+      isPaid: boolean;
+    }>,
+  ) {
+    if (!planCode) return null;
+
+    let nextCode: string | null = null;
+    if (planCode === 'PLAN_TRIAL') {
+      for (const code of PLAN_TIER_LADDER) {
+        if (code === 'PLAN_FREE') continue; // paid tiers only
+        const tierSet = TIER_DEFAULT_MODULES[code];
+        if (!tierSet) continue;
+        const unlocksAnything = MODULE_REGISTRY.some(
+          (m) => !m.alwaysOn && !currentTierSet.has(m.key) && tierSet.has(m.key),
+        );
+        if (unlocksAnything) {
+          nextCode = code;
+          break;
+        }
+      }
+    } else {
+      const ladderIdx = PLAN_TIER_LADDER.indexOf(planCode);
+      if (ladderIdx >= 0 && ladderIdx < PLAN_TIER_LADDER.length - 1) {
+        nextCode = PLAN_TIER_LADDER[ladderIdx + 1];
+      }
+    }
+
+    if (!nextCode) return null;
+    const tier = planTiers.find((t) => t.code === nextCode);
+    if (!tier) return null; // next tier not provisioned in this environment
+
+    const nextTierSet =
+      TIER_DEFAULT_MODULES[nextCode] ?? tierDefaultSet(nextCode, true);
+    const cmp = (x: string, y: string) => (x < y ? -1 : x > y ? 1 : 0);
+    const unlocks = MODULE_REGISTRY.filter(
+      (m) => !m.alwaysOn && !currentTierSet.has(m.key) && nextTierSet.has(m.key),
+    )
+      .sort((a, b) => cmp(a.group, b.group) || cmp(a.name, b.name))
+      .map((m) => ({ key: m.key, name: m.name }));
+
+    return {
+      code: nextCode,
+      name: tier.name,
+      monthlyPrice: tier.monthlyPrice,
+      isPaid: tier.isPaid,
+      unlocks,
     };
   }
 

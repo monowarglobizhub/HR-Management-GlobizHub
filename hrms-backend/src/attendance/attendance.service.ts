@@ -7,13 +7,22 @@ import {
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { NotificationService } from '../notification/notification.service';
+import { AuditService } from '../audit/audit.service';
 import { ClockInDto, ClockOutDto } from './dto/clock-in.dto';
+
+/** Roles allowed to list/decide field attendance approvals (company-wide). */
+export const FIELD_APPROVAL_FULL_ACCESS_ROLES = [
+  'HR_HEAD',
+  'SUPER_ADMIN',
+  'OWNER',
+];
 
 @Injectable()
 export class AttendanceService {
   constructor(
     private prisma: PrismaService,
     private notifications: NotificationService,
+    private audit: AuditService,
   ) {}
 
   // The Haversine Formula to calculate distance in meters
@@ -208,7 +217,10 @@ export class AttendanceService {
       where: { id: employeeId },
       select: {
         isFieldStaff: true,
-        department: { select: { branchId: true } },
+        firstName: true,
+        lastName: true,
+        employeeCode: true,
+        department: { select: { branchId: true, headId: true, name: true } },
       },
     });
     // Field staff may clock in from anywhere when the company opts in —
@@ -217,6 +229,40 @@ export class AttendanceService {
     const fieldStaffExempt =
       settings.fieldStaffUnrestricted === true &&
       employeeRecord?.isFieldStaff === true;
+
+    // FIELD / DEPUTATION ATTENDANCE: an employee is clocking in "from the
+    // field" when they are flagged as field staff OR when they have an
+    // active outsource (deputation) placement at a client. Such clock-ins
+    // are captured with their GPS location but do NOT count as present
+    // until an HR Head / Department Head approves them.
+    const activePlacement = await this.prisma.outsourcePlacement.findFirst({
+      where: {
+        employeeId,
+        companyId,
+        status: 'ACTIVE',
+        OR: [{ endDate: null }, { endDate: { gte: now } }],
+      },
+      include: {
+        client: { select: { id: true, name: true, address: true } },
+      },
+      orderBy: { startDate: 'desc' },
+    });
+    const isFieldClockIn =
+      employeeRecord?.isFieldStaff === true || !!activePlacement;
+    // Deputation point label: explicit dto value wins, else the placement's
+    // client name (with the client's address as extra context when present).
+    const deputationPointLabel =
+      dto.deputationPoint?.trim() ||
+      (activePlacement
+        ? [
+            activePlacement.client?.name,
+            activePlacement.roleAtClient
+              ? `(${activePlacement.roleAtClient})`
+              : null,
+          ]
+            .filter(Boolean)
+            .join(' ')
+        : null);
 
     let branch: {
       id: string;
@@ -298,6 +344,25 @@ export class AttendanceService {
     const gpsTargetLat = branch?.latitude ?? settings.officeLatitude;
     const gpsTargetLng = branch?.longitude ?? settings.officeLongitude;
     const gpsRadius = branch?.allowedRadiusMeters ?? settings.allowedRadiusMeters;
+
+    // FIELD / DEPUTATION: distance of the punch from the expected point
+    // (the branch geofence center, falling back to the company office).
+    // When neither the branch nor the company has coordinates (and the
+    // placement does not provide one), no reference point exists —
+    // distanceFromExpected stays null and no distance check is applied,
+    // but the punch still requires HR/Dept-Head approval.
+    let distanceFromExpected: number | null = null;
+    if (
+      dto.latitude != null &&
+      dto.longitude != null &&
+      gpsTargetLat != null &&
+      gpsTargetLng != null
+    ) {
+      distanceFromExpected = Math.round(
+        this.calculateDistance(gpsTargetLat, gpsTargetLng, dto.latitude, dto.longitude),
+      );
+    }
+
     if (
       fieldStaffExempt &&
       settings.enableGps &&
@@ -352,9 +417,19 @@ export class AttendanceService {
     }
 
     if (!isVerified) {
-      throw new UnauthorizedException(
-        'Attendance Denied: You must be at the office location or connected to the Office Wi-Fi to clock in.',
-      );
+      if (isFieldClockIn) {
+        // FIELD / DEPUTATION: never hard-deny a field punch. The punch (and
+        // its GPS capture) is stored for HR / Dept-Head approval instead.
+        isVerified = true;
+        verificationMethod =
+          dto.latitude != null && dto.longitude != null
+            ? 'GPS'
+            : 'FIELD_UNVERIFIED';
+      } else {
+        throw new UnauthorizedException(
+          'Attendance Denied: You must be at the office location or connected to the Office Wi-Fi to clock in.',
+        );
+      }
     }
 
     // Check for shift assignment overrides for today
@@ -451,11 +526,28 @@ export class AttendanceService {
         where: { id: existingRecord.id },
         data: {
           checkOutTime: null, // Open new active session
-          // Preserve a LATE status resolved by the first clock-in of the day
-          status: existingRecord.isLate ? 'LATE' : 'PRESENT',
+          // Preserve a LATE status resolved by the first clock-in of the day.
+          // FIELD / DEPUTATION: while the day's record awaits approval (or was
+          // rejected), the status must stay PENDING / REJECTED — an extra
+          // session never promotes it to present on its own.
+          status:
+            existingRecord.fieldApprovalStatus === 'PENDING' ||
+            existingRecord.fieldApprovalStatus === 'REJECTED'
+              ? existingRecord.status
+              : existingRecord.isLate
+                ? 'LATE'
+                : 'PRESENT',
           branchId: branch?.id ?? existingRecord.branchId,
           checkInLatitude: dto.latitude ?? existingRecord.checkInLatitude,
           checkInLongitude: dto.longitude ?? existingRecord.checkInLongitude,
+          clockInLatitude: dto.latitude ?? existingRecord.clockInLatitude,
+          clockInLongitude: dto.longitude ?? existingRecord.clockInLongitude,
+          clockInAccuracy: dto.accuracy ?? existingRecord.clockInAccuracy,
+          clockInAddress: dto.address?.trim() || existingRecord.clockInAddress,
+          deputationPoint:
+            deputationPointLabel ?? existingRecord.deputationPoint,
+          distanceFromExpected:
+            distanceFromExpected ?? existingRecord.distanceFromExpected,
         },
         include: {
           branch: { select: { id: true, name: true } },
@@ -466,7 +558,7 @@ export class AttendanceService {
       });
 
       return {
-        message: `Successfully clocked in for session #${newSessionIndex} via ${verificationMethod}${branch ? ` at ${branch.name}` : ''}`,
+        message: `Successfully clocked in for session #${newSessionIndex} via ${verificationMethod}${branch ? ` at ${branch.name}` : ''}${existingRecord.fieldApprovalStatus === 'PENDING' ? ' — field attendance pending HR/Dept Head approval' : ''}`,
         attendance: updatedAttendance,
         session: newSession,
       };
@@ -482,6 +574,10 @@ export class AttendanceService {
       settings.gracePeriodMinutes ?? 15,
     );
 
+    // FIELD / DEPUTATION ATTENDANCE: the punch is captured but does NOT count
+    // as present yet — it awaits HR / Dept-Head acceptance.
+    const fieldApprovalStatus = isFieldClockIn ? 'PENDING' : 'NOT_REQUIRED';
+
     // 7. First clock-in of the day: create attendance record and session #1
     const attendance = await this.prisma.attendance.create({
       data: {
@@ -490,7 +586,7 @@ export class AttendanceService {
         date: today,
         shiftDate: today,
         checkInTime: now,
-        status: lateArrival.isLate ? 'LATE' : 'PRESENT',
+        status: fieldApprovalStatus === 'PENDING' ? 'PENDING' : lateArrival.isLate ? 'LATE' : 'PRESENT',
         isLate: lateArrival.isLate,
         lateMinutes: lateArrival.lateMinutes,
         verificationMethod,
@@ -500,6 +596,13 @@ export class AttendanceService {
         branchId: branch?.id ?? null,
         checkInLatitude: dto.latitude ?? null,
         checkInLongitude: dto.longitude ?? null,
+        clockInLatitude: dto.latitude ?? null,
+        clockInLongitude: dto.longitude ?? null,
+        clockInAccuracy: dto.accuracy ?? null,
+        clockInAddress: dto.address?.trim() || null,
+        deputationPoint: deputationPointLabel,
+        distanceFromExpected,
+        fieldApprovalStatus,
       },
       include: { branch: { select: { id: true, name: true } } },
     });
@@ -527,8 +630,26 @@ export class AttendanceService {
       }).catch(() => undefined);
     }
 
+    // FIELD / DEPUTATION: alert the approvers (HR Heads + the employee's
+    // Department Head) that a field punch awaits their acceptance.
+    if (fieldApprovalStatus === 'PENDING') {
+      await this.notifyFieldClockInApprovers({
+        companyId,
+        employeeId,
+        employeeName: `${employeeRecord?.firstName ?? ''} ${employeeRecord?.lastName ?? ''}`.trim(),
+        employeeCode: employeeRecord?.employeeCode || null,
+        checkInAt: now,
+        timeZone: settings.timeZone || 'UTC',
+        attendanceId: attendance.id,
+        deputationPoint: deputationPointLabel,
+        distanceFromExpected,
+        latitude: dto.latitude ?? null,
+        longitude: dto.longitude ?? null,
+      }).catch(() => undefined);
+    }
+
     return {
-      message: `Successfully clocked in via ${verificationMethod}${branch ? ` at ${branch.name}` : ''}`,
+      message: `Successfully clocked in via ${verificationMethod}${branch ? ` at ${branch.name}` : ''}${fieldApprovalStatus === 'PENDING' ? ' — field attendance pending HR/Dept Head approval' : ''}`,
       attendance,
       session: firstSession,
     };
@@ -630,7 +751,15 @@ export class AttendanceService {
     let isHalfDay = false;
     let finalStatus = record.status;
 
-    if (record.status !== 'PROXY_SHIFT_SWAP') {
+    // FIELD / DEPUTATION: a punch awaiting HR / Dept-Head approval (or one
+    // that was rejected) never becomes present on its own — clock-out only
+    // closes the session and accumulates hours; the approval decision later
+    // recomputes the final status exactly like a normal clock-in.
+    const isFieldApprovalGated =
+      record.fieldApprovalStatus === 'PENDING' ||
+      record.fieldApprovalStatus === 'REJECTED';
+
+    if (record.status !== 'PROXY_SHIFT_SWAP' && !isFieldApprovalGated) {
       if (totalWorkingHours > 0 && totalWorkingHours < minFullDay) {
         finalStatus = 'HALF_DAY';
         isHalfDay = true;
@@ -660,7 +789,9 @@ export class AttendanceService {
     });
 
     return {
-      message: 'Successfully clocked out!',
+      message: isFieldApprovalGated
+        ? 'Successfully clocked out! Field attendance is pending HR/Dept Head approval.'
+        : 'Successfully clocked out!',
       data: updated,
       sessionHours,
       totalWorkingHours,
@@ -856,6 +987,23 @@ export class AttendanceService {
     const attendancePercentage =
       Math.round((presentDays / currentDayOfMonth) * 100) || 0;
 
+    // FIELD / DEPUTATION self-view: expose the approval state of today's
+    // punch, whether the employee is field staff, and their active
+    // outsource placements (so the clock-in UI can offer the deputation
+    // point select).
+    const activePlacements = await this.prisma.outsourcePlacement.findMany({
+      where: {
+        employeeId,
+        companyId,
+        status: 'ACTIVE',
+        OR: [{ endDate: null }, { endDate: { gte: endOfDay } }],
+      },
+      include: {
+        client: { select: { id: true, name: true, address: true } },
+      },
+      orderBy: { startDate: 'desc' },
+    });
+
     return {
       todayStatus: todayRecord ? todayRecord.status : 'PENDING',
 
@@ -868,6 +1016,25 @@ export class AttendanceService {
       presentDays,
       absentDays,
       attendancePercentage,
+
+      // Field / deputation attendance extras
+      todayFieldApprovalStatus: todayRecord?.fieldApprovalStatus ?? null,
+      todayDeputationPoint: todayRecord?.deputationPoint ?? null,
+      todayClockInAddress: todayRecord?.clockInAddress ?? null,
+      todayDistanceFromExpected: todayRecord?.distanceFromExpected ?? null,
+      isFieldStaff:
+        (
+          await this.prisma.employee.findUnique({
+            where: { id: employeeId },
+            select: { isFieldStaff: true },
+          })
+        )?.isFieldStaff ?? false,
+      activePlacements: activePlacements.map((p) => ({
+        id: p.id,
+        clientName: p.client?.name || 'Client',
+        clientAddress: p.client?.address || null,
+        roleAtClient: p.roleAtClient || null,
+      })),
     };
   }
 
@@ -1418,6 +1585,308 @@ export class AttendanceService {
     }
   }
 
+  // ==========================================
+  // FIELD / DEPUTATION ATTENDANCE APPROVALS
+  // Field punches (field staff / outsource deputation placements) are
+  // captured with GPS + deputation point but only count as present once an
+  // HR Head (HR_HEAD / OWNER / SUPER_ADMIN) or the employee's Department
+  // Head (MANAGER heading the employee's department) accepts them.
+  // ==========================================
+
+  /**
+   * Alert HR Heads + the employee's Department Head that a field punch
+   * awaits acceptance. Best-effort — never fails the clock-in.
+   */
+  private async notifyFieldClockInApprovers(params: {
+    companyId: string;
+    employeeId: string;
+    employeeName: string;
+    employeeCode: string | null;
+    checkInAt: Date;
+    timeZone: string;
+    attendanceId: string;
+    deputationPoint: string | null;
+    distanceFromExpected: number | null;
+    latitude: number | null;
+    longitude: number | null;
+  }) {
+    try {
+      const employee = await this.prisma.employee.findUnique({
+        where: { id: params.employeeId },
+        select: { department: { select: { headId: true } } },
+      });
+
+      const timeLabel = this.formatTenantTime(params.checkInAt, params.timeZone);
+      const dateLabel = this.formatTenantDate(params.checkInAt, params.timeZone);
+      const whereLabel = params.deputationPoint
+        ? ` at ${params.deputationPoint}`
+        : params.latitude != null && params.longitude != null
+          ? ` at (${params.latitude.toFixed(5)}, ${params.longitude.toFixed(5)})`
+          : '';
+      const distanceLabel =
+        params.distanceFromExpected != null
+          ? `, ${params.distanceFromExpected}m from expected point`
+          : '';
+      const code = params.employeeCode ? ` (${params.employeeCode})` : '';
+      const message = `${params.employeeName}${code} clocked in from the field at ${timeLabel} on ${dateLabel}${whereLabel}${distanceLabel}. Field attendance must be approved by HR / Dept Head to count as present.`;
+
+      const recipients = new Set<string>();
+      const hrHeads = await this.prisma.employee.findMany({
+        where: { companyId: params.companyId, role: 'HR_HEAD' },
+        select: { id: true },
+      });
+      for (const hr of hrHeads) {
+        if (hr.id !== params.employeeId) recipients.add(hr.id);
+      }
+      const deptHeadId = employee?.department?.headId;
+      if (deptHeadId && deptHeadId !== params.employeeId) {
+        recipients.add(deptHeadId);
+      }
+
+      for (const recipientId of recipients) {
+        await this.notifications.sendInternalNotification(
+          params.companyId,
+          recipientId,
+          'Field attendance needs approval',
+          message,
+          'ATTENDANCE',
+          '/workspace/attendance',
+        );
+      }
+    } catch (err: any) {
+      console.error(
+        '[Attendance] field clock-in notification error:',
+        err?.message,
+      );
+    }
+  }
+
+  /**
+   * List field/deputation attendance punches by approval status.
+   * Scope: HR_HEAD / OWNER / SUPER_ADMIN see the whole company; a MANAGER
+   * sees only punches of employees whose department they head.
+   */
+  async getFieldApprovals(
+    companyId: string,
+    viewer: { id: string; role: string },
+    status?: string,
+  ) {
+    const isFullAccess =
+      FIELD_APPROVAL_FULL_ACCESS_ROLES.includes(viewer.role);
+
+    let employeeScope: Record<string, unknown> | null = null;
+    if (!isFullAccess) {
+      if (viewer.role !== 'MANAGER') {
+        throw new ForbiddenException(
+          'Only an HR Head or a Department Head can view field attendance approvals.',
+        );
+      }
+      // Department head of the employee — Department.headId
+      employeeScope = { department: { headId: viewer.id } };
+    }
+
+    let fieldStatusFilter: any;
+    if (!status || status === 'ALL') {
+      fieldStatusFilter = { in: ['PENDING', 'APPROVED', 'REJECTED'] };
+    } else if (['PENDING', 'APPROVED', 'REJECTED'].includes(status)) {
+      fieldStatusFilter = status;
+    } else {
+      return [];
+    }
+
+    const records = await this.prisma.attendance.findMany({
+      where: {
+        companyId,
+        fieldApprovalStatus: fieldStatusFilter,
+        ...(employeeScope ? { employee: employeeScope } : {}),
+      },
+      include: {
+        employee: {
+          select: {
+            id: true,
+            firstName: true,
+            lastName: true,
+            email: true,
+            profilePhoto: true,
+            employeeCode: true,
+            isFieldStaff: true,
+            department: {
+              select: {
+                id: true,
+                name: true,
+                headId: true,
+                branch: { select: { id: true, name: true } },
+              },
+            },
+          },
+        },
+        branch: { select: { id: true, name: true } },
+        shift: { select: { id: true, name: true } },
+      },
+      orderBy: { createdAt: 'desc' },
+      take: 100,
+    });
+
+    // Enrich with the approver display name (fieldApprovedById is a plain
+    // reference, not a Prisma relation).
+    const approverIds = Array.from(
+      new Set(records.map((r) => r.fieldApprovedById).filter(Boolean)),
+    ) as string[];
+    const approvers = approverIds.length
+      ? await this.prisma.employee.findMany({
+          where: { id: { in: approverIds } },
+          select: { id: true, firstName: true, lastName: true },
+        })
+      : [];
+    const approverNames = new Map(
+      approvers.map((a) => [a.id, `${a.firstName} ${a.lastName}`.trim()]),
+    );
+
+    return records.map((r) => ({
+      ...r,
+      fieldApprovedByName: r.fieldApprovedById
+        ? approverNames.get(r.fieldApprovedById) || null
+        : null,
+    }));
+  }
+
+  /**
+   * Accept (or reject) a field attendance punch. Only HR Heads
+   * (HR_HEAD / OWNER / SUPER_ADMIN) or the employee's Department Head may
+   * decide. On APPROVED the record counts as present exactly like a normal
+   * clock-in; on REJECTED it never counts as present.
+   */
+  async reviewFieldApproval(
+    reviewerId: string,
+    companyId: string,
+    dto: { attendanceId: string; decision: 'APPROVED' | 'REJECTED'; notes?: string },
+  ) {
+    const record = await this.prisma.attendance.findUnique({
+      where: { id: dto.attendanceId },
+      include: {
+        employee: {
+          select: {
+            id: true,
+            firstName: true,
+            lastName: true,
+            employeeCode: true,
+            department: { select: { id: true, name: true, headId: true } },
+          },
+        },
+        branch: { select: { id: true, name: true } },
+      },
+    });
+    if (!record || record.companyId !== companyId) {
+      throw new NotFoundException('Attendance record not found.');
+    }
+    if (record.fieldApprovalStatus === 'NOT_REQUIRED') {
+      throw new BadRequestException(
+        'This attendance record is a normal office clock-in and needs no field approval.',
+      );
+    }
+    if (record.fieldApprovalStatus !== 'PENDING') {
+      throw new BadRequestException(
+        `This field attendance has already been ${record.fieldApprovalStatus.toLowerCase()}.`,
+      );
+    }
+
+    // Authorization: HR head-level roles, or the department head of the
+    // clocked-in employee.
+    const reviewer = await this.prisma.employee.findUnique({
+      where: { id: reviewerId },
+      select: { id: true, role: true, companyId: true },
+    });
+    if (!reviewer || reviewer.companyId !== companyId) {
+      throw new ForbiddenException(
+        'You are not allowed to review field attendance for this organisation.',
+      );
+    }
+    const isFullAccess = FIELD_APPROVAL_FULL_ACCESS_ROLES.includes(
+      reviewer.role,
+    );
+    const isDeptHead = record.employee?.department?.headId === reviewerId;
+    if (!isFullAccess && !(reviewer.role === 'MANAGER' && isDeptHead)) {
+      throw new ForbiddenException(
+        'Only an HR Head or the employee\'s Department Head can decide field attendance.',
+      );
+    }
+
+    // Recompute the final status with the SAME rules as the normal pipeline:
+    // half-day when closed below minimum hours, late when flagged late,
+    // otherwise present. On REJECTED the status never counts as present
+    // anywhere (payroll counts only PRESENT / HALF_DAY).
+    const settings = await this.prisma.companySettings.findUnique({
+      where: { companyId },
+    });
+    const minFullDay = settings?.minimumHoursForFullDay ?? 8.0;
+
+    let newStatus: string;
+    if (dto.decision === 'APPROVED') {
+      newStatus =
+        record.workingHours != null &&
+        record.workingHours > 0 &&
+        record.workingHours < minFullDay
+          ? 'HALF_DAY'
+          : record.isLate
+            ? 'LATE'
+            : 'PRESENT';
+    } else {
+      newStatus = 'REJECTED';
+    }
+
+    const updated = await this.prisma.attendance.update({
+      where: { id: record.id },
+      data: {
+        status: newStatus,
+        isHalfDay: newStatus === 'HALF_DAY',
+        fieldApprovalStatus: dto.decision,
+        fieldApprovedById: reviewerId,
+        fieldApprovedAt: new Date(),
+        fieldApprovalNotes: dto.notes?.trim().slice(0, 500) || null,
+      },
+    });
+
+    // Immutable audit trail via the shared audit service (best-effort).
+    this.audit.logAction(
+      companyId,
+      reviewerId,
+      dto.decision === 'APPROVED' ? 'APPROVE' : 'REJECT',
+      'Attendance',
+      record.id,
+      {
+        status: record.status,
+        fieldApprovalStatus: 'PENDING',
+        deputationPoint: record.deputationPoint,
+      },
+      {
+        status: newStatus,
+        fieldApprovalStatus: dto.decision,
+        notes: dto.notes?.trim() || null,
+        deputationPoint: record.deputationPoint,
+        distanceFromExpected: record.distanceFromExpected,
+      },
+    );
+
+    // Tell the employee the decision (best-effort).
+    await this.notifyEmployee({
+      companyId,
+      employeeId: record.employeeId,
+      title:
+        dto.decision === 'APPROVED'
+          ? 'Field attendance approved'
+          : 'Field attendance rejected',
+      message:
+        dto.decision === 'APPROVED'
+          ? `Your field clock-in on ${record.date.toDateString()} was accepted by HR/Dept Head${dto.notes?.trim() ? `: ${dto.notes.trim()}` : ''}. It now counts as present.`
+          : `Your field clock-in on ${record.date.toDateString()} was rejected by HR/Dept Head${dto.notes?.trim() ? `: ${dto.notes.trim()}` : ''}. It does not count as present.`,
+    }).catch(() => undefined);
+
+    return {
+      message: `Field attendance ${dto.decision.toLowerCase()} for ${record.employee?.firstName ?? ''} ${record.employee?.lastName ?? ''} — status is now ${newStatus.replace('_', ' ')}.`,
+      attendance: updated,
+    };
+  }
+
   private async assertCompanyEmployee(companyId: string, employeeId: string) {
     const employee = await this.prisma.employee.findUnique({
       where: { id: employeeId },
@@ -1814,6 +2283,65 @@ export class AttendanceService {
       leaveMap.set(lv.employeeId, lv);
     });
 
+    // ==========================================
+    // SHIFT-AWARE REGISTER (CEO requirement, 08/12/26: "shift management and
+    // their attendance is correlate"): join each employee's assigned shift for
+    // the target date from the Schedule roster so the register can show the
+    // shift name + time window next to attendance. One grouped query mapped by
+    // employeeId; active swap/proxy overrides replace the scheduled shift
+    // (overrideShiftId === null = shift given away — no shift expected).
+    // ==========================================
+    const registerEmployeeIds = employees.map((e) => e.id);
+    const daySchedules = registerEmployeeIds.length
+      ? await this.prisma.schedule.findMany({
+          where: {
+            companyId,
+            employeeId: { in: registerEmployeeIds },
+            date: { gte: targetDate, lte: endOfDay },
+          },
+          include: { shift: true },
+        })
+      : [];
+    const dayScheduleMap = new Map<string, any>(
+      daySchedules.map((s) => [s.employeeId, s]),
+    );
+
+    const dayOverrides = registerEmployeeIds.length
+      ? await this.prisma.shiftAssignmentOverride.findMany({
+          where: {
+            companyId,
+            employeeId: { in: registerEmployeeIds },
+            date: { gte: targetDate, lte: endOfDay },
+            status: 'ACTIVE',
+          },
+          select: { employeeId: true, overrideShiftId: true },
+        })
+      : [];
+    const dayOverrideMap = new Map<string, string | null>(
+      dayOverrides.map((o) => [o.employeeId, o.overrideShiftId]),
+    );
+
+    // Swap targets may point at a shift no roster row references — load those
+    // templates once so override rows can resolve their shift names.
+    const dayOverrideShiftIds = Array.from(
+      new Set(
+        dayOverrides
+          .map((o) => o.overrideShiftId)
+          .filter(
+            (id): id is string =>
+              !!id && !daySchedules.some((s) => s.shift?.id === id),
+          ),
+      ),
+    );
+    const dayOverrideShifts = dayOverrideShiftIds.length
+      ? await this.prisma.shift.findMany({
+          where: { id: { in: dayOverrideShiftIds }, companyId },
+        })
+      : [];
+    const dayOverrideShiftMap = new Map(
+      dayOverrideShifts.map((s) => [s.id, s]),
+    );
+
     // Merge employee records
     let rows = employees.map((emp) => {
       const att = attendanceMap.get(emp.id);
@@ -1825,6 +2353,18 @@ export class AttendanceService {
       } else if (leave) {
         status = 'ON_LEAVE';
       }
+
+      // Effective assigned shift for the day: active swap/proxy override wins,
+      // then the scheduled roster shift, then the shift stamped on the
+      // attendance record (clock-in fallback), else null.
+      const overrideShiftId = dayOverrideMap.get(emp.id);
+      const daySchedule = dayScheduleMap.get(emp.id);
+      const effectiveShift =
+        overrideShiftId !== undefined
+          ? overrideShiftId
+            ? dayOverrideShiftMap.get(overrideShiftId) || null
+            : null // shift given away via swap
+          : daySchedule?.shift || att?.shift || null;
 
       return {
         id: att ? att.id : `virt-${emp.id}`,
@@ -1846,9 +2386,36 @@ export class AttendanceService {
         overtimeHours: att?.overtimeHours ?? 0,
         isLate: att?.isLate ?? false,
         isHalfDay: att?.isHalfDay ?? false,
+        lateMinutes: att?.lateMinutes ?? null,
         verificationMethod: att?.verificationMethod || 'NONE',
-        shiftName: att?.shift?.name || 'Standard',
+        // Shift-aware register fields (additive). shiftName now reflects the
+        // day's roster assignment (swap override → schedule → attendance
+        // punch), preserving the previous 'Standard' fallback when no shift
+        // assignment exists anywhere.
+        shiftId: effectiveShift?.id ?? null,
+        shiftName: effectiveShift?.name || att?.shift?.name || 'Standard',
+        shiftTime: effectiveShift
+          ? `${effectiveShift.startTime} - ${effectiveShift.endTime}`
+          : null,
+        shiftStartTime: effectiveShift?.startTime ?? null,
+        shiftEndTime: effectiveShift?.endTime ?? null,
+        shiftIsNightShift: effectiveShift?.isNightShift ?? false,
+        shiftSource:
+          overrideShiftId !== undefined
+            ? 'OVERRIDE'
+            : daySchedule
+              ? 'SCHEDULE'
+              : att?.shift
+                ? 'ATTENDANCE'
+                : 'NONE',
+        isDayOff:
+          overrideShiftId === null || (daySchedule?.isDayOff ?? false),
         status,
+        // Field / deputation context for the register UI
+        fieldApprovalStatus: att?.fieldApprovalStatus || 'NOT_REQUIRED',
+        deputationPoint: att?.deputationPoint || null,
+        distanceFromExpected: att?.distanceFromExpected ?? null,
+        clockInAddress: att?.clockInAddress || null,
         leaveType: leave?.type || null,
       };
     });
@@ -1879,6 +2446,10 @@ export class AttendanceService {
         .length,
       absent: rows.filter((r) => r.status === 'ABSENT').length,
       onLeave: rows.filter((r) => r.status === 'ON_LEAVE').length,
+      // Field / deputation punches awaiting HR / Dept-Head acceptance
+      pendingFieldApproval: rows.filter(
+        (r) => r.fieldApprovalStatus === 'PENDING',
+      ).length,
     };
 
     // Filter by status if requested
@@ -2169,6 +2740,85 @@ export class AttendanceService {
     }
 
     return '\uFEFF' + csvRows.join('\r\n');
+  }
+
+  /**
+   * Per-employee late-coming SUMMARY for one month (frontend surface for the
+   * "No late coming information is shown" complaint): every active employee
+   * with { lateDays, totalLateMinutes, worstLateMinutes } — zeros included so
+   * the UI can render the full roster. Builds on getLateReport so the late
+   * definition (status LATE / isLate flag, shift + grace aware) stays the same.
+   */
+  async getLateSummary(
+    companyId: string,
+    month?: number,
+    year?: number,
+    branchId?: string,
+  ) {
+    const report = await this.getLateReport(companyId, month, year, branchId);
+
+    const employees = await this.prisma.employee.findMany({
+      where: {
+        companyId,
+        employmentStatus: { not: 'TERMINATED' },
+        ...(branchId ? { department: { branchId } } : {}),
+      },
+      select: {
+        id: true,
+        firstName: true,
+        lastName: true,
+        employeeCode: true,
+        designation: { select: { name: true } },
+        department: { select: { name: true, branch: { select: { name: true } } } },
+      },
+      orderBy: [{ firstName: 'asc' }, { lastName: 'asc' }],
+    });
+
+    const lateByEmp = new Map(
+      report.rows.map((row: any) => [row.employeeId, row]),
+    );
+
+    const rows = employees
+      .map((emp) => {
+        const late = lateByEmp.get(emp.id);
+        const worstLateMinutes = late
+          ? late.incidents.reduce(
+              (worst: number, i: any) => Math.max(worst, i.lateMinutes ?? 0),
+              0,
+            )
+          : 0;
+        return {
+          employeeId: emp.id,
+          employeeCode: emp.employeeCode || emp.id.slice(0, 8),
+          name: `${emp.firstName} ${emp.lastName}`.trim(),
+          designation: emp.designation?.name || 'Unassigned',
+          department: emp.department?.name || 'Unassigned',
+          branch: emp.department?.branch?.name || 'Unassigned',
+          lateDays: late?.lateCount ?? 0,
+          totalLateMinutes: late?.totalLateMinutes ?? 0,
+          worstLateMinutes,
+          habitualLate: (late?.lateCount ?? 0) >= 5,
+        };
+      })
+      .sort(
+        (a, b) =>
+          b.lateDays - a.lateDays ||
+          b.totalLateMinutes - a.totalLateMinutes ||
+          a.name.localeCompare(b.name),
+      );
+
+    return {
+      month: report.month,
+      year: report.year,
+      rows,
+      summary: {
+        employeesTracked: rows.length,
+        employeesWithLates: rows.filter((r) => r.lateDays > 0).length,
+        totalLateIncidents: rows.reduce((s, r) => s + r.lateDays, 0),
+        totalLateMinutes: rows.reduce((s, r) => s + r.totalLateMinutes, 0),
+        worstLateMinutes: rows.reduce((s, r) => Math.max(s, r.worstLateMinutes), 0),
+      },
+    };
   }
 
   // ==========================================

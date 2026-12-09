@@ -23,6 +23,8 @@ import {
   ShieldAlert,
 } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
+import { SectionCard } from "@/components/ui/kit";
+import { DonutChart, HBars } from "@/components/ui/charts";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -113,6 +115,7 @@ function AppraisalPageInner() {
   const isConsole = isAdmin || isManager;
 
   const [loading, setLoading] = useState(true);
+  const [myLoading, setMyLoading] = useState(true);
   const [cycles, setCycles] = useState<AppraisalCycle[]>([]);
   const [activeCycleId, setActiveCycleId] = useState<string | null>(null);
   const [stats, setStats] = useState<CycleStats | null>(null);
@@ -166,6 +169,11 @@ function AppraisalPageInner() {
     effectiveDate: string;
     bonusAmount: string;
   } | null>(null);
+  const [outcomeEdit, setOutcomeEdit] = useState<{
+    id: string;
+    status: string;
+    description: string;
+  } | null>(null);
   const [showFeedbackAbout, setShowFeedbackAbout] = useState<{
     name: string;
     data: FeedbackSummary;
@@ -197,6 +205,7 @@ function AppraisalPageInner() {
   const loadCycleData = useCallback(async () => {
     if (!activeCycleId) return;
     const jobs: Promise<any>[] = [];
+    setMyLoading(true);
     if (isConsole) {
       jobs.push(
         appraisalApi.stats(activeCycleId).then(setStats).catch(() => setStats(null)),
@@ -210,6 +219,7 @@ function AppraisalPageInner() {
       jobs.push(appraisalApi.feedbackTargets(activeCycleId).then(setTargets).catch(() => setTargets([])));
     }
     await Promise.all(jobs);
+    setMyLoading(false);
   }, [activeCycleId, isConsole, activeCycle?.status]);
 
   useEffect(() => {
@@ -260,8 +270,14 @@ function AppraisalPageInner() {
 
   const cycleAction = async (id: string, action: "activate" | "reviewStage" | "complete" | "cancel" | "deleteCycle") => {
     if (action === "deleteCycle" && !confirm("Delete this cycle? Only drafts/cancelled can be deleted.")) return;
+    if (action === "cancel" && !confirm("Cancel this cycle? In-flight reviews will be stopped.")) return;
+    if (action === "complete" && !confirm("Complete this cycle? Reviews become final.")) return;
     try {
-      await (appraisalApi as any)[action](id);
+      if (action === "activate") await appraisalApi.activate(id);
+      else if (action === "reviewStage") await appraisalApi.reviewStage(id);
+      else if (action === "complete") await appraisalApi.complete(id);
+      else if (action === "cancel") await appraisalApi.cancel(id);
+      else await appraisalApi.deleteCycle(id);
       toast({ title: `Cycle ${action.replace("Stage", " stage").replace("Cycle", " deleted")}` });
       await load();
     } catch (e: any) {
@@ -414,6 +430,43 @@ function AppraisalPageInner() {
     }
   };
 
+  const deleteGoal = async (goal: AppraisalGoal) => {
+    if (!confirm(`Delete goal "${goal.title}"? This cannot be undone.`)) return;
+    try {
+      await appraisalApi.deleteGoal(goal.id);
+      toast({ title: "Goal deleted" });
+      loadCycleData();
+    } catch (e: any) {
+      toast({
+        title: "Could not delete goal",
+        description: e?.response?.data?.message ?? e?.message,
+        variant: "destructive",
+      });
+    }
+  };
+
+  const submitOutcomeUpdate = async () => {
+    if (!outcomeEdit) return;
+    setBusy(true);
+    try {
+      await appraisalApi.updateOutcome(outcomeEdit.id, {
+        status: outcomeEdit.status,
+        description: outcomeEdit.description || undefined,
+      });
+      toast({ title: "Outcome updated" });
+      setOutcomeEdit(null);
+      loadCycleData();
+    } catch (e: any) {
+      toast({
+        title: "Could not update outcome",
+        description: e?.response?.data?.message ?? e?.message,
+        variant: "destructive",
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const submitSelfReview = async () => {
     const review = myData?.review;
     if (!review) return;
@@ -505,9 +558,15 @@ function AppraisalPageInner() {
               <Target className="h-5 w-5 text-primary" />
             </div>
             <div>
-              <h1 className="text-xl font-semibold tracking-tight">Performance Management</h1>
+              {/* v3.16.0: employees get a clean "My Performance" header instead
+                  of the admin console title */}
+              <h1 className="text-xl font-semibold tracking-tight">
+                {isConsole ? "Performance Management" : "My Performance"}
+              </h1>
               <p className="text-sm text-muted-foreground">
-                Goals, reviews, 360 feedback and outcomes
+                {isConsole
+                  ? "Goals, reviews, 360 feedback and outcomes"
+                  : "Your goals, self review, manager rating and peer feedback"}
               </p>
             </div>
           </div>
@@ -532,13 +591,16 @@ function AppraisalPageInner() {
           </div>
         </div>
 
-        {/* AI Studio cross-links: goal suggestions + calibration preview (v3.9.6) */}
-        <ComingSoonStrip
-          title="AI goal & KRA suggestions + calibration toolkit"
-          description="SMART goal suggestions per department/seniority, plus a 9-box calibration and bell-curve normalisation workspace — both preview in AI Studio today."
-          href="/workspace/ai"
-          hrefLabel="Open AI Studio"
-        />
+        {/* AI Studio cross-links: goal suggestions + calibration preview (v3.9.6)
+            v3.16.0: admins only — AI Studio is no longer an employee surface */}
+        {isAdmin && (
+          <ComingSoonStrip
+            title="AI goal & KRA suggestions + calibration toolkit"
+            description="SMART goal suggestions per department/seniority, plus a 9-box calibration and bell-curve normalisation workspace — both preview in AI Studio today."
+            href="/workspace/ai"
+            hrefLabel="Open AI Studio"
+          />
+        )}
 
         {cycles.length === 0 ? (
           <Card>
@@ -619,6 +681,43 @@ function AppraisalPageInner() {
                 <StatCard icon={<CheckCircle2 className="h-4 w-4 text-emerald-600" />} label="Completion" value={`${stats.completionRate}%`} />
                 <StatCard icon={<Star className="h-4 w-4 text-amber-500" />} label="Avg manager rating" value={stats.averageManagerRating != null ? `${stats.averageManagerRating} / 5` : "—"} />
                 <StatCard icon={<BarChart3 className="h-4 w-4 text-purple-600" />} label="Avg final rating" value={stats.averageFinalRating != null ? `${stats.averageFinalRating} / 5` : "—"} />
+              </div>
+            )}
+
+            {/* v3.16.0: employee "My Performance" score summary — employees see
+                their own scores (self / manager / final / peer avg) instead of
+                the admin console stats */}
+            {!isConsole && myData && (
+              <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+                <StatCard icon={<Star className="h-4 w-4 text-amber-500" />} label="My self rating" value={myData.review?.selfRating ? `${myData.review.selfRating} / 5` : "Not yet"} />
+                <StatCard icon={<Users className="h-4 w-4 text-blue-600" />} label="Manager rating" value={myData.review?.managerRating ? `${myData.review.managerRating} / 5` : "Pending"} />
+                <StatCard icon={<Award className="h-4 w-4 text-purple-600" />} label="Final rating" value={myData.review?.finalRating ? `${myData.review.finalRating} / 5` : "—"} />
+                <StatCard icon={<MessageSquareQuote className="h-4 w-4 text-emerald-600" />} label="Peer feedback" value={myData.feedback.averageRating != null ? `${myData.feedback.averageRating} / 5` : `${myData.feedback.count} received`} />
+              </div>
+            )}
+
+            {/* Admin console — rating distribution + review status mix (v3.14.0) */}
+            {isConsole && stats && (stats.distribution?.length > 0 || Object.keys(stats.byStatus || {}).length > 0) && (
+              <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+                {(stats.distribution?.length ?? 0) > 0 && (
+                  <SectionCard title="Rating distribution" subtitle="Manager / final ratings recorded in this cycle">
+                    <HBars
+                      data={stats.distribution.map((d) => ({ label: `${d.rating} ★`, value: d.count }))}
+                    />
+                  </SectionCard>
+                )}
+                {Object.keys(stats.byStatus || {}).length > 0 && (
+                  <SectionCard title="Review status mix" subtitle={`${stats.totalReviews} review(s) in the cycle`}>
+                    <DonutChart
+                      data={Object.entries(stats.byStatus).map(([label, value]) => ({
+                        label: label.replace(/_/g, " ").toLowerCase(),
+                        value,
+                      }))}
+                      centerValue={String(stats.totalReviews)}
+                      centerLabel="reviews"
+                    />
+                  </SectionCard>
+                )}
               </div>
             )}
 
@@ -776,7 +875,12 @@ function AppraisalPageInner() {
                     ) : (
                       <div className="space-y-2.5">
                         {myData.goals.map((g) => (
-                          <GoalRow key={g.id} goal={g} onUpdate={updateGoal} />
+                          <GoalRow
+                            key={g.id}
+                            goal={g}
+                            onUpdate={updateGoal}
+                            onDelete={isAdmin ? deleteGoal : undefined}
+                          />
                         ))}
                       </div>
                     )}
@@ -854,7 +958,17 @@ function AppraisalPageInner() {
                                   <span>{(o.type || "").replace("_", " ").toLowerCase()}</span>
                                   {o.revisionPercent != null && <span>+{o.revisionPercent}%</span>}
                                   {o.newDesignation && <span>→ {o.newDesignation}</span>}
-                                  <Badge variant="outline" className="ml-auto text-[10px]">
+                                  {isAdmin && (
+                                    <button
+                                      className="text-[10px] font-medium text-primary underline"
+                                      onClick={() =>
+                                        setOutcomeEdit({ id: o.id, status: o.status, description: o.description || "" })
+                                      }
+                                    >
+                                      Edit
+                                    </button>
+                                  )}
+                                  <Badge variant="outline" className="text-[10px]">
                                     {o.status}
                                   </Badge>
                                 </div>
@@ -966,6 +1080,20 @@ function AppraisalPageInner() {
                   </CardContent>
                 </Card>
               </div>
+            )}
+
+            {/* v3.16.0: employees without a review record in this cycle — a clear
+                empty state instead of a bare cycle banner */}
+            {!isConsole && !myData && !myLoading && (
+              <Card>
+                <CardContent className="py-12 text-center">
+                  <ClipboardList className="mx-auto mb-3 h-10 w-10 text-muted-foreground/40" />
+                  <p className="text-sm text-muted-foreground">
+                    No appraisal record for you in this cycle yet. Your goals, self review and
+                    ratings will appear here once your manager or HR starts your review.
+                  </p>
+                </CardContent>
+              </Card>
             )}
           </div>
         )}
@@ -1338,6 +1466,48 @@ function AppraisalPageInner() {
         </DialogContent>
       </Dialog>
 
+      {/* Outcome edit dialog (updateOutcome) */}
+      <Dialog open={!!outcomeEdit} onOpenChange={(v) => !v && setOutcomeEdit(null)}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Update outcome</DialogTitle>
+          </DialogHeader>
+          {outcomeEdit && (
+            <div className="space-y-3">
+              <div className="space-y-1">
+                <Label>Status</Label>
+                <select
+                  className="h-9 w-full rounded-md border bg-transparent px-2 text-sm"
+                  value={outcomeEdit.status}
+                  onChange={(e) => setOutcomeEdit({ ...outcomeEdit, status: e.target.value })}
+                >
+                  <option value="PROPOSED">Proposed</option>
+                  <option value="APPROVED">Approved</option>
+                  <option value="IMPLEMENTED">Implemented</option>
+                  <option value="REJECTED">Rejected</option>
+                </select>
+              </div>
+              <div className="space-y-1">
+                <Label>Description / notes</Label>
+                <textarea
+                  className="min-h-[60px] w-full resize-none rounded-md border bg-transparent px-3 py-2 text-sm"
+                  value={outcomeEdit.description}
+                  onChange={(e) => setOutcomeEdit({ ...outcomeEdit, description: e.target.value })}
+                />
+              </div>
+            </div>
+          )}
+          <div className="flex justify-end gap-2">
+            <Button variant="outline" onClick={() => setOutcomeEdit(null)}>
+              Cancel
+            </Button>
+            <Button onClick={submitOutcomeUpdate} disabled={busy}>
+              Save outcome
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+
       {/* Feedback about dialog */}
       <Dialog open={!!showFeedbackAbout} onOpenChange={(v) => !v && setShowFeedbackAbout(null)}>
         <DialogContent className="sm:max-w-md">
@@ -1399,9 +1569,11 @@ function StatCard({ icon, label, value }: { icon: React.ReactNode; label: string
 function GoalRow({
   goal,
   onUpdate,
+  onDelete,
 }: {
   goal: AppraisalGoal;
   onUpdate: (goal: AppraisalGoal, patch: Record<string, unknown>) => void;
+  onDelete?: (goal: AppraisalGoal) => void;
 }) {
   return (
     <div className="rounded-lg border px-3 py-2.5">
@@ -1458,6 +1630,17 @@ function GoalRow({
         {goal.status !== "COMPLETED" && (
           <Button size="sm" variant="ghost" onClick={() => onUpdate(goal, { status: "COMPLETED" })}>
             <CheckCircle2 className="mr-1 h-3.5 w-3.5" /> Mark complete
+          </Button>
+        )}
+        {onDelete && (
+          <Button
+            size="sm"
+            variant="ghost"
+            className="text-red-600"
+            onClick={() => onDelete(goal)}
+            title="Delete this goal"
+          >
+            <Trash2 className="mr-1 h-3.5 w-3.5" /> Delete
           </Button>
         )}
       </div>

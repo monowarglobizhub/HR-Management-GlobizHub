@@ -2,7 +2,7 @@
 
 import api, { API_BASE_URL } from "@/lib/api";
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import axios from "axios";
 import {
@@ -61,6 +61,8 @@ import {
 } from "@/components/ui/dialog";
 import { useToast } from "@/components/ToastProvider";
 import { useViewMode } from "@/context/ViewModeContext";
+import { SectionCard } from "@/components/ui/kit";
+import { HBars } from "@/components/ui/charts";
 import { NewRequisitionModal } from "@/components/recruitment/NewRequisitionModal";
 import { RequisitionReviewModal } from "@/components/recruitment/RequisitionReviewModal";
 import { RequisitionHistoryModal } from "@/components/recruitment/RequisitionHistoryModal";
@@ -209,8 +211,40 @@ export default function RecruitmentPage() {
     onError: (err: any) => toast(err.response?.data?.message || "Job action failed", "error"),
   });
 
-  const getStatusBadge = (status: string) => {
-    switch (status) {
+  // v3.14.0: candidate funnel visuals derived from the loaded applications
+  const FUNNEL_STAGES = [
+    "APPLIED",
+    "SCREENING",
+    "SHORTLISTED",
+    "INTERVIEW",
+    "SELECTED",
+    "OFFER",
+    "OFFER_ACCEPTED",
+    "HIRED",
+  ] as const;
+  const stageCounts = useMemo(() => {
+    const apps = applicationList || [];
+    const m = new Map<string, number>();
+    FUNNEL_STAGES.forEach((s) => m.set(s, apps.filter((a: any) => a.status === s).length));
+    const rejected = apps.filter((a: any) => a.status === "REJECTED").length;
+    if (rejected > 0) m.set("REJECTED", rejected);
+    return Array.from(m.entries()).map(([label, value]) => ({ label, value }));
+  }, [applicationList]);
+
+  const appsPerJob = useMemo(() => {
+    const apps = applicationList || [];
+    const m = new Map<string, number>();
+    apps.forEach((a: any) => {
+      const title = a.jobRequisition?.title || "Unassigned";
+      m.set(title, (m.get(title) || 0) + 1);
+    });
+    return Array.from(m.entries())
+      .map(([label, value]) => ({ label, value }))
+      .sort((a, b) => b.value - a.value)
+      .slice(0, 6);
+  }, [applicationList]);
+
+  const getStatusBadge = (status: string) => {    switch (status) {
       case "DRAFT":
         return <Badge variant="outline" className="bg-slate-500/10 text-slate-600 border-slate-500/20">Draft</Badge>;
       case "SUBMITTED":
@@ -359,6 +393,18 @@ export default function RecruitmentPage() {
           </CardContent>
         </Card>
       </div>
+
+      {/* Candidate funnel visuals (v3.14.0) — derived from the loaded applications */}
+      {applicationList && applicationList.length > 0 && (
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+          <SectionCard title="Candidates by stage" subtitle={`${applicationList.length} application(s) in view`}>
+            <HBars data={stageCounts} />
+          </SectionCard>
+          <SectionCard title="Applications per job" subtitle="Top jobs by candidate volume">
+            <HBars data={appsPerJob} />
+          </SectionCard>
+        </div>
+      )}
 
       {/* Main Tabs Hub */}
       <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-4">

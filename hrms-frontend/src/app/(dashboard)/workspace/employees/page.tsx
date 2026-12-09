@@ -1,24 +1,28 @@
 "use client";
 
+import ModuleGate from "@/components/ModuleGate";
+
 import { useBranchStore } from "@/store/useBranchStore";
 import { AddEmployeeModal } from "@/components/employees/AddEmployeeModal";
 import { BulkImportEmployeesModal } from "@/components/employees/BulkImportEmployeesModal";
-import { useEffect, useState, useCallback } from "react";
+import { BulkAssignTemplateDialog } from "@/components/payroll/BulkAssignTemplateDialog";
+import { useEffect, useState, useCallback, useMemo } from "react";
 import { useSearchParams } from "next/navigation";
+import { useQuery } from "@tanstack/react-query";
 import api, { employeesApi, API_BASE_URL } from "@/lib/api";
-import { 
-  Loader2, 
-  Search, 
-  Trash2, 
-  LayoutGrid, 
-  List, 
-  Users, 
-  UserPlus, 
-  User, 
-  Mail, 
-  Building, 
+import {
+  Loader2,
+  Search,
+  Trash2,
+  LayoutGrid,
+  List,
+  Users,
+  UserPlus,
+  User,
+  Mail,
+  Building,
   MapPin,
-  IdCard, 
+  IdCard,
   MoreHorizontal,
   Pencil,
   Send,
@@ -26,12 +30,13 @@ import {
   CheckCircle2,
   AlertTriangle,
   UserCheck,
-  Network
+  Network,
+  Briefcase,
+  Download,
+  X
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Badge } from "@/components/ui/badge";
-import { Skeleton } from "@/components/ui/skeleton";
 import { CardGridSkeleton, TableSkeleton } from "@/components/skeletons";
 import { useModulePermission } from "@/context/PermissionContext";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
@@ -40,15 +45,16 @@ import {
   DropdownMenuContent,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
 import Link from "next/link";
+import {
+  btn,
+  PageHeader,
+  StatCard,
+  StatusChip,
+  DataTableShell,
+  th,
+  td,
+} from "@/components/ui/kit";
 
 interface Employee {
   id: string;
@@ -68,10 +74,11 @@ interface Employee {
   departmentId?: string;
   profilePhoto?: string;
   gender?: string;
+  joiningDate?: string;
   createdAt?: string;
 }
 
-export default function EmployeeDirectoryPage() {
+function EmployeeDirectoryPageInner() {
   const searchParams = useSearchParams();
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [branches, setBranches] = useState<Array<{ id: string; name: string; isHeadquarters?: boolean }>>([]);
@@ -90,6 +97,18 @@ export default function EmployeeDirectoryPage() {
   const [selectedStatus, setSelectedStatus] = useState<string>("ALL");
   const [viewMode, setViewMode] = useState<"card" | "list">("card");
   const [resendingId, setResendingId] = useState<string | null>(null);
+
+  // Bulk actions (CEO req, Dec 2026): row multi-select + bulk bar
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [isBulkAssignOpen, setIsBulkAssignOpen] = useState(false);
+
+  // employeeId → assigned salary-structure summary (shared cache key with the
+  // bulk-assign dialog, so it refreshes automatically after assignment)
+  const { data: salaryAssignments } = useQuery({
+    queryKey: ["salaryTemplateAssignments"],
+    queryFn: () =>
+      api.get("/payroll/templates/assignments").then((res) => res.data),
+  });
 
   useEffect(() => {
     setSearchTerm(searchParams.get("search") || "");
@@ -218,46 +237,33 @@ export default function EmployeeDirectoryPage() {
     switch (status) {
       case "ACTIVE":
         return (
-          <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
-            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 mr-1"></span> Active
-          </span>
+          <StatusChip tone="success">
+            <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+            Active
+          </StatusChip>
         );
       case "INVITED":
         return (
-          <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-50 text-amber-700 border border-amber-200">
-            <Clock className="w-2.5 h-2.5 mr-1 text-amber-500" /> Invited
-          </span>
+          <StatusChip tone="warning">
+            <Clock className="h-2.5 w-2.5" />
+            Invited
+          </StatusChip>
         );
       case "ONBOARDING":
         return (
-          <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-blue-50 text-blue-700 border border-blue-200">
-            <Loader2 className="w-2.5 h-2.5 mr-1 text-blue-500 animate-spin" /> Onboarding
-          </span>
+          <StatusChip tone="info">
+            <Loader2 className="h-2.5 w-2.5 animate-spin" />
+            Onboarding
+          </StatusChip>
         );
       case "NOTICE_PERIOD":
-        return (
-          <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-purple-50 text-purple-700 border border-purple-200">
-            Notice Period
-          </span>
-        );
+        return <StatusChip tone="violet">Notice Period</StatusChip>;
       case "TERMINATED":
-        return (
-          <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-rose-50 text-rose-700 border border-rose-200">
-            Terminated
-          </span>
-        );
+        return <StatusChip tone="danger">Terminated</StatusChip>;
       case "RESIGNED":
-        return (
-          <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-slate-100 text-slate-700 border border-slate-200">
-            Resigned
-          </span>
-        );
+        return <StatusChip tone="neutral">Resigned</StatusChip>;
       default:
-        return (
-          <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
-            Active
-          </span>
-        );
+        return <StatusChip tone="success">Active</StatusChip>;
     }
   };
 
@@ -290,104 +296,215 @@ export default function EmployeeDirectoryPage() {
     return matchesSearch && matchesRole && matchesDept && matchesBranch && matchesStatus;
   });
 
+  // --- Bulk selection helpers (CEO req, Dec 2026) ---
+  const toggleEmployeeSelection = (employeeId: string) => {
+    setSelectedIds(prev => {
+      const next = new Set(prev);
+      if (next.has(employeeId)) next.delete(employeeId);
+      else next.add(employeeId);
+      return next;
+    });
+  };
+
+  const allFilteredSelected =
+    filteredEmployees.length > 0 &&
+    filteredEmployees.every(emp => selectedIds.has(emp.id));
+
+  const toggleSelectAllFiltered = () => {
+    setSelectedIds(prev => {
+      if (filteredEmployees.length > 0 && filteredEmployees.every(emp => prev.has(emp.id))) {
+        // Deselect only the currently filtered rows, keep any others
+        const next = new Set(prev);
+        filteredEmployees.forEach(emp => next.delete(emp.id));
+        return next;
+      }
+      const next = new Set(prev);
+      filteredEmployees.forEach(emp => next.add(emp.id));
+      return next;
+    });
+  };
+
+  // --- Export Selected (CSV): name / code / dept / DOJ / salary fields ---
+  // Exports every selected employee (in directory order), even if a filter
+  // change removed them from the current view after selection.
+  const exportSelectedCsv = () => {
+    const rows = employees.filter(emp => selectedIds.has(emp.id));
+    if (rows.length === 0) return;
+    const escapeCsv = (value: unknown) => {
+      const str = value === null || value === undefined ? "" : String(value);
+      return `"${str.replace(/"/g, '""')}"`;
+    };
+    const header = [
+      "Name",
+      "Employee ID",
+      "Email",
+      "Department",
+      "Designation",
+      "Branch",
+      "Status",
+      "Date of Joining",
+      "Salary Template",
+      "Monthly Gross (INR)",
+      "Monthly Basic (INR)",
+    ];
+    const lines = [header.map(escapeCsv).join(",")];
+    rows.forEach(emp => {
+      const assignment = (salaryAssignments as Record<string, any> | undefined)?.[emp.id];
+      lines.push([
+        `${emp.firstName} ${emp.lastName}`,
+        emp.employeeCode || "",
+        emp.email || "",
+        emp.department?.name || "",
+        emp.designation?.name || "",
+        getBranchName(emp) || "",
+        emp.employmentStatus || "",
+        emp.joiningDate ? new Date(emp.joiningDate).toLocaleDateString("en-IN") : "",
+        assignment
+          ? assignment.matchedTemplateName || "Custom / Assigned values"
+          : "",
+        assignment?.gross ?? "",
+        assignment?.basicSalary ?? "",
+      ].map(escapeCsv).join(","));
+    });
+    const blob = new Blob(["\uFEFF" + lines.join("\r\n")], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `employees-selected-${new Date().toISOString().split("T")[0]}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
+
+  const selectedEmployees = useMemo(
+    () => employees.filter(emp => selectedIds.has(emp.id)),
+    [employees, selectedIds]
+  );
+
+  // Salary-template badge label for an employee (from the assignments endpoint)
+  const getSalaryTemplateLabel = (emp: Employee) => {
+    const assignment = (salaryAssignments as Record<string, any> | undefined)?.[emp.id];
+    if (!assignment) return null;
+    return assignment.matchedTemplateName || "Custom / Assigned values";
+  };
+
+
   // Calculate statistics across current pool
   const totalCount = employees.length;
   const activeCount = employees.filter(emp => emp.employmentStatus === 'ACTIVE' || !emp.employmentStatus).length;
   const invitedCount = employees.filter(emp => emp.employmentStatus === 'INVITED').length;
   const onboardingCount = employees.filter(emp => emp.employmentStatus === 'ONBOARDING').length;
   const terminatedCount = employees.filter(emp => emp.employmentStatus === 'TERMINATED' || emp.employmentStatus === 'RESIGNED').length;
+  // New joiners this month (joining date, falling back to record creation date)
+  const nowDate = new Date();
+  const newThisMonth = employees.filter((emp) => {
+    const d = emp.joiningDate
+      ? new Date(emp.joiningDate)
+      : emp.createdAt
+      ? new Date(emp.createdAt)
+      : null;
+    return (
+      !!d &&
+      d.getMonth() === nowDate.getMonth() &&
+      d.getFullYear() === nowDate.getFullYear()
+    );
+  }).length;
 
   return (
     <div className="max-w-[1200px] mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 space-y-6">
       {/* Header section */}
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
-        <div>
-          <h1 className="type-large-title font-bold text-foreground tracking-tight">Employee Directory</h1>
-          <p className="type-subhead text-label-secondary mt-1">
-            Search, filter, invite, and manage team members across all organizational departments.
-          </p>
-        </div>
-        <div className="flex items-center gap-2 shrink-0">
-          <Link href="/workspace/employees/org-chart">
-            <Button variant="outline" className="apple-btn-secondary h-10 px-3.5 cursor-pointer gap-2">
-              <Network className="h-4 w-4 text-primary" />
+      <PageHeader
+        icon={Users}
+        title="Employee Directory"
+        description="Search, filter, invite, and manage team members across all organizational departments."
+        actions={
+          <>
+            <Link href="/workspace/employees/org-chart" className={btn.outline}>
+              <Network className="h-4 w-4 text-indigo-600" />
               <span className="hidden sm:inline">Org Chart</span>
-            </Button>
-          </Link>
-          {canCreate && (
-            <>
-              <BulkImportEmployeesModal onImportSuccess={fetchEmployees} />
-              <AddEmployeeModal />
-            </>
-          )}
-        </div>
-      </div>
+            </Link>
+            {canCreate && (
+              <>
+                <BulkImportEmployeesModal onImportSuccess={fetchEmployees} />
+                <AddEmployeeModal />
+              </>
+            )}
+          </>
+        }
+      />
 
-      {/* Dynamic Statistics Cards */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
-        {/* Total Employees */}
-        <div 
+      {/* Dynamic Statistics Cards — click a tile to filter the directory */}
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+        <button
+          type="button"
           onClick={() => setSelectedStatus("ALL")}
-          className={`bg-card rounded-[16px] p-4 flex items-center gap-3.5 apple-shadow-card cursor-pointer border transition-all ${
-            selectedStatus === "ALL" ? "border-primary ring-1 ring-primary" : "border-border/60 hover:border-primary/40"
-          }`}
+          className="cursor-pointer text-left focus:outline-none"
         >
-          <div className="size-10 rounded-[10px] bg-primary/12 flex items-center justify-center text-primary shrink-0">
-            <Users className="h-5 w-5" />
-          </div>
-          <div>
-            <p className="text-[11px] font-semibold text-label-secondary uppercase tracking-wider">All Staff</p>
-            <h3 className="text-xl font-bold text-foreground tabular-nums">{totalCount}</h3>
-          </div>
-        </div>
-
-        {/* Active Employees */}
-        <div 
+          <StatCard
+            label="All Staff"
+            value={totalCount}
+            icon={Users}
+            tone="indigo"
+            className={`h-full w-full transition-all ${
+              selectedStatus === "ALL" ? "border-indigo-300 ring-2 ring-indigo-500" : "hover:border-indigo-300"
+            }`}
+          />
+        </button>
+        <button
+          type="button"
           onClick={() => setSelectedStatus("ACTIVE")}
-          className={`bg-card rounded-[16px] p-4 flex items-center gap-3.5 apple-shadow-card cursor-pointer border transition-all ${
-            selectedStatus === "ACTIVE" ? "border-emerald-500 ring-1 ring-emerald-500" : "border-border/60 hover:border-emerald-400"
-          }`}
+          className="cursor-pointer text-left focus:outline-none"
         >
-          <div className="size-10 rounded-[10px] bg-emerald-500/12 flex items-center justify-center text-emerald-600 shrink-0">
-            <UserCheck className="h-5 w-5" />
-          </div>
-          <div>
-            <p className="text-[11px] font-semibold text-label-secondary uppercase tracking-wider">Active</p>
-            <h3 className="text-xl font-bold text-foreground tabular-nums">{activeCount}</h3>
-          </div>
-        </div>
-
-        {/* Invited / Onboarding */}
-        <div 
+          <StatCard
+            label="Active"
+            value={activeCount}
+            icon={UserCheck}
+            tone="emerald"
+            className={`h-full w-full transition-all ${
+              selectedStatus === "ACTIVE" ? "border-emerald-300 ring-2 ring-emerald-500" : "hover:border-emerald-300"
+            }`}
+          />
+        </button>
+        <button
+          type="button"
           onClick={() => setSelectedStatus("INVITED")}
-          className={`bg-card rounded-[16px] p-4 flex items-center gap-3.5 apple-shadow-card cursor-pointer border transition-all ${
-            selectedStatus === "INVITED" ? "border-amber-500 ring-1 ring-amber-500" : "border-border/60 hover:border-amber-400"
-          }`}
+          className="cursor-pointer text-left focus:outline-none"
         >
-          <div className="size-10 rounded-[10px] bg-amber-500/15 flex items-center justify-center text-amber-600 shrink-0">
-            <Clock className="h-5 w-5" />
-          </div>
-          <div>
-            <p className="text-[11px] font-semibold text-label-secondary uppercase tracking-wider">Invited</p>
-            <h3 className="text-xl font-bold text-foreground tabular-nums">{invitedCount}</h3>
-          </div>
-        </div>
-
-        {/* Exited / Terminated */}
-        <div 
+          <StatCard
+            label="Invited"
+            value={invitedCount}
+            icon={Clock}
+            tone="amber"
+            className={`h-full w-full transition-all ${
+              selectedStatus === "INVITED" ? "border-amber-300 ring-2 ring-amber-500" : "hover:border-amber-300"
+            }`}
+          />
+        </button>
+        <button
+          type="button"
           onClick={() => setSelectedStatus("TERMINATED")}
-          className={`bg-card rounded-[16px] p-4 flex items-center gap-3.5 apple-shadow-card cursor-pointer border transition-all ${
-            selectedStatus === "TERMINATED" ? "border-rose-500 ring-1 ring-rose-500" : "border-border/60 hover:border-rose-400"
-          }`}
+          className="cursor-pointer text-left focus:outline-none"
         >
-          <div className="size-10 rounded-[10px] bg-rose-500/12 flex items-center justify-center text-rose-600 shrink-0">
-            <Trash2 className="h-5 w-5" />
-          </div>
-          <div>
-            <p className="text-[11px] font-semibold text-label-secondary uppercase tracking-wider">Terminated</p>
-            <h3 className="text-xl font-bold text-foreground tabular-nums">{terminatedCount}</h3>
-          </div>
-        </div>
+          <StatCard
+            label="Terminated"
+            value={terminatedCount}
+            icon={Trash2}
+            tone="rose"
+            className={`h-full w-full transition-all ${
+              selectedStatus === "TERMINATED" ? "border-rose-300 ring-2 ring-rose-500" : "hover:border-rose-300"
+            }`}
+          />
+        </button>
+        <StatCard
+          label="New This Month"
+          value={newThisMonth}
+          icon={UserPlus}
+          tone="violet"
+          hint={
+            onboardingCount > 0 ? `${onboardingCount} onboarding` : undefined
+          }
+        />
       </div>
 
       {/* Status Filter Tab Pills */}
@@ -508,6 +625,42 @@ export default function EmployeeDirectoryPage() {
           </div>
         </div>
       </div>
+
+      {/* Bulk action bar (CEO req, Dec 2026) — appears when 1+ rows selected */}
+      {selectedIds.size > 0 && (
+        <div className="bg-card border border-primary/30 rounded-[16px] px-3 py-2.5 sm:px-4 apple-shadow-card flex flex-col sm:flex-row sm:items-center gap-3">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="inline-flex items-center justify-center min-w-6 h-6 px-1.5 rounded-full bg-primary text-primary-foreground text-xs font-bold tabular-nums">
+              {selectedIds.size}
+            </span>
+            <span className="text-sm font-medium text-foreground truncate">
+              employee{selectedIds.size === 1 ? "" : "s"} selected
+            </span>
+            <button
+              onClick={() => setSelectedIds(new Set())}
+              className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground hover:text-foreground cursor-pointer ml-1"
+              title="Clear selection"
+            >
+              <X className="h-3.5 w-3.5" /> Clear
+            </button>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 sm:ml-auto">
+            <button className={btn.primary} onClick={() => setIsBulkAssignOpen(true)}>
+              <Briefcase className="h-4 w-4" />
+              Assign Salary Template
+            </button>
+            <button
+              className={btn.outline}
+              onClick={exportSelectedCsv}
+              disabled={selectedEmployees.length === 0}
+              title="Export the selected employees to CSV"
+            >
+              <Download className="h-4 w-4" />
+              Export Selected (CSV)
+            </button>
+          </div>
+        </div>
+      )}
 
       {loading ? (
         viewMode === "card" ? (
@@ -706,161 +859,224 @@ export default function EmployeeDirectoryPage() {
 
           {/* List View */}
           {viewMode === "list" && (
-            <div className="bg-card rounded-[20px] border border-border apple-shadow-card overflow-hidden">
-              <Table>
-                <TableHeader>
-                  <TableRow className="border-b border-border bg-muted/20">
-                    <TableHead>Name</TableHead>
-                    <TableHead>Employee ID</TableHead>
-                    <TableHead>Status</TableHead>
-                    <TableHead>Email</TableHead>
-                    <TableHead>Role</TableHead>
-                    <TableHead>Branch</TableHead>
-                    <TableHead>Department</TableHead>
-                    <TableHead>Designation</TableHead>
-                    <TableHead className="text-right">Actions</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {filteredEmployees.length === 0 ? (
-                    <TableRow>
-                      <TableCell colSpan={9} className="h-24 text-center text-muted-foreground">
-                        No employees found matching the selected filters.
-                      </TableCell>
-                    </TableRow>
-                  ) : (
-                    filteredEmployees.map((emp) => {
-                      const isInvited = emp.employmentStatus === "INVITED";
-                      return (
-                        <TableRow key={emp.id} className="border-b border-border hover:bg-muted/10">
-                          <TableCell>
-                            <Link 
-                              href={`/workspace/employees/${emp.id}`}
-                              className="font-medium text-foreground hover:text-primary hover:underline transition-colors flex items-center gap-2"
-                            >
-                              <Avatar className="h-6 w-6">
-                                <AvatarImage src={getProfilePhotoUrl(emp.profilePhoto)} />
-                                <AvatarFallback className="text-[10px] font-bold">
-                                  {getInitials(emp.firstName, emp.lastName)}
-                                </AvatarFallback>
-                              </Avatar>
-                              <span>{emp.firstName} {emp.lastName}</span>
-                            </Link>
-                          </TableCell>
-                          
-                          <TableCell>
-                            {emp.employeeCode ? (
-                              <Badge variant="secondary" className="bg-muted text-muted-foreground border-border font-mono text-[11px] tracking-wider">
-                                {emp.employeeCode}
-                              </Badge>
-                            ) : (
-                              <span className="text-muted-foreground/60 text-xs italic">Pending</span>
-                            )}
-                          </TableCell>
+            <DataTableShell>
+              <thead>
+                <tr>
+                  <th className={`${th} w-10`}>
+                    <input
+                      type="checkbox"
+                      className="h-4 w-4 accent-indigo-600 cursor-pointer"
+                      checked={allFilteredSelected}
+                      onChange={toggleSelectAllFiltered}
+                      aria-label="Select all filtered employees"
+                      title="Select all filtered employees"
+                    />
+                  </th>
+                  <th className={th}>Name</th>
+                  <th className={th}>Employee ID</th>
+                  <th className={th}>Status</th>
+                  <th className={th}>Email</th>
+                  <th className={th}>Role</th>
+                  <th className={th}>Branch</th>
+                  <th className={th}>Department</th>
+                  <th className={th}>Designation</th>
+                  <th className={th}>Salary Template</th>
+                  <th className={th}>Date of Joining</th>
+                  <th className={`${th} text-right`}>Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filteredEmployees.length === 0 ? (
+                  <tr>
+                    <td className={`${td} h-24 text-center text-slate-400`} colSpan={12}>
+                      No employees found matching the selected filters.
+                    </td>
+                  </tr>
+                ) : (
+                  filteredEmployees.map((emp) => {
+                    const isInvited = emp.employmentStatus === "INVITED";
+                    return (
+                      <tr key={emp.id} className="transition-colors hover:bg-slate-50/70">
+                        <td className={td}>
+                          <input
+                            type="checkbox"
+                            className="h-4 w-4 accent-indigo-600 cursor-pointer"
+                            checked={selectedIds.has(emp.id)}
+                            onChange={() => toggleEmployeeSelection(emp.id)}
+                            aria-label={`Select ${emp.firstName} ${emp.lastName}`}
+                          />
+                        </td>
+                        <td className={td}>
+                          <Link
+                            href={`/workspace/employees/${emp.id}`}
+                            className="flex items-center gap-2 font-medium text-slate-900 transition-colors hover:text-indigo-600 hover:underline"
+                          >
+                            <Avatar className="h-6 w-6">
+                              <AvatarImage src={getProfilePhotoUrl(emp.profilePhoto)} />
+                              <AvatarFallback className="text-[10px] font-bold">
+                                {getInitials(emp.firstName, emp.lastName)}
+                              </AvatarFallback>
+                            </Avatar>
+                            <span>{emp.firstName} {emp.lastName}</span>
+                          </Link>
+                        </td>
 
-                          {/* Status Cell */}
-                          <TableCell>
-                            {getStatusBadge(emp.employmentStatus)}
-                          </TableCell>
-
-                          <TableCell className="text-muted-foreground text-xs">
-                            {emp.email ? (
-                              emp.email
-                            ) : (
-                              <>
-                                <span className="font-medium text-foreground/80">{emp.loginUsername || emp.employeeCode || "—"}</span>
-                                <span className="ml-1.5 italic text-muted-foreground/60">No email</span>
-                              </>
-                            )}
-                          </TableCell>
-                          
-                          <TableCell>
-                            <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-primary/20 text-secondary border border-primary/10 capitalize">
-                              {(emp.role || '').replace('_', ' ').toLowerCase()}
+                        <td className={`${td} whitespace-nowrap`}>
+                          {emp.employeeCode ? (
+                            <span className="inline-flex rounded-md border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums tracking-wider text-slate-600">
+                              {emp.employeeCode}
                             </span>
-                          </TableCell>
+                          ) : (
+                            <span className="text-xs italic text-slate-400">Pending</span>
+                          )}
+                        </td>
 
-                          <TableCell>
-                            {getBranchName(emp) ? (
-                              <span className="inline-flex items-center gap-1 text-xs text-foreground font-medium">
-                                <MapPin className="h-3 w-3 text-muted-foreground/60 shrink-0" />
-                                {getBranchName(emp)}
-                              </span>
-                            ) : (
-                              <span className="text-muted-foreground/60 italic text-xs">—</span>
-                            )}
-                          </TableCell>
-                          
-                          <TableCell className="text-muted-foreground text-xs">
-                            {emp.department?.name || 'Unassigned'}
-                          </TableCell>
-                          
-                          <TableCell>
-                            {emp.designation ? (
+                        <td className={td}>
+                          {getStatusBadge(emp.employmentStatus)}
+                        </td>
+
+                        <td className={`${td} text-xs text-slate-500`}>
+                          {emp.email ? (
+                            emp.email
+                          ) : (
+                            <>
+                              <span className="font-medium text-slate-700">{emp.loginUsername || emp.employeeCode || "—"}</span>
+                              <span className="ml-1.5 italic text-slate-400">No email</span>
+                            </>
+                          )}
+                        </td>
+
+                        <td className={td}>
+                          <span className="inline-flex items-center rounded-full border border-indigo-100 bg-indigo-50 px-2 py-0.5 text-[11px] font-semibold capitalize text-indigo-700">
+                            {(emp.role || '').replace('_', ' ').toLowerCase()}
+                          </span>
+                        </td>
+
+                        <td className={td}>
+                          {getBranchName(emp) ? (
+                            <span className="inline-flex items-center gap-1 text-xs font-medium text-slate-700">
+                              <MapPin className="h-3 w-3 shrink-0 text-slate-400" />
+                              {getBranchName(emp)}
+                            </span>
+                          ) : (
+                            <span className="text-xs italic text-slate-400">—</span>
+                          )}
+                        </td>
+
+                        <td className={`${td} text-xs text-slate-500`}>
+                          {emp.department?.name || 'Unassigned'}
+                        </td>
+
+                        <td className={td}>
+                          {emp.designation ? (
+                            <span
+                              className="inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-semibold"
+                              style={{
+                                backgroundColor: `${emp.designation.color || '#6366F1'}20`,
+                                borderColor: `${emp.designation.color || '#6366F1'}40`,
+                                color: emp.designation.color || '#6366F1',
+                              }}
+                            >
+                              {emp.designation.name}
+                            </span>
+                          ) : (
+                            <span className="text-xs italic text-slate-400">Unassigned</span>
+                          )}
+                        </td>
+
+                        {/* Salary Template cell (CEO req, Dec 2026): shows
+                            the template/structure already assigned */}
+                        <td className={td}>
+                          {(() => {
+                            const assignment = (salaryAssignments as Record<string, any> | undefined)?.[emp.id];
+                            const label = getSalaryTemplateLabel(emp);
+                            if (!assignment || !label) {
+                              return <span className="text-xs italic text-slate-400">—</span>;
+                            }
+                            return (
                               <span
-                                className="px-2 py-0.5 rounded-full text-[11px] font-semibold border"
-                                style={{
-                                  backgroundColor: `${emp.designation.color || '#6366F1'}20`,
-                                  borderColor: `${emp.designation.color || '#6366F1'}40`,
-                                  color: emp.designation.color || '#6366F1',
-                                }}
+                                className="inline-flex max-w-[180px] items-center truncate rounded-full border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[11px] font-semibold text-indigo-700"
+                                title={`${label} · ${new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 0 }).format(assignment.gross)}/mo gross`}
                               >
-                                {emp.designation.name}
+                                {label}
                               </span>
-                            ) : (
-                              <span className="text-muted-foreground/60 italic text-xs">Unassigned</span>
+                            );
+                          })()}
+                        </td>
+
+                        <td className={`${td} whitespace-nowrap text-xs tabular-nums`}>
+                          {emp.joiningDate ? (
+                            <span className="text-slate-700">
+                              {new Date(emp.joiningDate).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" })}
+                            </span>
+                          ) : (
+                            <span className="text-xs text-slate-400">—</span>
+                          )}
+                        </td>
+
+                        <td className={`${td} text-right`}>
+                          <div className="inline-flex items-center gap-1">
+                            {isInvited && canCreate && (
+                              <button
+                                className={btn.outline}
+                                onClick={() => handleResendInvite(emp.id, emp.email)}
+                                disabled={resendingId === emp.id}
+                                title="Resend Invitation Email"
+                              >
+                                <Send className="h-3.5 w-3.5 text-amber-600" />
+                                {resendingId === emp.id ? "Sending..." : "Resend"}
+                              </button>
                             )}
-                          </TableCell>
-                          
-                          <TableCell className="text-right">
-                            <div className="inline-flex items-center gap-1">
-                              {isInvited && canCreate && (
-                                <Button
-                                  variant="outline"
-                                  size="sm"
-                                  className="text-xs h-7 px-2 border-amber-300 text-amber-800 hover:bg-amber-50"
-                                  onClick={() => handleResendInvite(emp.id, emp.email)}
-                                  disabled={resendingId === emp.id}
-                                  title="Resend Invitation Email"
-                                >
-                                  <Send className="h-3 w-3 mr-1 text-amber-600" />
-                                  {resendingId === emp.id ? "Sending..." : "Resend"}
-                                </Button>
-                              )}
-                              {canEdit && (
-                                <Link href={`/workspace/employees/${emp.id}`}>
-                                  <Button
-                                    variant="ghost"
-                                    size="sm"
-                                    className="text-primary hover:text-primary/80 hover:bg-primary/10 cursor-pointer text-xs h-7 px-2 font-medium"
-                                  >
-                                    <Pencil className="size-3 mr-1" /> Edit
-                                  </Button>
-                                </Link>
-                              )}
-                              {canDelete && (
-                                <Button
-                                  variant="ghost"
-                                  size="sm"
-                                  className="text-destructive hover:bg-destructive/10 hover:text-destructive cursor-pointer h-7 w-7 p-0"
-                                  onClick={() => handleDeleteEmployee(emp.id)}
-                                  title="Deactivate employee"
-                                >
-                                  <Trash2 className="size-3.5" />
-                                </Button>
-                              )}
-                            </div>
-                          </TableCell>
-                        </TableRow>
-                      );
-                    })
-                  )}
-                </TableBody>
-              </Table>
-            </div>
+                            {canEdit && (
+                              <Link href={`/workspace/employees/${emp.id}`} className={btn.ghost}>
+                                <Pencil className="h-3.5 w-3.5 text-indigo-600" /> Edit
+                              </Link>
+                            )}
+                            {canDelete && (
+                              <button
+                                className={btn.danger}
+                                onClick={() => handleDeleteEmployee(emp.id)}
+                                title="Deactivate employee"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </DataTableShell>
           )}
         </>
       )}
+
+      {/* Bulk Assign Salary Template dialog (CEO req, Dec 2026) — reuses the
+          shared component; selection is passed as preselected employees and
+          cleared once the assignment succeeds. */}
+      <BulkAssignTemplateDialog
+        open={isBulkAssignOpen}
+        onOpenChange={setIsBulkAssignOpen}
+        preselectedEmployeeIds={Array.from(selectedIds)}
+        onAssigned={(result) => {
+          if (result.assigned > 0) {
+            setSelectedIds(new Set());
+            fetchEmployees();
+          }
+        }}
+      />
     </div>
+  );
+}
+
+// v3.14.0: plan gate — upgrade prompt when "employees" is not in the
+// tenant's plan. Key mirrors src/lib/plan-modules.ts and the backend registry.
+export default function EmployeeDirectoryPage() {
+  return (
+    <ModuleGate moduleKey="employees">
+      <EmployeeDirectoryPageInner />
+    </ModuleGate>
   );
 }

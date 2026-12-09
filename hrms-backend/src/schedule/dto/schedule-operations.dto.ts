@@ -47,6 +47,39 @@ export class BulkAssignScheduleDto {
   overrideReason?: string;
 }
 
+export class BulkAssignDepartmentDto {
+  @IsString()
+  departmentId: string;
+
+  @IsOptional()
+  @IsString()
+  shiftId?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  isDayOff?: boolean;
+
+  @IsDateString()
+  startDate: string;
+
+  @IsDateString()
+  endDate: string;
+
+  @IsOptional()
+  @IsArray()
+  @IsInt({ each: true })
+  daysOfWeek?: number[]; // 0 = Sunday, 1 = Monday, ..., 6 = Saturday
+
+  /**
+   * false (default): employees who already have any schedule assignment on a
+   * target date are SKIPPED so existing rosters are never clobbered.
+   * true: existing assignments on the target dates are overwritten.
+   */
+  @IsOptional()
+  @IsBoolean()
+  overwrite?: boolean;
+}
+
 export class RotationPatternStepDto {
   @IsOptional()
   @IsString()

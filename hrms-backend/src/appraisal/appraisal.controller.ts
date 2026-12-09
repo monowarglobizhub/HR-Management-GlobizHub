@@ -10,6 +10,7 @@ import {
   Request,
   UseGuards,
 } from '@nestjs/common';
+import { RequirePlanModule } from '../platform/subscriptions/guards/module-entitlement.guard';
 import { AuthGuard } from '../auth/auth.guard';
 import { PermissionsGuard } from '../auth/guards/permissions.guard';
 import { RequirePermissions } from '../auth/decorators/require-permissions.decorator';
@@ -26,6 +27,7 @@ import { AppraisalService } from './appraisal.service';
  *  - employee routes: strictly self-scoped
  */
 @Controller('appraisal')
+@RequirePlanModule('appraisal')
 @UseGuards(AuthGuard, PermissionsGuard)
 export class AppraisalController {
   constructor(private readonly appraisal: AppraisalService) {}

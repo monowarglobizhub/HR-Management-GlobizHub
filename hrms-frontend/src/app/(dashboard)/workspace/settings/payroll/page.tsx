@@ -4,17 +4,18 @@ import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import api from "@/lib/api";
 import Link from "next/link";
-import { 
-  ArrowLeft, Briefcase, Plus, Percent, Receipt, Calculator, Pencil, Trash2, HelpCircle 
+import {
+  ArrowLeft, Briefcase, Plus, Percent, Receipt, Calculator, Pencil, Trash2, HelpCircle, UserPlus
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { 
-  Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter 
+import {
+  Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter
 } from "@/components/ui/dialog";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { CardGridSkeleton } from "@/components/skeletons";
+import { BulkAssignTemplateDialog } from "@/components/payroll/BulkAssignTemplateDialog";
 
 export interface CustomComponent {
   id: string;
@@ -29,7 +30,10 @@ export default function PayrollSettingsPage() {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);
   const [templateToDelete, setTemplateToDelete] = useState<any>(null);
-  
+
+  // Bulk assignment dialog (CEO req, Dec 2026): opened from a template card
+  const [assignTarget, setAssignTarget] = useState<{ id: string; name: string } | null>(null);
+
   // Track if we are editing an existing template
   const [editingId, setEditingId] = useState<string | null>(null);
 
@@ -40,6 +44,7 @@ export default function PayrollSettingsPage() {
   const defaultForm = {
     name: "",
     basicPercentOfCtc: 40,
+    dearnessPercentOfCtc: 20,
     hraPercentOfCtc: 20,
     pfPercentOfBasic: 12,
     conveyanceFixed: 1600,
@@ -50,6 +55,17 @@ export default function PayrollSettingsPage() {
     isProfTaxPercent: false
   };
   const [form, setForm] = useState(defaultForm);
+
+  // v3.12.0: payroll legislation country (India today — CompanySettings.payrollCountry)
+  const [countryOverride, setCountryOverride] = useState<string | null>(null);
+  const { data: countryData } = useQuery({
+    queryKey: ["companySettingsCountry"],
+    queryFn: () => api.get("/settings").then((res) => res.data),
+  });
+  const countryMutation = useMutation({
+    mutationFn: async (payload: { payrollCountry: string }) =>
+      api.patch("/settings", payload),
+  });
 
   // 1. Fetch Existing Templates
   const { data: templates, isLoading } = useQuery({
@@ -111,6 +127,7 @@ export default function PayrollSettingsPage() {
     setForm({
       name: template.name,
       basicPercentOfCtc: template.basicPercentOfCtc,
+      dearnessPercentOfCtc: (template as any).dearnessPercentOfCtc ?? 0,
       hraPercentOfCtc: template.hraPercentOfCtc,
       pfPercentOfBasic: template.pfPercentOfBasic,
       conveyanceFixed: template.conveyanceFixed,
@@ -174,6 +191,33 @@ export default function PayrollSettingsPage() {
         </Button>
       </div>
 
+      {/* PAYROLL COUNTRY — v3.12.0: legislation selector (India today) */}
+      <div className="mt-6 rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+          <div>
+            <h3 className="text-sm font-bold text-slate-800">Payroll Country</h3>
+            <p className="text-xs text-slate-500 mt-0.5">
+              All payroll, PF/ESIC, Professional Tax and Gratuity logic follows the selected
+              country&apos;s legislation. The sidebar reflects this as “Payroll (India)”.
+            </p>
+          </div>
+          <select
+            value={countryOverride ?? (countryData?.payrollCountry || "IN")}
+            onChange={(e) => {
+              setCountryOverride(e.target.value);
+              countryMutation.mutate({ payrollCountry: e.target.value });
+            }}
+            disabled={countryMutation.isPending}
+            className="h-9 rounded-lg border border-slate-200 bg-slate-50 px-3 text-sm text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+          >
+            <option value="IN">🇮🇳 India — PF, ESIC, PT, Gratuity (Act, 1972)</option>
+            <option value="US" disabled>United States (coming soon)</option>
+            <option value="AE" disabled>United Arab Emirates (coming soon)</option>
+            <option value="SG" disabled>Singapore (coming soon)</option>
+          </select>
+        </div>
+      </div>
+
       {/* TEMPLATE MODAL (Used for both Create and Edit) */}
       <Dialog open={isModalOpen} onOpenChange={(open) => {
         if (!open) {
@@ -227,6 +271,23 @@ export default function PayrollSettingsPage() {
                     <Percent className="w-4 h-4 absolute right-3 top-1/2 -translate-y-1/2 text-slate-400" />
                     <Input type="number" value={form.hraPercentOfCtc} onChange={e => setForm({...form, hraPercentOfCtc: Number(e.target.value)})} />
                   </div>
+                </div>
+
+                <div className="space-y-2">
+                  <label className="text-sm font-medium text-slate-700 flex justify-between">
+                    <span>Dearness Allowance (DA)</span> <span className="text-slate-400">% of CTC</span>
+                  </label>
+                  <div className="relative">
+                    <Percent className="w-4 h-4 absolute right-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                    <Input type="number" value={(form as any).dearnessPercentOfCtc ?? 0} onChange={e => setForm({...form, dearnessPercentOfCtc: Number(e.target.value)})} />
+                  </div>
+                </div>
+
+                <div className="rounded-lg bg-amber-50 border border-amber-200 p-2.5 text-[11px] text-amber-800 leading-relaxed">
+                  <span className="font-semibold">Professional Tax (state-wise):</span> ₹200/month standard in
+                  Karnataka &amp; Maharashtra (₹300 in February — annual ₹2,500). Slabs/thresholds differ by
+                  state; ₹208 applies only where a state&apos;s own slab computes so. Set per template below —
+                  custom earnings/deductions (DA, ESIC, special pays) join the main components panel.
                 </div>
 
                 <div className="space-y-2 pt-2 border-t border-slate-200">
@@ -450,6 +511,15 @@ export default function PayrollSettingsPage() {
         </DialogContent>
       </Dialog>
 
+      {/* BULK ASSIGN TO EMPLOYEES DIALOG (CEO req, Dec 2026) */}
+      <BulkAssignTemplateDialog
+        open={!!assignTarget}
+        onOpenChange={(open) => {
+          if (!open) setAssignTarget(null);
+        }}
+        fixedTemplate={assignTarget}
+      />
+
       {/* TEMPLATE GRID */}
       {isLoading ? (
         <CardGridSkeleton count={6} columns={3} showAvatar={false} />
@@ -571,6 +641,18 @@ export default function PayrollSettingsPage() {
                         </div>
                       </div>
                     )}
+
+                    {/* BULK ASSIGN ACTION (CEO req, Dec 2026) */}
+                    <div className="pt-4 border-t border-slate-100">
+                      <Button
+                        onClick={() => setAssignTarget({ id: template.id, name: template.name })}
+                        variant="outline"
+                        className="w-full border-indigo-200 text-indigo-700 hover:bg-indigo-50 hover:text-indigo-800"
+                      >
+                        <UserPlus className="w-4 h-4 mr-2" />
+                        Assign to Employees
+                      </Button>
+                    </div>
 
                   </CardContent>
                 </div>

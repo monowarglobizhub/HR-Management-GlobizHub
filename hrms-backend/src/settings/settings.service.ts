@@ -14,6 +14,7 @@ const ALLOWED_SETTINGS_FIELDS = new Set([
   'timeFormat',
   'workingDays',
   'fiscalYear',
+  'payrollCountry', // v3.12.0: payroll legislation country ("IN" today)
   'attendanceMethod',
   'officeLatitude',
   'officeLongitude',

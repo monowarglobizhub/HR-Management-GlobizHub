@@ -19,14 +19,14 @@ import {
   IndianRupee,
   ExternalLink,
   Clock,
+  CheckCircle2,
+  PieChart,
   Wallet,
 } from "lucide-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import {
   Select,
   SelectContent,
@@ -36,6 +36,19 @@ import {
 } from "@/components/ui/select";
 import { EmptyState } from "@/components/ui/empty-state";
 import { ComingSoonStrip } from "@/components/common/ComingSoon";
+import {
+  btn,
+  PageHeader,
+  StatCard,
+  StatusChip,
+  SectionCard,
+  DataTableShell,
+  th,
+  td,
+  statsGrid,
+  twoCol,
+} from "@/components/ui/kit";
+import { HBars, DonutChart } from "@/components/ui/charts";
 import api from "@/lib/api";
 import { organizationApi } from "@/lib/api";
 import { useViewMode } from "@/context/ViewModeContext";
@@ -94,36 +107,35 @@ const STATUS_OPTIONS = [
   "PENDING", "HR_APPROVED", "ACCOUNTS_APPROVED", "BRANCH_APPROVED", "APPROVED", "REIMBURSED", "REJECTED",
 ];
 
-// Status chip colors — REJECTED red, REIMBURSED/APPROVED green, in-flight shades of amber.
-function statusBadgeClass(status: string): string {
+// Status chip tones — REJECTED red, REIMBURSED/APPROVED green, in-flight shades.
+function statusTone(status: string): string {
   switch (status) {
     case "REJECTED":
-      return "bg-red-100 text-red-800 border-red-200";
+      return "danger";
     case "REIMBURSED":
-      return "bg-green-100 text-green-800 border-green-200";
     case "APPROVED":
-      return "bg-emerald-100 text-emerald-800 border-emerald-200";
+      return "success";
     case "BRANCH_APPROVED":
-      return "bg-amber-200 text-amber-900 border-amber-300";
+      return "warning";
     case "ACCOUNTS_APPROVED":
-      return "bg-orange-100 text-orange-800 border-orange-200";
+      return "violet";
     case "HR_APPROVED":
-      return "bg-yellow-100 text-yellow-800 border-yellow-200";
+      return "info";
     case "PENDING":
     default:
-      return "bg-amber-100 text-amber-800 border-amber-200";
+      return "warning";
   }
 }
 
-function actionBadgeClass(action: string): string {
+function actionTone(action: string): string {
   switch (action) {
     case "APPROVED":
-      return "bg-emerald-100 text-emerald-800 border-emerald-200";
+      return "success";
     case "REJECTED":
-      return "bg-red-100 text-red-800 border-red-200";
+      return "danger";
     case "SKIPPED":
     default:
-      return "bg-slate-100 text-slate-600 border-slate-200";
+      return "neutral";
   }
 }
 
@@ -272,12 +284,37 @@ export default function ExpensesPage() {
     let totalClaimed = 0;
     let totalReimbursed = 0;
     let pendingCount = 0;
+    let approvedCount = 0;
     for (const c of claims) {
       totalClaimed += Number(c.amount || 0);
       if (c.status === "REIMBURSED") totalReimbursed += Number(c.amount || 0);
+      if (c.status === "APPROVED" || c.status === "REIMBURSED") approvedCount += 1;
       if (!["APPROVED", "REIMBURSED", "REJECTED"].includes(c.status)) pendingCount += 1;
     }
-    return { totalClaimed, totalReimbursed, pendingCount };
+    return { totalClaimed, totalReimbursed, pendingCount, approvedCount };
+  }, [allClaims]);
+
+  // ----- Chart data (admin tab, computed from the fetched claims) -----
+  const categoryCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const c of allClaims || []) {
+      const label = prettyCategory(c.category);
+      counts.set(label, (counts.get(label) || 0) + 1);
+    }
+    return Array.from(counts.entries())
+      .map(([label, value]) => ({ label, value }))
+      .sort((a, b) => b.value - a.value);
+  }, [allClaims]);
+
+  const statusMix = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const c of allClaims || []) {
+      const label = prettyStatus(c.status);
+      counts.set(label, (counts.get(label) || 0) + 1);
+    }
+    return Array.from(counts.entries())
+      .map(([label, value]) => ({ label, value }))
+      .sort((a, b) => b.value - a.value);
   }, [allClaims]);
 
   const yearOptions = Array.from({ length: 5 }, (_, i) => now.getFullYear() - 2 + i);
@@ -291,14 +328,14 @@ export default function ExpensesPage() {
   );
 
   const renderStatusBadge = (s: string) => (
-    <Badge className={`border font-semibold ${statusBadgeClass(s)}`}>{prettyStatus(s)}</Badge>
+    <StatusChip tone={statusTone(s)}>{prettyStatus(s)}</StatusChip>
   );
 
   const renderTimeline = (claim: ExpenseClaim) => {
     const approvals = claim.approvals || [];
     return (
-      <TableRow key={`${claim.id}-timeline`}>
-        <TableCell colSpan={7} className="bg-slate-50/70 border-l-2 border-l-primary/30">
+      <tr key={`${claim.id}-timeline`}>
+        <td colSpan={7} className="border-b border-slate-100 bg-slate-50/70 px-3 py-2.5 text-slate-700 border-l-2 border-l-indigo-400/40">
           <div className="py-2 space-y-2">
             <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
               Approval trail — current level {claim.currentLevel ?? "-"} ({LEVEL_NAMES[claim.currentLevel ?? 0] || "—"})
@@ -309,9 +346,9 @@ export default function ExpensesPage() {
               <div className="flex flex-col gap-1.5">
                 {approvals.map((a, i) => (
                   <div key={i} className="flex flex-wrap items-center gap-2 text-xs">
-                    <Badge variant="outline" className={`font-semibold ${actionBadgeClass(a.action)}`}>
+                    <StatusChip tone={actionTone(a.action)}>
                       {a.action}
-                    </Badge>
+                    </StatusChip>
                     <span className="font-semibold text-slate-700">
                       {a.levelName || LEVEL_NAMES[a.level] || `Level ${a.level}`}
                     </span>
@@ -323,25 +360,19 @@ export default function ExpensesPage() {
               </div>
             )}
           </div>
-        </TableCell>
-      </TableRow>
+        </td>
+      </tr>
     );
   };
 
   return (
     <div className="max-w-[1200px] mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 space-y-8">
       {/* HEADER */}
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
-        <div>
-          <h1 className="type-large-title font-bold text-foreground tracking-tight flex items-center">
-            <Receipt className="size-8 mr-3 text-primary stroke-[1.5]" />
-            Expense Management
-          </h1>
-          <p className="type-subhead text-label-secondary mt-1">
-            Submit expense claims with bills, track multi-level approvals, and monitor reimbursements.
-          </p>
-        </div>
-      </div>
+      <PageHeader
+        icon={Receipt}
+        title="Expense Management"
+        description="Submit expense claims with bills, track multi-level approvals, and monitor reimbursements."
+      />
 
       {/* OCR Assistant cross-link: receipt scanning preview (v3.9.6) */}
       <ComingSoonStrip
@@ -460,7 +491,7 @@ export default function ExpensesPage() {
                   </div>
                 </div>
                 <div className="flex justify-end pt-2 border-t border-slate-100">
-                  <Button type="submit" disabled={createMutation.isPending}>
+                  <button type="submit" className={btn.primary} disabled={createMutation.isPending}>
                     {createMutation.isPending ? (
                       <>
                         <Loader2 className="w-4 h-4 mr-2 animate-spin" /> Submitting…
@@ -468,7 +499,7 @@ export default function ExpensesPage() {
                     ) : (
                       "Submit Claim"
                     )}
-                  </Button>
+                  </button>
                 </div>
               </form>
             </CardContent>
@@ -489,62 +520,65 @@ export default function ExpensesPage() {
                   description="Submit your first claim using the form above — attach a bill for faster approval."
                 />
               ) : (
-                <Table>
-                  <TableHeader>
-                    <TableRow className="bg-slate-50">
-                      <TableHead className="w-8"></TableHead>
-                      <TableHead>Title</TableHead>
-                      <TableHead>Category</TableHead>
-                      <TableHead className="text-right">Amount</TableHead>
-                      <TableHead>Date</TableHead>
-                      <TableHead>Status</TableHead>
-                      <TableHead>Bill</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
+                <DataTableShell>
+                  <thead>
+                    <tr>
+                      <th className={`${th} w-8`}></th>
+                      <th className={th}>Title</th>
+                      <th className={th}>Category</th>
+                      <th className={`${th} text-right`}>Amount</th>
+                      <th className={th}>Date</th>
+                      <th className={th}>Status</th>
+                      <th className={th}>Bill</th>
+                    </tr>
+                  </thead>
+                  <tbody>
                     {myClaims.map((claim) => (
                       <Fragment key={claim.id}>
-                        <TableRow className="cursor-pointer" onClick={() => setExpandedId(expandedId === claim.id ? null : claim.id)}>
-                          <TableCell>
+                        <tr
+                          className="cursor-pointer transition-colors hover:bg-slate-50/70"
+                          onClick={() => setExpandedId(expandedId === claim.id ? null : claim.id)}
+                        >
+                          <td className={td}>
                             {expandedId === claim.id ? (
                               <ChevronDown className="w-4 h-4 text-slate-400" />
                             ) : (
                               <ChevronRight className="w-4 h-4 text-slate-400" />
                             )}
-                          </TableCell>
-                          <TableCell>
+                          </td>
+                          <td className={td}>
                             <p className="font-semibold text-slate-800">{claim.title}</p>
                             {claim.description && (
                               <p className="text-xs text-slate-500 truncate max-w-[240px]">{claim.description}</p>
                             )}
-                          </TableCell>
-                          <TableCell>{renderCategoryBadge(claim.category)}</TableCell>
-                          <TableCell className="text-right font-bold text-slate-800 tabular-nums">
+                          </td>
+                          <td className={td}>{renderCategoryBadge(claim.category)}</td>
+                          <td className={`${td} text-right font-bold text-slate-800 tabular-nums`}>
                             {format(claim.amount, { decimals: 2 })}
-                          </TableCell>
-                          <TableCell className="text-slate-600">{fmtDate(claim.expenseDate)}</TableCell>
-                          <TableCell>{renderStatusBadge(claim.status)}</TableCell>
-                          <TableCell>
+                          </td>
+                          <td className={`${td} text-slate-600 whitespace-nowrap`}>{fmtDate(claim.expenseDate)}</td>
+                          <td className={td}>{renderStatusBadge(claim.status)}</td>
+                          <td className={td}>
                             {claim.billUrl ? (
                               <a
                                 href={claim.billUrl}
                                 target="_blank"
                                 rel="noopener noreferrer"
                                 onClick={(e) => e.stopPropagation()}
-                                className="inline-flex items-center text-xs font-semibold text-primary hover:underline"
+                                className="inline-flex items-center text-xs font-semibold text-indigo-600 hover:underline"
                               >
                                 View <ExternalLink className="w-3 h-3 ml-1" />
                               </a>
                             ) : (
                               <span className="text-xs text-slate-400">—</span>
                             )}
-                          </TableCell>
-                        </TableRow>
+                          </td>
+                        </tr>
                         {expandedId === claim.id && renderTimeline(claim)}
                       </Fragment>
                     ))}
-                  </TableBody>
-                </Table>
+                  </tbody>
+                </DataTableShell>
               )}
             </CardContent>
           </Card>
@@ -567,24 +601,24 @@ export default function ExpensesPage() {
                   description="No expense claims are waiting at your approval level right now."
                 />
               ) : (
-                <Table>
-                  <TableHeader>
-                    <TableRow className="bg-slate-50">
-                      <TableHead>Claimant</TableHead>
-                      <TableHead>Category</TableHead>
-                      <TableHead>Title</TableHead>
-                      <TableHead className="text-right">Amount</TableHead>
-                      <TableHead>Date</TableHead>
-                      <TableHead>Bill</TableHead>
-                      <TableHead className="min-w-[280px]">Action</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
+                <DataTableShell>
+                  <thead>
+                    <tr>
+                      <th className={th}>Claimant</th>
+                      <th className={th}>Category</th>
+                      <th className={th}>Title</th>
+                      <th className={`${th} text-right`}>Amount</th>
+                      <th className={th}>Date</th>
+                      <th className={th}>Bill</th>
+                      <th className={`${th} min-w-[280px]`}>Action</th>
+                    </tr>
+                  </thead>
+                  <tbody>
                     {pendingClaims.map((claim) => {
                       const emp = claim.employee;
                       return (
-                        <TableRow key={claim.id}>
-                          <TableCell>
+                        <tr key={claim.id} className="transition-colors hover:bg-slate-50/70">
+                          <td className={td}>
                             <p className="font-semibold text-slate-800">
                               {emp ? `${emp.firstName} ${emp.lastName}` : "Employee"}
                             </p>
@@ -593,33 +627,33 @@ export default function ExpensesPage() {
                               {emp?.department?.name ? ` · ${emp.department.name}` : ""}
                               {emp?.department?.branch?.name ? ` · ${emp.department.branch.name}` : ""}
                             </p>
-                          </TableCell>
-                          <TableCell>{renderCategoryBadge(claim.category)}</TableCell>
-                          <TableCell>
+                          </td>
+                          <td className={td}>{renderCategoryBadge(claim.category)}</td>
+                          <td className={td}>
                             <p className="font-medium text-slate-800">{claim.title}</p>
                             {claim.description && (
                               <p className="text-xs text-slate-500 truncate max-w-[220px]">{claim.description}</p>
                             )}
-                          </TableCell>
-                          <TableCell className="text-right font-bold text-slate-800 tabular-nums">
+                          </td>
+                          <td className={`${td} text-right font-bold text-slate-800 tabular-nums`}>
                             {format(claim.amount, { decimals: 2 })}
-                          </TableCell>
-                          <TableCell className="text-slate-600">{fmtDate(claim.expenseDate)}</TableCell>
-                          <TableCell>
+                          </td>
+                          <td className={`${td} text-slate-600 whitespace-nowrap`}>{fmtDate(claim.expenseDate)}</td>
+                          <td className={td}>
                             {claim.billUrl ? (
                               <a
                                 href={claim.billUrl}
                                 target="_blank"
                                 rel="noopener noreferrer"
-                                className="inline-flex items-center text-xs font-semibold text-primary hover:underline"
+                                className="inline-flex items-center text-xs font-semibold text-indigo-600 hover:underline"
                               >
                                 Bill <ExternalLink className="w-3 h-3 ml-1" />
                               </a>
                             ) : (
                               <span className="text-xs text-slate-400">—</span>
                             )}
-                          </TableCell>
-                          <TableCell onClick={(e) => e.stopPropagation()}>
+                          </td>
+                          <td className={td} onClick={(e) => e.stopPropagation()}>
                             <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
                               <Input
                                 placeholder="Comment (optional)"
@@ -635,37 +669,34 @@ export default function ExpensesPage() {
                                 </p>
                               ) : (
                               <div className="flex gap-2">
-                                <Button
-                                  size="sm"
-                                  className="h-8 bg-emerald-600 hover:bg-emerald-700 text-white"
+                                <button
+                                  className={btn.success}
                                   disabled={approveMutation.isPending}
                                   onClick={() =>
                                     approveMutation.mutate({ id: claim.id, comment: actionComments[claim.id] })
                                   }
                                 >
-                                  <Check className="w-3.5 h-3.5 mr-1" /> Approve
-                                </Button>
-                                <Button
-                                  size="sm"
-                                  variant="destructive"
-                                  className="h-8"
+                                  <Check className="h-3.5 w-3.5" /> Approve
+                                </button>
+                                <button
+                                  className={btn.danger}
                                   disabled={rejectMutation.isPending || !(actionComments[claim.id] || "").trim()}
                                   title="A rejection reason (comment) is required"
                                   onClick={() =>
                                     rejectMutation.mutate({ id: claim.id, comment: (actionComments[claim.id] || "").trim() })
                                   }
                                 >
-                                  <X className="w-3.5 h-3.5 mr-1" /> Reject
-                                </Button>
+                                  <X className="h-3.5 w-3.5" /> Reject
+                                </button>
                               </div>
                               )}
                             </div>
-                          </TableCell>
-                        </TableRow>
+                          </td>
+                        </tr>
                       );
                     })}
-                  </TableBody>
-                </Table>
+                  </tbody>
+                </DataTableShell>
               )}
             </CardContent>
           </Card>
@@ -674,27 +705,43 @@ export default function ExpensesPage() {
         {/* ==================== TAB 3: ALL CLAIMS (ADMIN) ==================== */}
         {isAdminRole && (
           <TabsContent value="all" className="space-y-6 pt-4">
-            {/* Summary chips */}
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-              <Card className="bg-white border-slate-200">
-                <CardContent className="pt-5 pb-4 px-5">
-                  <p className="text-xs font-semibold uppercase tracking-wider text-slate-500">Total Claimed</p>
-                  <p className="text-xl font-bold text-slate-900 mt-1 tabular-nums">{format(summary.totalClaimed)}</p>
-                </CardContent>
-              </Card>
-              <Card className="bg-white border-slate-200">
-                <CardContent className="pt-5 pb-4 px-5">
-                  <p className="text-xs font-semibold uppercase tracking-wider text-slate-500">Reimbursed</p>
-                  <p className="text-xl font-bold text-emerald-700 mt-1 tabular-nums">{format(summary.totalReimbursed)}</p>
-                </CardContent>
-              </Card>
-              <Card className="bg-white border-slate-200">
-                <CardContent className="pt-5 pb-4 px-5">
-                  <p className="text-xs font-semibold uppercase tracking-wider text-slate-500">Pending Claims</p>
-                  <p className="text-xl font-bold text-amber-700 mt-1 tabular-nums">{summary.pendingCount}</p>
-                </CardContent>
-              </Card>
+            {/* Summary stat cards */}
+            <div className={statsGrid}>
+              <StatCard label="Submitted Claims" value={allClaims?.length ?? 0} icon={Receipt} tone="indigo" hint="In the selected month" />
+              <StatCard label="Approved" value={summary.approvedCount} icon={CheckCircle2} tone="emerald" hint="Approved or reimbursed" />
+              <StatCard label="Pending Claims" value={summary.pendingCount} icon={Clock} tone="amber" hint="Awaiting approval" />
+              <StatCard
+                label="Total Amount"
+                value={format(summary.totalClaimed)}
+                icon={IndianRupee}
+                tone="violet"
+                hint={`${format(summary.totalReimbursed)} reimbursed`}
+              />
             </div>
+
+            {/* Chart row — computed from the loaded claims */}
+            {(categoryCounts.length > 0 || statusMix.length > 0) && (
+              <div className={twoCol}>
+                <SectionCard
+                  title="Claims by Category"
+                  subtitle="Where expense spend is claimed most"
+                  icon={Receipt}
+                >
+                  <HBars data={categoryCounts} />
+                </SectionCard>
+                <SectionCard
+                  title="Status Mix"
+                  subtitle="Claim statuses for the selected period"
+                  icon={PieChart}
+                >
+                  <DonutChart
+                    data={statusMix}
+                    centerValue={allClaims?.length ?? 0}
+                    centerLabel="claims"
+                  />
+                </SectionCard>
+              </div>
+            )}
 
             {/* Filters */}
             <Card className="bg-white border-slate-200">
@@ -768,36 +815,36 @@ export default function ExpensesPage() {
                     description="No expense claims match the selected month / filters."
                   />
                 ) : (
-                  <Table>
-                    <TableHeader>
-                      <TableRow className="bg-slate-50">
-                        <TableHead className="w-8"></TableHead>
-                        <TableHead>Employee</TableHead>
-                        <TableHead>Category</TableHead>
-                        <TableHead>Title</TableHead>
-                        <TableHead className="text-right">Amount</TableHead>
-                        <TableHead>Date</TableHead>
-                        <TableHead>Status</TableHead>
-                        <TableHead>Action</TableHead>
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
+                  <DataTableShell>
+                    <thead>
+                      <tr>
+                        <th className={`${th} w-8`}></th>
+                        <th className={th}>Employee</th>
+                        <th className={th}>Category</th>
+                        <th className={th}>Title</th>
+                        <th className={`${th} text-right`}>Amount</th>
+                        <th className={th}>Date</th>
+                        <th className={th}>Status</th>
+                        <th className={th}>Action</th>
+                      </tr>
+                    </thead>
+                    <tbody>
                       {allClaims.map((claim) => {
                         const emp = claim.employee;
                         return (
                           <Fragment key={claim.id}>
-                            <TableRow
-                              className="cursor-pointer"
+                            <tr
+                              className="cursor-pointer transition-colors hover:bg-slate-50/70"
                               onClick={() => setExpandedId(expandedId === claim.id ? null : claim.id)}
                             >
-                              <TableCell>
+                              <td className={td}>
                                 {expandedId === claim.id ? (
                                   <ChevronDown className="w-4 h-4 text-slate-400" />
                                 ) : (
                                   <ChevronRight className="w-4 h-4 text-slate-400" />
                                 )}
-                              </TableCell>
-                              <TableCell>
+                              </td>
+                              <td className={td}>
                                 <p className="font-semibold text-slate-800">
                                   {emp ? `${emp.firstName} ${emp.lastName}` : "Employee"}
                                 </p>
@@ -805,9 +852,9 @@ export default function ExpensesPage() {
                                   {emp?.employeeCode || ""}
                                   {emp?.department?.branch?.name ? ` · ${emp.department.branch.name}` : ""}
                                 </p>
-                              </TableCell>
-                              <TableCell>{renderCategoryBadge(claim.category)}</TableCell>
-                              <TableCell>
+                              </td>
+                              <td className={td}>{renderCategoryBadge(claim.category)}</td>
+                              <td className={td}>
                                 <p className="font-medium text-slate-800">{claim.title}</p>
                                 {claim.billUrl && (
                                   <a
@@ -815,39 +862,38 @@ export default function ExpensesPage() {
                                     target="_blank"
                                     rel="noopener noreferrer"
                                     onClick={(e) => e.stopPropagation()}
-                                    className="text-xs text-primary hover:underline inline-flex items-center"
+                                    className="text-xs text-indigo-600 hover:underline inline-flex items-center"
                                   >
                                     Bill <ExternalLink className="w-3 h-3 ml-0.5" />
                                   </a>
                                 )}
-                              </TableCell>
-                              <TableCell className="text-right font-bold text-slate-800 tabular-nums">
+                              </td>
+                              <td className={`${td} text-right font-bold text-slate-800 tabular-nums`}>
                                 {format(claim.amount, { decimals: 2 })}
-                              </TableCell>
-                              <TableCell className="text-slate-600">{fmtDate(claim.expenseDate)}</TableCell>
-                              <TableCell>{renderStatusBadge(claim.status)}</TableCell>
-                              <TableCell>
+                              </td>
+                              <td className={`${td} text-slate-600 whitespace-nowrap`}>{fmtDate(claim.expenseDate)}</td>
+                              <td className={td}>{renderStatusBadge(claim.status)}</td>
+                              <td className={td}>
                                 {canReimburse && claim.status === "APPROVED" && (
-                                  <Button
-                                    size="sm"
-                                    className="h-8 bg-primary text-primary-foreground"
+                                  <button
+                                    className={btn.primary}
                                     disabled={reimburseMutation.isPending}
                                     onClick={(e) => {
                                       e.stopPropagation();
                                       reimburseMutation.mutate(claim.id);
                                     }}
                                   >
-                                    <IndianRupee className="w-3.5 h-3.5 mr-1" /> Mark Reimbursed
-                                  </Button>
+                                    <IndianRupee className="h-3.5 w-3.5" /> Mark Reimbursed
+                                  </button>
                                 )}
-                              </TableCell>
-                            </TableRow>
+                              </td>
+                            </tr>
                             {expandedId === claim.id && renderTimeline(claim)}
                           </Fragment>
                         );
                       })}
-                    </TableBody>
-                  </Table>
+                    </tbody>
+                  </DataTableShell>
                 )}
               </CardContent>
             </Card>

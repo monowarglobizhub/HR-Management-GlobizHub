@@ -29,6 +29,8 @@ import {
   Target,
 } from "lucide-react";
 import api from "@/lib/api";
+import { btn } from "@/components/ui/kit";
+import { cn } from "@/lib/utils";
 
 interface SkillGapAnalysisModalProps {
   isOpen: boolean;
@@ -126,16 +128,16 @@ export default function SkillGapAnalysisModal({
   return (
     <Dialog open={isOpen} onOpenChange={onClose}>
       <DialogContent className="sm:max-w-3xl max-h-[90vh] overflow-y-auto rounded-2xl border shadow-2xl p-6">
-        <DialogHeader className="pb-3 border-b">
+        <DialogHeader className="pb-3 border-b border-slate-100">
           <div className="flex items-center gap-2.5">
-            <div className="p-2 rounded-xl bg-primary/10 text-primary border border-primary/20">
-              <Sparkles className="w-5 h-5" />
-            </div>
+            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-indigo-100 bg-indigo-50 text-indigo-600">
+              <Sparkles className="h-5 w-5" />
+            </span>
             <div>
-              <DialogTitle className="text-xl font-bold tracking-tight text-foreground">
+              <DialogTitle className="text-lg font-bold tracking-tight text-slate-900">
                 Universal Competency & Skill Gap Analyzer
               </DialogTitle>
-              <p className="text-xs text-muted-foreground mt-0.5">
+              <p className="text-xs text-slate-500 mt-0.5">
                 Compare an employee&apos;s current assessed competencies against current or target position requirements.
               </p>
             </div>
@@ -296,7 +298,7 @@ export default function SkillGapAnalysisModal({
                         <Button
                           size="sm"
                           variant="outline"
-                          className="h-7 text-xs gap-1 border-primary/30 text-primary hover:bg-primary/10 shrink-0"
+                          className={cn(btn.outline, "h-7 text-xs text-indigo-700 shrink-0")}
                           onClick={() => {
                             onClose();
                             onDraftPlanForGap({
@@ -321,7 +323,7 @@ export default function SkillGapAnalysisModal({
                     <div className="pt-2">
                       <Button
                         size="sm"
-                        className="w-full gap-2 text-xs bg-primary text-primary-foreground hover:bg-primary/90"
+                        className={cn(btn.primary, "w-full")}
                         onClick={() => {
                           onClose();
                           onDraftPlanForGap({
@@ -375,8 +377,8 @@ export default function SkillGapAnalysisModal({
           </div>
         ) : null}
 
-        <DialogFooter className="pt-4 border-t mt-4">
-          <Button variant="outline" onClick={onClose} className="h-9 text-xs">
+        <DialogFooter className="pt-4 border-t border-slate-100 mt-4">
+          <Button variant="outline" onClick={onClose} className={btn.outline}>
             Close
           </Button>
         </DialogFooter>

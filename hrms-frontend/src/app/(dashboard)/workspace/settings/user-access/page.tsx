@@ -134,8 +134,9 @@ function UserAccessPageInner() {
       const s = d as LoginAccessState;
       setLoginState(s);
       setLoginUsername(s.suggestedUsername || "");
-    } catch (err) {
-      toast({ title: "Could not load login access", description: err(err, ""), variant: "destructive" });
+    } catch (e) {
+      // `err` is the shared error-message helper — the catch var must not shadow it
+      toast({ title: "Could not load login access", description: err(e, ""), variant: "destructive" });
       setLoginEmp(null);
     } finally {
       setLoginLoading(false);

@@ -25,6 +25,7 @@ import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { ComingSoonCard, ComingSoonBadge } from "@/components/common/ComingSoon";
 import { OCR_VALIDATORS, type ValidationResult } from "@/lib/ocr/validators";
+import { btn, PageHeader } from "@/components/ui/kit";
 
 export default function OcrAssistantPage() {
   // Document verifier
@@ -46,26 +47,17 @@ export default function OcrAssistantPage() {
   return (
     <div className="p-4 md:p-8 max-w-6xl mx-auto space-y-5">
       {/* Header */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2.5">
-          <div className="rounded-xl bg-primary/10 p-2.5">
-            <ScanLine className="h-5 w-5 text-primary" />
-          </div>
-          <div>
-            <h1 className="text-xl font-semibold tracking-tight flex items-center gap-2">
-              OCR Assistant <ComingSoonBadge />
-            </h1>
-            <p className="text-sm text-muted-foreground">
-              Document intelligence for onboarding, payroll KYC and expenses
-            </p>
-          </div>
-        </div>
-        <Button asChild variant="outline" size="sm">
-          <Link href="/workspace/ai">
-            AI Studio <ArrowRight className="ml-1.5 h-4 w-4" />
+      <PageHeader
+        icon={ScanLine}
+        title="OCR Assistant"
+        badge={<ComingSoonBadge />}
+        description="Document intelligence for onboarding, payroll KYC and expenses"
+        actions={
+          <Link href="/workspace/ai" className={btn.outline}>
+            AI Studio <ArrowRight className="h-4 w-4" />
           </Link>
-        </Button>
-      </div>
+        }
+      />
 
       <Tabs defaultValue="verify">
         <TabsList className="flex-wrap">

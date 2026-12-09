@@ -10,6 +10,31 @@ import { UpsertEmployeeStatutoryProfileDto } from '../dto/employee-statutory-pro
 export class StatutoryEstablishmentService {
   constructor(private readonly prisma: PrismaService) {}
 
+  /**
+   * v3.12.0 — statutory changes reach Finance Head / Management without fail.
+   */
+  private async notifyLeaders(companyId: string, title: string, message: string) {
+    try {
+      const recipients = await this.prisma.employee.findMany({
+        where: { companyId, role: { in: ['OWNER', 'HR_HEAD'] as any } },
+        select: { id: true },
+      });
+      if (recipients.length === 0) return;
+      await this.prisma.notification.createMany({
+        data: recipients.map((r) => ({
+          userId: r.id,
+          companyId,
+          title,
+          message,
+          type: 'PAYROLL',
+          link: '/workspace/payroll/statutory',
+        })),
+      });
+    } catch {
+      // notifications must never break the statutory operation
+    }
+  }
+
   async listEstablishments(companyId: string) {
     return this.prisma.statutoryEstablishment.findMany({
       where: { companyId },
@@ -43,7 +68,7 @@ export class StatutoryEstablishmentService {
   }
 
   async createEstablishment(companyId: string, dto: CreateEstablishmentDto) {
-    return this.prisma.statutoryEstablishment.create({
+    const establishment = await this.prisma.statutoryEstablishment.create({
       data: {
         companyId,
         name: dto.name,
@@ -55,6 +80,15 @@ export class StatutoryEstablishmentService {
           : null,
       },
     });
+
+    // v3.12.0: new establishment → Finance Head & Management
+    await this.notifyLeaders(
+      companyId,
+      'New statutory establishment added',
+      `"${establishment.name}" was added to statutory compliance (EPFO code: ${dto.epfoEstablishmentCode || '—'}, ESIC code: ${dto.esicEmployerCode || '—'}).`,
+    );
+
+    return establishment;
   }
 
   async updateEstablishment(
@@ -69,7 +103,7 @@ export class StatutoryEstablishmentService {
       throw new NotFoundException('Establishment not found');
     }
 
-    return this.prisma.statutoryEstablishment.update({
+    const establishment = await this.prisma.statutoryEstablishment.update({
       where: { id },
       data: {
         name: dto.name,
@@ -81,6 +115,15 @@ export class StatutoryEstablishmentService {
           : undefined,
       },
     });
+
+    // v3.12.0: establishment change → Finance Head & Management
+    await this.notifyLeaders(
+      companyId,
+      'Statutory establishment updated',
+      `"${establishment.name}" statutory establishment details were updated. Please verify PF/ESIC filings.`,
+    );
+
+    return establishment;
   }
 
   async upsertEmployeeProfile(
@@ -108,7 +151,7 @@ export class StatutoryEstablishmentService {
       : new Date();
     const effectiveTo = dto.effectiveTo ? new Date(dto.effectiveTo) : null;
 
-    return this.prisma.employeeStatutoryProfile.upsert({
+    const profile = await this.prisma.employeeStatutoryProfile.upsert({
       where: {
         employeeId_establishmentId_effectiveFrom: {
           employeeId: dto.employeeId,
@@ -130,6 +173,15 @@ export class StatutoryEstablishmentService {
         effectiveTo,
       },
     });
+
+    // v3.12.0: employee statutory ID change (UAN / ESIC IP) → Finance Head & Management
+    await this.notifyLeaders(
+      companyId,
+      'Employee statutory ID updated',
+      `${employee.firstName} ${employee.lastName} — UAN: ${dto.epfoUan || '—'}, ESIC IP: ${dto.esicIpNumber || '—'} on establishment "${establishment.name}".`,
+    );
+
+    return profile;
   }
 
   async listEmployeeProfiles(companyId: string, establishmentId: string) {

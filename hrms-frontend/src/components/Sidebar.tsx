@@ -45,6 +45,7 @@ import {
   FileSpreadsheet,
   PanelLeftClose,
   PanelLeftOpen,
+  UserCircle,
   type LucideIcon,
 } from "lucide-react";
 import { useViewMode } from "@/context/ViewModeContext";
@@ -115,21 +116,8 @@ export default function Sidebar({
   };
 
   // Navigation structure based on requested layout.
-  // v3.9.7: "Peer Talk" pinned to the very top of the sidebar; newer /
-  // add-on modules collected in a bottom "New & Add-ons" section.
+  // v3.13.0: Dashboard leads the sidebar; Peer Talk follows right after it.
   const sections: NavSection[] = [
-    {
-      title: "Communicate",
-      items: [
-        {
-          key: "messages",
-          name: "Peer Talk",
-          href: "/workspace/messages",
-          icon: MessageSquare,
-          planModuleKey: "messaging",
-        },
-      ],
-    },
     {
       title: "Workspace",
       items: [
@@ -138,6 +126,14 @@ export default function Sidebar({
           name: "Dashboard",
           href: "/workspace/dashboard",
           icon: LayoutDashboard,
+        },
+        {
+          // v4.0: Employee-portal "My Profile" — personal + employment data,
+          // skills and courses/certifications, visible to every role.
+          key: "my_profile",
+          name: "My Profile",
+          href: "/workspace/my-profile",
+          icon: UserCircle,
         },
         {
           key: "reports",
@@ -150,6 +146,18 @@ export default function Sidebar({
       ],
     },
     {
+      title: "Communicate",
+      items: [
+        {
+          key: "messages",
+          name: "Peer Talk",
+          href: "/workspace/messages",
+          icon: MessageSquare,
+          planModuleKey: "messages",
+        },
+      ],
+    },
+    {
       title: "Feedback",
       items: [
         {
@@ -158,6 +166,7 @@ export default function Sidebar({
           href: "/workspace/surveys",
           icon: BarChart3,
           badge: "New",
+          planModuleKey: "surveys",
         },
       ],
     },
@@ -169,6 +178,7 @@ export default function Sidebar({
           name: "Employee Onboarding",
           href: "/workspace/onboarding",
           icon: UserCheck,
+          planModuleKey: "onboarding",
         },
         {
           key: "recruitment",
@@ -195,30 +205,35 @@ export default function Sidebar({
           name: "Core HR",
           href: "/workspace/employees",
           icon: Users,
+          planModuleKey: "employees",
         },
         {
           key: "org_chart",
           name: "Org Chart",
           href: "/workspace/employees/org-chart",
           icon: Network,
+          planModuleKey: "org_chart",
         },
         {
           key: "designations",
           name: "Designations",
           href: "/workspace/settings/designations",
           icon: BadgeCheck,
+          planModuleKey: "designations",
         },
         {
           key: "user_access",
           name: "User Access",
           href: "/workspace/settings/user-access",
           icon: KeyRound,
+          planModuleKey: "user_access",
         },
         {
           key: "resignation",
           name: "Exit Management",
           href: "/workspace/resignation",
           icon: DoorOpen,
+          planModuleKey: "resignation",
         },
       ],
     },
@@ -230,6 +245,7 @@ export default function Sidebar({
           name: "Attendance",
           href: "/workspace/attendance",
           icon: Clock,
+          planModuleKey: "attendance",
         },
         // For Admin/Manager: Leave Approvals; For Employee: Leave
         isAdminOrHR || isManagerMode
@@ -238,12 +254,14 @@ export default function Sidebar({
               name: "Leave Approvals",
               href: "/workspace/leave/admin",
               icon: CalendarCheck,
+              planModuleKey: "leave_approvals",
             }
           : {
               key: "leave",
               name: "Leave",
               href: "/workspace/leave",
               icon: CalendarClock,
+              planModuleKey: "leave",
             },
         {
           key: "leave_policies",
@@ -251,20 +269,21 @@ export default function Sidebar({
           href: "/workspace/leave/admin/settings",
           icon: ScrollText,
           adminOnly: true,
+          planModuleKey: "leave_policies",
         },
         {
           key: "shift_swaps",
           name: "My Shifts",
           href: "/workspace/shifts",
           icon: ArrowLeftRight,
-          planModuleKey: "shift-swaps",
+          planModuleKey: "shift_swaps",
         },
         {
           key: "shift_swaps_request",
           name: "Shift Swaps",
           href: "/workspace/schedules/shift-swaps",
           icon: CalendarCheck,
-          planModuleKey: "shift-swaps",
+          planModuleKey: "shift_swaps_request",
         },
         // For Admin: Manage Schedules; For Employee: Schedules / Shifts
         isAdminOrHR || isManagerMode
@@ -273,19 +292,23 @@ export default function Sidebar({
               name: "Manage Schedules",
               href: "/workspace/schedules/admin",
               icon: CalendarIcon,
+              planModuleKey: "manage_schedules",
             }
           : {
               key: "schedules",
               name: "My Schedules",
               href: "/workspace/schedules",
               icon: Calendar,
+              planModuleKey: "schedules",
             },
       ],
     },
     {
       // v3.9.9: money-related modules grouped together — payroll, salary
       // templates (previously buried in Settings → Payroll), expenses and loans
-      title: "Payroll & Money",
+      // v3.12.0: label reflects the payroll legislation country (India today —
+      // CompanySettings.payrollCountry defaults to "IN"; more countries planned)
+      title: "Payroll (India)",
       items: [
         // For Admin: Payroll Processing; For Employee: My Payslips
         isAdminOrHR
@@ -301,7 +324,7 @@ export default function Sidebar({
               name: "My Payslips",
               href: "/workspace/my-payslips",
               icon: Banknote,
-              planModuleKey: "payroll",
+              planModuleKey: "payslips",
             },
         // Payroll console overview (HR/admin) — links payslip dispatch & statutory quick actions
         ...(isAdminOrHR
@@ -311,6 +334,15 @@ export default function Sidebar({
                 name: "Payroll Console",
                 href: "/workspace/payroll",
                 icon: Wallet,
+                planModuleKey: "payroll_console",
+              },
+              {
+                // v3.15.0: Gratuity (India) — Payment of Gratuity Act 1972
+                // estimator on its own page under the payroll module
+                key: "gratuity",
+                name: "Gratuity",
+                href: "/workspace/payroll/gratuity",
+                icon: PiggyBank,
                 planModuleKey: "payroll",
               },
               {
@@ -319,6 +351,7 @@ export default function Sidebar({
                 href: "/workspace/settings/payroll",
                 icon: FileSpreadsheet,
                 adminOnly: true,
+                planModuleKey: "salary_templates",
               },
             ]
           : []),
@@ -329,6 +362,7 @@ export default function Sidebar({
           name: "Expense Management",
           href: "/workspace/expenses",
           icon: Receipt,
+          planModuleKey: "expenses",
         },
         // Loans & salary advances (admin console / employee self-service) —
         // the page renders the right experience per role; plan-gated only.
@@ -356,7 +390,7 @@ export default function Sidebar({
           name: "Monthly Targets",
           href: "/workspace/performance-monthly",
           icon: Goal,
-          planModuleKey: "appraisal",
+          planModuleKey: "performance_monthly",
         },
       ],
     },
@@ -369,6 +403,7 @@ export default function Sidebar({
           name: "Tasks",
           href: "/workspace/tasks",
           icon: CheckSquare,
+          planModuleKey: "tasks",
         },
         // For Admin: Documents (Admin); For Employee: Documents
         isAdminOrHR
@@ -377,12 +412,14 @@ export default function Sidebar({
               name: "Documents (Admin)",
               href: "/workspace/documents/admin",
               icon: FileStack,
+              planModuleKey: "documents_admin",
             }
           : {
               key: "documents",
               name: "Documents",
               href: "/workspace/documents",
               icon: FolderOpen,
+              planModuleKey: "documents",
             },
         {
           key: "assets",
@@ -396,6 +433,7 @@ export default function Sidebar({
           name: "Outsource",
           href: "/workspace/outsource",
           icon: Building2,
+          planModuleKey: "outsource",
         },
       ],
     },
@@ -422,6 +460,10 @@ export default function Sidebar({
           href: "/workspace/ai",
           icon: BrainCircuit,
           badge: "New",
+          // v3.16.0: admin/HR only — attrition, payroll and resume intelligence
+          // is people-ops tooling; employees never see it in the nav.
+          adminOnly: true,
+          planModuleKey: "ai_studio",
         },
         {
           key: "ocr_assistant",
@@ -429,6 +471,7 @@ export default function Sidebar({
           href: "/workspace/ocr",
           icon: ScanLine,
           badge: "New",
+          planModuleKey: "ocr_assistant",
         },
       ],
     },
@@ -458,9 +501,12 @@ export default function Sidebar({
       return isAdminOrHR || sidebarModuleKeys.includes("employees");
     }
 
-    // Intelligence suite (AI Studio, OCR Assistant, Surveys) is self-service
-    // for every signed-in role — no plan gating or permission grant needed.
-    if (["ai_studio", "ocr_assistant", "surveys"].includes(item.key)) {
+    // Intelligence suite add-ons (OCR Assistant, Surveys) are self-service for
+    // every signed-in role — no permission grant needed. AI Studio sits above
+    // with adminOnly: true so the adminOnly check at the top hides it for
+    // employees. Plan gating for these (and every other module) is applied
+    // above via planModuleKey.
+    if (["ocr_assistant", "surveys"].includes(item.key)) {
       return true;
     }
 
@@ -473,6 +519,11 @@ export default function Sidebar({
     // Messaging, assets, performance and expenses pages follow the loans
     // pattern: everyone gets an entry, the page switches console vs self-service
     if (["messages", "assets", "appraisal", "expenses"].includes(item.key)) {
+      return true;
+    }
+
+    // v4.0: My Profile is a self-service page — every signed-in role sees it
+    if (item.key === "my_profile") {
       return true;
     }
 
@@ -507,6 +558,8 @@ export default function Sidebar({
         "manage_schedules",
         "payroll",
         "payroll_console",
+        // v3.15.0: gratuity estimator page (Payroll India section)
+        "gratuity",
         // v3.9.9: salary templates now a first-class nav item (settings/payroll)
         "salary_templates",
         "loans",

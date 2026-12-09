@@ -2,12 +2,13 @@
 
 import { useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { CalendarDays, Copy, Download, Loader2, Plus, Trash2, Upload } from "lucide-react";
+import { CalendarDays, Copy, Download, Loader2, Pencil, Plus, Trash2, Upload } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { useViewMode } from "@/context/ViewModeContext";
 import { leavesApi, organizationApi } from "@/lib/api";
 import { useToast } from "@/components/ToastProvider";
@@ -97,6 +98,21 @@ export default function HolidayCalendarPage() {
       invalidate();
     },
     onError: (e) => toast({ title: "Could not remove", description: err(e, ""), variant: "destructive" }),
+  });
+
+  // Edit holiday dialog state + update mutation (updateHoliday → PUT /leaves/holidays/:id)
+  const [editHoliday, setEditHoliday] = useState<HolidayRow | null>(null);
+  const [editForm, setEditForm] = useState<{ name: string; date: string; type: string; branchId: string | null }>({ name: "", date: "", type: "PUBLIC", branchId: null });
+
+  const editM = useMutation({
+    mutationFn: (payload: { id: string; data: { name?: string; date?: string; type?: string; branchId?: string | null } }) =>
+      leavesApi.updateHoliday(payload.id, payload.data),
+    onSuccess: () => {
+      toast({ title: "Holiday updated" });
+      setEditHoliday(null);
+      invalidate();
+    },
+    onError: (e) => toast({ title: "Could not update holiday", description: err(e, ""), variant: "destructive" }),
   });
 
   const copyM = useMutation({
@@ -332,9 +348,27 @@ export default function HolidayCalendarPage() {
                         <td className="py-2"><Badge className={TYPE_STYLES[h.type] ?? TYPE_STYLES.CUSTOM} variant="outline">{h.type}</Badge></td>
                         <td className="py-2 text-xs text-muted-foreground">{h.branchId ? (h.branch?.name ?? "Branch") : "Organisation-wide"}</td>
                         <td className="py-2 text-right">
-                          <Button size="sm" variant="ghost" className="text-red-600" disabled={delM.isPending} onClick={() => delM.mutate(h.id)}>
-                            <Trash2 className="w-4 h-4" />
-                          </Button>
+                          <div className="flex justify-end gap-1">
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              title="Edit holiday"
+                              onClick={() => {
+                                setEditHoliday(h);
+                                setEditForm({
+                                  name: h.name,
+                                  date: String(h.date).slice(0, 10),
+                                  type: h.type,
+                                  branchId: h.branchId,
+                                });
+                              }}
+                            >
+                              <Pencil className="w-4 h-4 text-slate-500" />
+                            </Button>
+                            <Button size="sm" variant="ghost" className="text-red-600" disabled={delM.isPending} onClick={() => delM.mutate(h.id)}>
+                              <Trash2 className="w-4 h-4" />
+                            </Button>
+                          </div>
                         </td>
                       </tr>
                     ))}
@@ -357,6 +391,61 @@ export default function HolidayCalendarPage() {
           </CardContent>
         </Card>
       </div>
+
+      {/* EDIT HOLIDAY DIALOG (updateHoliday) */}
+      <Dialog open={!!editHoliday} onOpenChange={(v) => !v && setEditHoliday(null)}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Edit holiday</DialogTitle>
+          </DialogHeader>
+          <div className="space-y-3 py-1">
+            <div className="space-y-1">
+              <Label>Name</Label>
+              <Input value={editForm.name} onChange={(e) => setEditForm({ ...editForm, name: e.target.value })} />
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <Label>Date</Label>
+                <Input type="date" value={editForm.date} onChange={(e) => setEditForm({ ...editForm, date: e.target.value })} />
+              </div>
+              <div className="space-y-1">
+                <Label>Type</Label>
+                <select
+                  className="h-9 w-full rounded-md border bg-background px-3 text-sm"
+                  value={editForm.type}
+                  onChange={(e) => setEditForm({ ...editForm, type: e.target.value })}
+                >
+                  {TYPE_OPTIONS.map((t) => (
+                    <option key={t} value={t}>{t}</option>
+                  ))}
+                </select>
+              </div>
+            </div>
+            <div className="space-y-1">
+              <Label>Scope</Label>
+              <select
+                className="h-9 w-full rounded-md border bg-background px-3 text-sm"
+                value={editForm.branchId || ""}
+                onChange={(e) => setEditForm({ ...editForm, branchId: e.target.value || null })}
+              >
+                <option value="">Organisation-wide</option>
+                {branches.map((b: any) => (
+                  <option key={b.id} value={b.id}>{b.name}</option>
+                ))}
+              </select>
+            </div>
+          </div>
+          <div className="flex justify-end gap-2">
+            <Button variant="outline" onClick={() => setEditHoliday(null)}>Cancel</Button>
+            <Button
+              disabled={!editForm.name || !editForm.date || editM.isPending}
+              onClick={() => editHoliday && editM.mutate({ id: editHoliday.id, data: editForm })}
+            >
+              {editM.isPending ? "Saving…" : "Save changes"}
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

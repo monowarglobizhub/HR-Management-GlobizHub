@@ -23,6 +23,8 @@ import {
 } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
+import { btn, PageHeader, SectionCard } from "@/components/ui/kit";
+import { DonutChart, HBars, compact, inrFmt } from "@/components/ui/charts";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
@@ -365,6 +367,27 @@ function LoansPageInner() {
     ];
   }, [summary, loans]);
 
+  // v3.14.0: loan book visuals derived from the already-loaded (branch-filtered) loans
+  const loanBookByStatus = useMemo(() => {
+    const m = new Map<string, number>();
+    loans.forEach((l) => m.set(l.status, (m.get(l.status) || 0) + Number(l.principalAmount || 0)));
+    return Array.from(m.entries()).map(([label, value]) => ({ label, value }));
+  }, [loans]);
+
+  const loanPrincipalByType = useMemo(() => {
+    const m = new Map<string, number>();
+    loans.forEach((l) => {
+      const label = TYPE_LABELS[l.type] ?? l.type;
+      m.set(label, (m.get(label) || 0) + Number(l.principalAmount || 0));
+    });
+    return Array.from(m.entries()).map(([label, value]) => ({ label, value }));
+  }, [loans]);
+
+  const totalLoanPrincipal = useMemo(
+    () => loans.reduce((a, l) => a + Number(l.principalAmount || 0), 0),
+    [loans],
+  );
+
   if (loading) {
     return (
       <div className="min-h-[60vh] flex items-center justify-center">
@@ -376,13 +399,11 @@ function LoansPageInner() {
   return (
     <div className="p-4 sm:p-6 lg:p-8 max-w-7xl mx-auto space-y-6">
       {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-        <div>
-          <h1 className="text-xl sm:text-2xl font-bold text-foreground flex items-center gap-2">
-            <PiggyBank className="h-6 w-6 text-primary" />
-            Loans &amp; Advances
-          </h1>
-          <p className="text-sm text-muted-foreground mt-1 flex items-center gap-1.5 flex-wrap">
+      <PageHeader
+        icon={PiggyBank}
+        title="Loans & Advances"
+        description={
+          <>
             {isAdmin
               ? "Company loan policy, approvals, repayment tracking and history"
               : "Your loans, advances and repayment schedule"}
@@ -391,25 +412,27 @@ function LoansPageInner() {
                 className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-muted border border-border text-[10px] font-semibold text-foreground"
                 title="Branch scope — change it from the navbar selector"
               >
-                <Building2 className="h-3 w-3 text-primary" />
+                <Building2 className="h-3 w-3 text-indigo-600" />
                 {selectedBranchId === "all" ? "All Branches" : selectedBranchName}
               </span>
             )}
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
-          {isAdmin && (
-            <Button variant="outline" size="sm" onClick={() => setShowSettings(true)}>
-              <Settings2 className="h-4 w-4 mr-1.5" />
-              Policy settings
-            </Button>
-          )}
-          <Button size="sm" onClick={() => setShowRequest(true)}>
-            <Plus className="h-4 w-4 mr-1.5" />
-            {isAdmin ? "New loan request" : "Request advance"}
-          </Button>
-        </div>
-      </div>
+          </>
+        }
+        actions={
+          <>
+            {isAdmin && (
+              <button className={btn.outline} onClick={() => setShowSettings(true)}>
+                <Settings2 className="h-4 w-4" />
+                Policy settings
+              </button>
+            )}
+            <button className={btn.primary} onClick={() => setShowRequest(true)}>
+              <Plus className="h-4 w-4" />
+              {isAdmin ? "New loan request" : "Request advance"}
+            </button>
+          </>
+        }
+      />
 
       {/* Admin summary strip */}
       {isAdmin && (
@@ -426,6 +449,23 @@ function LoansPageInner() {
               </CardContent>
             </Card>
           ))}
+        </div>
+      )}
+
+      {/* Loan book visuals (v3.14.0) — derived from the branch-filtered loan list */}
+      {isAdmin && loans.length > 0 && (
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+          <SectionCard title="Loan book by status" subtitle={`Principal disbursed across ${loans.length} loan(s)`}>
+            <DonutChart
+              data={loanBookByStatus}
+              format={(n) => inrFmt(n)}
+              centerValue={`₹${compact(totalLoanPrincipal)}`}
+              centerLabel="total principal"
+            />
+          </SectionCard>
+          <SectionCard title="Principal by loan type" subtitle="Where the lending money sits">
+            <HBars data={loanPrincipalByType} format={(n) => `₹${compact(n)}`} />
+          </SectionCard>
         </div>
       )}
 

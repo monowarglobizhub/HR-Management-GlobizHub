@@ -11,10 +11,12 @@ import {
   Request,
   UseGuards,
 } from '@nestjs/common';
+import { RequirePlanModule } from '../platform/subscriptions/guards/module-entitlement.guard';
 import { AuthGuard } from '../auth/auth.guard';
 import { OutsourceService } from './outsource.service';
 
 @Controller('outsource')
+@RequirePlanModule('outsource')
 @UseGuards(AuthGuard)
 export class OutsourceController {
   constructor(private readonly outsourceService: OutsourceService) {}

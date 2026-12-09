@@ -132,9 +132,25 @@ export default function EmployeeProfileSettings() {
   };
 
   // 5. Mutation to Save Profile (Using FormData for the file)
+  // v3.16.0: the photo now goes to the dedicated self-service endpoint
+  // POST /employees/me/photo (multipart, field "file") which returns
+  // { photoUrl }; personal fields keep PATCH /employees/me. Upload failures
+  // are surfaced with the server's message instead of failing silently.
   const saveMutation = useMutation({
     mutationFn: async () => {
       const token = localStorage.getItem("hrms_token");
+
+      if (selectedFile) {
+        const photoForm = new FormData();
+        photoForm.append("file", selectedFile);
+        await api.post(`/employees/me/photo`, photoForm, {
+          headers: {
+            Authorization: `Bearer ${token}`,
+            "Content-Type": "multipart/form-data",
+          },
+        });
+      }
+
       const submitData = new FormData();
 
       submitData.append("firstName", formData.firstName);
@@ -149,10 +165,6 @@ export default function EmployeeProfileSettings() {
         submitData.append("esicIpNumber", formData.esicIpNumber);
       }
 
-      if (selectedFile) {
-        submitData.append("profileImage", selectedFile);
-      }
-
       await api.patch(`/employees/me`, submitData, {
         headers: {
           Authorization: `Bearer ${token}`,
@@ -161,8 +173,19 @@ export default function EmployeeProfileSettings() {
       });
     },
     onSuccess: () => {
+      // Invalidate the self/profile caches so the new photo renders everywhere
+      // (this page, the navbar avatar and My Profile) immediately.
       queryClient.invalidateQueries({ queryKey: ["userProfile"] });
+      queryClient.invalidateQueries({ queryKey: ["userProfileBase"] });
+      setSelectedFile(null);
       alert("Profile updated successfully!");
+    },
+    onError: (e: any) => {
+      alert(
+        `Could not update profile: ${
+          e?.response?.data?.message ?? e?.message ?? "please try again"
+        }`
+      );
     },
   });
 

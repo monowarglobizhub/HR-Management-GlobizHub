@@ -8,6 +8,7 @@ import { EpfoEcrGeneratorService } from './epfo/epfo-ecr-generator.service';
 import { EsicCalculatorService } from './esic/esic-calculator.service';
 import { EsicFileGeneratorService } from './esic/esic-file-generator.service';
 import { StatutoryReturnService } from './returns/statutory-return.service';
+import { StatutoryChallanService } from './returns/statutory-challan.service';
 import { StatutoryReconciliationService } from './reconciliation/statutory-reconciliation.service';
 import { StatutoryComplianceController } from './statutory-compliance.controller';
 
@@ -23,6 +24,7 @@ import { StatutoryComplianceController } from './statutory-compliance.controller
     EsicFileGeneratorService,
     StatutoryCalculatorService,
     StatutoryReturnService,
+    StatutoryChallanService,
     StatutoryReconciliationService,
   ],
   exports: [

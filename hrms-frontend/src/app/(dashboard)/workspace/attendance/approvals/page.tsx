@@ -33,9 +33,16 @@ export default function AttendanceApprovalsPage() {
     reviewMutation.mutate({ id, status, note: reviewNotes[id] });
   };
 
-  const formatTime = (dateString?: string) => {
-    if (!dateString) return "N/A";
-    return new Date(dateString).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  // Punch times render as h:mm AM/PM; "—" when there is no punch on record.
+  const formatTime = (dateString?: string | null) => {
+    if (!dateString) return "—";
+    const d = new Date(dateString);
+    if (isNaN(d.getTime())) return "—";
+    return d.toLocaleTimeString("en-US", {
+      hour: "numeric",
+      minute: "2-digit",
+      hour12: true,
+    });
   };
 
   if (isLoading) return <div className="p-8 text-slate-500">Loading pending requests...</div>;
@@ -79,17 +86,35 @@ export default function AttendanceApprovalsPage() {
                     <Badge variant="outline" className="bg-amber-50 text-amber-700 border-amber-200">Pending Review</Badge>
                   </div>
 
-                  <div className="grid grid-cols-2 gap-4 mb-4">
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-4 mb-4">
                     <div className="space-y-1">
                       <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider flex items-center"><Calendar className="w-3 h-3 mr-1"/> Date</span>
                       <p className="font-medium">{new Date(req.date).toLocaleDateString()}</p>
                     </div>
                     <div className="space-y-1">
-                      <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider flex items-center"><Clock className="w-3 h-3 mr-1"/> Requested Times</span>
+                      <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider flex items-center"><Clock className="w-3 h-3 mr-1"/> Clock In (requested)</span>
                       <p className="font-medium text-emerald-600">
-                        {formatTime(req.requestedCheckIn)} - {formatTime(req.requestedCheckOut)}
+                        {formatTime(req.requestedCheckIn)}
                       </p>
                     </div>
+                    <div className="space-y-1">
+                      <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider flex items-center"><Clock className="w-3 h-3 mr-1"/> Clock Out (requested)</span>
+                      <p className="font-medium text-emerald-600">
+                        {formatTime(req.requestedCheckOut)}
+                      </p>
+                    </div>
+                    {/* The punch currently on record for that day — shown when
+                        the corrections payload carries the original times. */}
+                    {(req.originalCheckIn || req.attendance?.checkInTime || req.checkInTime) && (
+                      <div className="col-span-2 sm:col-span-3 space-y-1">
+                        <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider flex items-center"><Clock className="w-3 h-3 mr-1"/> Recorded punch (current)</span>
+                        <p className="font-medium text-slate-600 tabular-nums">
+                          {formatTime(req.originalCheckIn || req.attendance?.checkInTime || req.checkInTime)}
+                          {" — "}
+                          {formatTime(req.originalCheckOut || req.attendance?.checkOutTime || req.checkOutTime)}
+                        </p>
+                      </div>
+                    )}
                   </div>
 
                   <div className="bg-slate-50 p-3 rounded-md text-sm text-slate-700 border border-slate-100 flex items-start">

@@ -1,26 +1,76 @@
 "use client";
 
-import { useState } from "react";
+import ModuleGate from "@/components/ModuleGate";
+
+import { useMemo, useState } from "react";
+import Link from "next/link";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import api from "@/lib/api";
-import { Calculator, CheckCircle, AlertCircle, DollarSign, Settings2, PlayCircle } from "lucide-react";
+import { payrollApi } from "@/lib/api/payroll";
+import { attendanceApi } from "@/lib/api/attendance";
+import {
+  Calculator,
+  CheckCircle2,
+  AlertCircle,
+  Settings2,
+  PlayCircle,
+  ClipboardCheck,
+  Banknote,
+  ArrowRight,
+  FileSpreadsheet,
+  Download,
+  Loader2,
+  ShieldCheck,
+  HeartPulse,
+} from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+  DialogTrigger,
+  DialogFooter,
+  DialogDescription,
+} from "@/components/ui/dialog";
 import { TableSkeleton } from "@/components/skeletons";
 import { useCurrency } from "@/lib/currency";
+import { useToast } from "@/components/ToastProvider";
+import { PageHeader, SectionCard, StatusChip, btn, DataTableShell, th, td } from "@/components/ui/kit";
 
-export default function PayrollDashboard() {
+const MONTH_LABELS = [
+  "January", "February", "March", "April", "May", "June",
+  "July", "August", "September", "October", "November", "December",
+];
+
+// Client-side status guards for the bulk bar: only Draft/Pending records can
+// be approved, only Approved records can be marked paid. The backend enforces
+// the same rules (skipped ids come back in the response).
+const isApproveable = (status: string) => status === "DRAFT" || status === "PENDING";
+const isPayable = (status: string) => status === "APPROVED";
+
+function PayrollDashboardInner() {
   const queryClient = useQueryClient();
+  const { toast } = useToast();
   const [month, setMonth] = useState(new Date().getMonth() + 1);
   const [year, setYear] = useState(new Date().getFullYear());
-  
+  const [activeTab, setActiveTab] = useState("run");
+
   // State for the Salary Structure Modal
   const [selectedEmpId, setSelectedEmpId] = useState("");
   const [structForm, setStructForm] = useState({ basicSalary: 0, hra: 0, otherAllowances: 0, pfContribution: 0, taxDeduction: 0 });
   const [isModalOpen, setIsModalOpen] = useState(false);
+
+  // Review & Approve state: row selection + bulk confirm + header downloads
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [statusFilter, setStatusFilter] = useState("ALL");
+  const [bulkAction, setBulkAction] = useState<"APPROVED" | "PAID" | null>(null);
+  const [downloading, setDownloading] = useState<
+    "payroll" | "attendance" | "pf-challan" | "esic-challan" | null
+  >(null);
 
   // 1. Fetch all employees (Assume your /employees endpoint returns their salaryStructure)
   const { data: employees, isLoading } = useQuery({
@@ -30,6 +80,18 @@ export default function PayrollDashboard() {
       const res = await api.get(`/employees`);
       return res.data;
     }
+  });
+
+  // 1b. Payroll records for the loaded month — drives the stepper stage,
+  // the Review & Approve tab and the bulk actions.
+  const { data: payrolls, isLoading: loadingPayrolls } = useQuery({
+    queryKey: ["companyPayroll", String(month), String(year)],
+    queryFn: async () => {
+      const res = await api.get(`/payroll/company`, {
+        params: { month: String(month), year: String(year) },
+      });
+      return res.data;
+    },
   });
 
   // Company-configured currency (defaults to INR)
@@ -43,6 +105,7 @@ export default function PayrollDashboard() {
     onSuccess: () => {
       alert("Payroll processed successfully!");
       queryClient.invalidateQueries({ queryKey: ["employeesPayrollData"] });
+      queryClient.invalidateQueries({ queryKey: ["companyPayroll", String(month), String(year)] });
     },
     onError: (err: any) => {
       alert(err.response?.data?.message || "Failed to process payroll.");
@@ -70,6 +133,38 @@ export default function PayrollDashboard() {
     }
   });
 
+  // Bulk status transition (DRAFT/PENDING → APPROVED, APPROVED → PAID) via
+  // POST /payroll/bulk-status { ids, status } → { updated, skipped }
+  const bulkMutation = useMutation({
+    mutationFn: async ({ ids, status }: { ids: string[]; status: "APPROVED" | "PAID" }) =>
+      payrollApi.bulkStatus(ids, status),
+    onSuccess: (result: { updated: number; skipped?: string[] }, vars) => {
+      queryClient.invalidateQueries({ queryKey: ["companyPayroll"] });
+      const verb = vars.status === "APPROVED" ? "approved" : "marked paid";
+      const skipped = result?.skipped || [];
+      if (skipped.length > 0) {
+        const skippedNames = skipped.map(
+          (id) => payrollNameById[id] || `#${id.slice(0, 8)}`
+        );
+        toast({
+          title: `${result.updated} record${result.updated === 1 ? "" : "s"} ${verb}.`,
+          description: `Skipped ${skipped.length} record${skipped.length === 1 ? "" : "s"} (wrong status): ${skippedNames.slice(0, 6).join(", ")}${skippedNames.length > 6 ? ` +${skippedNames.length - 6} more` : ""}`,
+          variant: "warning",
+        });
+      } else {
+        toast({
+          title: `${result.updated} record${result.updated === 1 ? "" : "s"} ${verb} successfully.`,
+        });
+      }
+      setBulkAction(null);
+      setSelectedIds(new Set());
+    },
+    onError: (err: any) => {
+      toast(err.response?.data?.message || "Bulk status update failed.", "error");
+      setBulkAction(null);
+    },
+  });
+
   const openStructureModal = (emp: any) => {
     setSelectedEmpId(emp.id);
     setStructForm({
@@ -82,49 +177,387 @@ export default function PayrollDashboard() {
     setIsModalOpen(true);
   };
 
+  // ── Month payroll status summary (stepper + review tab) ────────────────────
+  const records: any[] = Array.isArray(payrolls) ? payrolls : [];
+  const pendingRecords = records.filter((r) => isApproveable(r.status));
+  const approvedRecords = records.filter((r) => isPayable(r.status));
+  const heldRecords = records.filter((r) => r.status === "HELD");
+  const unstructuredCount = (employees || []).filter((e: any) => !e.salaryStructure).length;
+
+  // Current stage of the monthly cycle for the loaded month:
+  // 1 templates → 2 generate → 3 review/approve → 4 mark paid → 5 outputs
+  const currentStage: number | null =
+    isLoading || loadingPayrolls
+      ? null
+      : records.length === 0
+        ? unstructuredCount > 0
+          ? 1
+          : 2
+        : pendingRecords.length > 0
+          ? 3
+          : approvedRecords.length > 0
+            ? 4
+            : 5;
+
+  const payrollNameById = useMemo(() => {
+    const map: Record<string, string> = {};
+    records.forEach((r) => {
+      const emp = r.employee || {};
+      map[r.id] = `${emp.firstName || ""} ${emp.lastName || ""}`.trim() || r.employee?.employeeCode || "";
+    });
+    return map;
+  }, [payrolls]);
+
+  const steps = [
+    {
+      n: 1,
+      title: "Assign salary templates",
+      where: "Settings → Payroll → Salary Templates → Assign to Employees",
+      done: (employees || []).length > 0 && unstructuredCount === 0,
+      href: "/workspace/settings/payroll",
+    },
+    {
+      n: 2,
+      title: "Generate month payroll",
+      where: "Run Payroll tab below → Process Pay for each employee",
+      done: records.length > 0,
+      tab: "run",
+    },
+    {
+      n: 3,
+      title: "Review & Approve",
+      where: "Review & Approve tab → tick rows → Approve selected",
+      done: records.length > 0 && pendingRecords.length === 0,
+      tab: "review",
+    },
+    {
+      n: 4,
+      title: "Mark paid",
+      where: "Review & Approve tab → Mark paid selected after the bank transfer",
+      done: records.length > 0 && approvedRecords.length === 0,
+      tab: "review",
+    },
+    {
+      n: 5,
+      title: "Payslips, ECR & bank advice",
+      where: "Payroll Management → payslips & ECR · Statutory → EPFO / ESIC files",
+      done: false,
+      href: "/workspace/payroll/admin",
+    },
+  ];
+
+  // ── Review & Approve: filter + selection helpers ───────────────────────────
+  const filteredRecords =
+    statusFilter === "ALL"
+      ? records
+      : statusFilter === "PENDING"
+        ? records.filter((r) => isApproveable(r.status))
+        : records.filter((r) => r.status === statusFilter);
+
+  const selectableIds = filteredRecords.map((r) => r.id as string);
+  const allFilteredSelected =
+    selectableIds.length > 0 && selectableIds.every((id) => selectedIds.has(id));
+  const toggleSelectAllFiltered = () => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (allFilteredSelected) {
+        selectableIds.forEach((id) => next.delete(id));
+      } else {
+        selectableIds.forEach((id) => next.add(id));
+      }
+      return next;
+    });
+  };
+
+  const selectedRecords = records.filter((r) => selectedIds.has(r.id));
+  const approveableSelected = selectedRecords.filter((r) => isApproveable(r.status));
+  const payableSelected = selectedRecords.filter((r) => isPayable(r.status));
+  const eligibleForBulk =
+    bulkAction === "APPROVED" ? approveableSelected.length : payableSelected.length;
+
+  const statusChip = (status: string) => {
+    switch (status) {
+      case "PAID":
+        return <StatusChip tone="success"><CheckCircle2 className="h-3 w-3" /> Paid</StatusChip>;
+      case "APPROVED":
+        return <StatusChip tone="info">Approved</StatusChip>;
+      case "HELD":
+        return <StatusChip tone="danger">On Hold</StatusChip>;
+      case "PENDING":
+        return <StatusChip tone="warning">Pending</StatusChip>;
+      case "DRAFT":
+        return <StatusChip tone="warning">Draft</StatusChip>;
+      default:
+        return <StatusChip tone="neutral">{status}</StatusChip>;
+    }
+  };
+
+  // ── Header XLSX downloads (blob flow mirrors the Register (Excel) export) ──
+  const downloadWorkbook = async (kind: "payroll" | "attendance") => {
+    setDownloading(kind);
+    try {
+      const res =
+        kind === "payroll"
+          ? await payrollApi.getDetailedReportXlsx(month, year)
+          : await attendanceApi.getReportXlsx(month, year);
+      const url = window.URL.createObjectURL(
+        new Blob([res.data], {
+          type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        })
+      );
+      const link = document.createElement("a");
+      link.href = url;
+      link.setAttribute(
+        "download",
+        kind === "payroll"
+          ? `Payroll-Detailed-${MONTH_LABELS[month - 1]}-${year}.xlsx`
+          : `Attendance-${MONTH_LABELS[month - 1]}-${year}.xlsx`
+      );
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.URL.revokeObjectURL(url);
+    } catch (err: any) {
+      let msg =
+        kind === "payroll"
+          ? "No payroll records found for this period. Please process payroll first."
+          : "No attendance records found for this period.";
+      if (err.response?.data instanceof Blob) {
+        try {
+          const parsed = JSON.parse(await err.response.data.text());
+          if (parsed.message) msg = parsed.message;
+        } catch {}
+      } else if (err.response?.data?.message) {
+        msg = err.response.data.message;
+      }
+      toast(msg, "error");
+    } finally {
+      setDownloading(null);
+    }
+  };
+
+  // ── v3.18.0: Employer statutory challan workbooks (PF / ESIC) ───────────────
+  // GET /payroll/pf-challan-xlsx & /payroll/esic-challan-xlsx → blob download,
+  // same flow as the Detailed Payroll button above.
+  const downloadChallan = async (kind: "pf" | "esi") => {
+    const key = kind === "pf" ? "pf-challan" : "esic-challan";
+    setDownloading(key);
+    try {
+      const res =
+        kind === "pf"
+          ? await payrollApi.getPfChallanXlsx(month, year)
+          : await payrollApi.getEsicChallanXlsx(month, year);
+      const url = window.URL.createObjectURL(
+        new Blob([res.data], {
+          type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        })
+      );
+      const link = document.createElement("a");
+      link.href = url;
+      link.setAttribute(
+        "download",
+        kind === "pf"
+          ? `PF-Challan-${MONTH_LABELS[month - 1]}-${year}.xlsx`
+          : `ESIC-Challan-${MONTH_LABELS[month - 1]}-${year}.xlsx`
+      );
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.URL.revokeObjectURL(url);
+    } catch (err: any) {
+      let msg =
+        kind === "pf"
+          ? "Could not generate the PF challan workbook for this period."
+          : "Could not generate the ESIC challan workbook for this period.";
+      if (err.response?.data instanceof Blob) {
+        try {
+          const parsed = JSON.parse(await err.response.data.text());
+          if (parsed.message) msg = parsed.message;
+        } catch {}
+      } else if (err.response?.data?.message) {
+        msg = err.response.data.message;
+      }
+      toast(msg, "error");
+    } finally {
+      setDownloading(null);
+    }
+  };
+
+  // Renders amounts from the payroll record; old rows may not carry the new
+  // employer fields — show an em-dash instead of ₹0 so missing ≠ zero.
+  const moneyOrDash = (v: any) =>
+    v === null || v === undefined ? "—" : fmt(Number(v));
+
+  // Employer contribution totals across the loaded month's payroll rows
+  // (0-safe: absent/null fields count as 0).
+  const employerPfTotal = records.reduce(
+    (sum, r) => sum + (Number(r.employerPf) || 0),
+    0
+  );
+  const employerEsiTotal = records.reduce(
+    (sum, r) => sum + (Number(r.employerEsi) || 0),
+    0
+  );
+
   if (isLoading) {
     return (
       <div className="p-4 md:p-8 max-w-6xl mx-auto">
-        <TableSkeleton rowCount={6} columnCount={6} title="Payroll Engine" subtitle="Manage salary structures and process monthly payouts." />
+        <TableSkeleton rowCount={6} columnCount={6} title="Payroll Console" subtitle="Run, review and pay the monthly payroll cycle." />
       </div>
     );
   }
 
   return (
     <div className="p-4 md:p-8 max-w-6xl mx-auto space-y-6">
-      <div className="flex items-center space-x-3 mb-6">
-        <div className="p-3 bg-emerald-600 rounded-lg text-white">
-          <Calculator className="w-6 h-6" />
+      {/* ── PAGE HEADER ─────────────────────────────────────────────────────── */}
+      <PageHeader
+        icon={Calculator}
+        title="Payroll Console"
+        description="Run the monthly payroll, review & approve payouts, mark them paid and download the detailed payroll / attendance workbooks — the whole cycle in one place."
+        actions={
+          <>
+            <button
+              className={btn.outline}
+              onClick={() => downloadWorkbook("payroll")}
+              disabled={downloading !== null}
+            >
+              {downloading === "payroll" ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <FileSpreadsheet className="h-4 w-4 text-emerald-600" />
+              )}
+              Detailed Payroll (Excel)
+            </button>
+            <button
+              className={btn.outline}
+              onClick={() => downloadWorkbook("attendance")}
+              disabled={downloading !== null}
+            >
+              {downloading === "attendance" ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Download className="h-4 w-4 text-indigo-600" />
+              )}
+              Attendance (Excel)
+            </button>
+            {/* v3.18.0: employer statutory challans (same Excel group) */}
+            <button
+              className={btn.outline}
+              onClick={() => downloadChallan("pf")}
+              disabled={downloading !== null}
+              title="Employer PF challan workbook — remittance summary + ECR rows"
+            >
+              {downloading === "pf-challan" ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <ShieldCheck className="h-4 w-4 text-indigo-600" />
+              )}
+              PF Challan (Excel)
+            </button>
+            <button
+              className={btn.outline}
+              onClick={() => downloadChallan("esi")}
+              disabled={downloading !== null}
+              title="Employer ESIC challan workbook — contribution summary"
+            >
+              {downloading === "esic-challan" ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <HeartPulse className="h-4 w-4 text-rose-600" />
+              )}
+              ESIC Challan (Excel)
+            </button>
+          </>
+        }
+      />
+
+      {/* ── HOW PAYROLL RUNS — 5-step stepper strip ─────────────────────────── */}
+      <SectionCard
+        title="How payroll runs"
+        subtitle="The monthly cycle — the glowing step is where your data is right now."
+        icon={PlayCircle}
+      >
+        <div className="flex items-stretch gap-1.5 overflow-x-auto pb-1">
+          {steps.map((step, idx) => {
+            const isActive = currentStage === step.n;
+            const body = (
+              <>
+                <span className="flex items-center gap-2">
+                  <span
+                    className={`inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[11px] font-bold ${
+                      isActive
+                        ? "bg-indigo-600 text-white shadow-[0_0_0_4px_rgba(99,102,241,0.18)]"
+                        : step.done
+                          ? "bg-emerald-500 text-white"
+                          : "border border-slate-300 bg-white text-slate-500"
+                    }`}
+                  >
+                    {step.done && !isActive ? <CheckCircle2 className="h-3.5 w-3.5" /> : step.n}
+                  </span>
+                  <span className={`text-xs font-bold ${isActive ? "text-indigo-900" : "text-slate-700"}`}>
+                    {step.title}
+                  </span>
+                </span>
+                <span className="mt-1 block text-[11px] leading-snug text-slate-500">{step.where}</span>
+              </>
+            );
+            const cls = `min-w-[170px] flex-1 rounded-lg border p-2.5 text-left transition-colors ${
+              isActive
+                ? "border-indigo-300 bg-indigo-50/80 ring-2 ring-indigo-200"
+                : "border-slate-200 bg-slate-50/60 hover:bg-slate-100/70"
+            }`;
+            return (
+              <div key={step.n} className="flex w-[186px] flex-none items-center gap-1.5 lg:w-auto lg:flex-1">
+                {step.href ? (
+                  <Link href={step.href} className={`${cls} w-full`}>{body}</Link>
+                ) : (
+                  <button type="button" onClick={() => step.tab && setActiveTab(step.tab)} className={`${cls} w-full cursor-pointer`}>
+                    {body}
+                  </button>
+                )}
+                {idx < steps.length - 1 && (
+                  <ArrowRight className="h-4 w-4 shrink-0 text-slate-300" />
+                )}
+              </div>
+            );
+          })}
         </div>
-        <div>
-          <h1 className="text-3xl font-bold text-slate-900">Payroll Engine</h1>
-          <p className="text-slate-500 mt-1">Manage salary structures and process monthly payouts.</p>
+      </SectionCard>
+
+      {/* ── PERIOD — drives payroll generation, review and the downloads ────── */}
+      <div className="flex flex-wrap items-end justify-between gap-3 rounded-xl border border-slate-200 bg-white p-3 shadow-xs">
+        <div className="flex items-end gap-3">
+          <div className="space-y-1">
+            <label className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Month</label>
+            <select
+              className="h-9 rounded-lg border border-slate-200 bg-white px-2 text-sm text-slate-800"
+              value={month}
+              onChange={(e) => setMonth(Number(e.target.value))}
+            >
+              {Array.from({ length: 12 }, (_, i) => (
+                <option key={i + 1} value={i + 1}>{MONTH_LABELS[i]}</option>
+              ))}
+            </select>
+          </div>
+          <div className="space-y-1">
+            <label className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Year</label>
+            <Input type="number" value={year} onChange={(e) => setYear(Number(e.target.value))} className="h-9 w-24" />
+          </div>
         </div>
+        <p className="max-w-sm text-[11px] text-slate-400">
+          Period drives payroll generation, the Review &amp; Approve table and the Excel downloads above.
+        </p>
       </div>
 
-      <Tabs defaultValue="run" className="w-full">
-        <TabsList className="w-full max-w-md grid grid-cols-2 bg-slate-100">
+      <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
+        <TabsList className="w-full max-w-xl grid grid-cols-3 bg-slate-100">
           <TabsTrigger value="run"><PlayCircle className="w-4 h-4 mr-2" /> Run Payroll</TabsTrigger>
+          <TabsTrigger value="review"><ClipboardCheck className="w-4 h-4 mr-2" /> Review &amp; Approve</TabsTrigger>
           <TabsTrigger value="structures"><Settings2 className="w-4 h-4 mr-2" /> Salary Structures</TabsTrigger>
         </TabsList>
 
         {/* TAB 1: RUN PAYROLL */}
         <TabsContent value="run" className="mt-6 space-y-4">
-          <Card className="border-emerald-100 bg-emerald-50/30">
-            <CardContent className="pt-6 flex flex-col md:flex-row gap-4 items-end">
-              <div className="space-y-2 flex-1">
-                <label className="text-sm font-semibold text-slate-700">Select Month</label>
-                <select className="w-full p-2 border rounded-md" value={month} onChange={(e) => setMonth(Number(e.target.value))}>
-                  {Array.from({ length: 12 }, (_, i) => (<option key={i+1} value={i+1}>{new Date(0, i).toLocaleString('default', { month: 'long' })}</option>))}
-                </select>
-              </div>
-              <div className="space-y-2 flex-1">
-                <label className="text-sm font-semibold text-slate-700">Select Year</label>
-                <Input type="number" value={year} onChange={(e) => setYear(Number(e.target.value))} />
-              </div>
-            </CardContent>
-          </Card>
-
           <Card>
             <CardHeader>
               <CardTitle>Employee Roster</CardTitle>
@@ -144,7 +577,7 @@ export default function PayrollDashboard() {
                           <AlertCircle className="w-4 h-4 mr-1" /> Needs Setup
                         </div>
                       ) : (
-                        <Button 
+                        <Button
                           onClick={() => processMutation.mutate(emp.id)}
                           disabled={processMutation.isPending}
                           className="bg-slate-900 hover:bg-slate-800 text-white"
@@ -160,7 +593,143 @@ export default function PayrollDashboard() {
           </Card>
         </TabsContent>
 
-        {/* TAB 2: SALARY STRUCTURES */}
+        {/* TAB 2: REVIEW & APPROVE — bulk actions on the month's payroll records */}
+        <TabsContent value="review" className="mt-6 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <StatusChip tone="warning">{pendingRecords.length} pending approval</StatusChip>
+              <StatusChip tone="info">{approvedRecords.length} approved</StatusChip>
+              <StatusChip tone="success">{records.filter((r) => r.status === "PAID").length} paid</StatusChip>
+              {heldRecords.length > 0 && (
+                <StatusChip tone="danger">{heldRecords.length} on hold</StatusChip>
+              )}
+              {/* v3.18.0: employer contribution totals for the loaded month */}
+              <StatusChip tone="violet" className="tabular-nums">
+                Employer PF total {fmt(employerPfTotal)}
+              </StatusChip>
+              <StatusChip tone="info" className="tabular-nums">
+                Employer ESI total {fmt(employerEsiTotal)}
+              </StatusChip>
+            </div>
+            <select
+              className="h-9 rounded-lg border border-slate-200 bg-white px-2 text-xs font-medium text-slate-700"
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+              aria-label="Filter payroll records by status"
+            >
+              <option value="ALL">All statuses</option>
+              <option value="PENDING">Pending approval (Draft)</option>
+              <option value="APPROVED">Approved</option>
+              <option value="PAID">Paid</option>
+              <option value="HELD">On hold</option>
+            </select>
+          </div>
+
+          {/* BULK BAR — appears when at least one row is selected */}
+          {selectedIds.size > 0 && (
+            <div className="flex flex-wrap items-center gap-2 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-2">
+              <StatusChip tone="info">{selectedIds.size} selected</StatusChip>
+              <button
+                className={btn.success}
+                disabled={approveableSelected.length === 0 || bulkMutation.isPending}
+                onClick={() => setBulkAction("APPROVED")}
+                title={approveableSelected.length === 0 ? "Only Draft / Pending records can be approved" : undefined}
+              >
+                <CheckCircle2 className="h-4 w-4" /> Approve selected
+              </button>
+              <button
+                className={btn.primary}
+                disabled={payableSelected.length === 0 || bulkMutation.isPending}
+                onClick={() => setBulkAction("PAID")}
+                title={payableSelected.length === 0 ? "Only Approved records can be marked paid" : undefined}
+              >
+                <Banknote className="h-4 w-4" /> Mark paid selected
+              </button>
+              <button className={btn.ghost} onClick={() => setSelectedIds(new Set())}>Clear</button>
+              <span className="text-[11px] text-slate-500">
+                Only Draft / Pending rows can be approved; only Approved rows can be marked paid — the rest are skipped.
+              </span>
+            </div>
+          )}
+
+          {loadingPayrolls ? (
+            <div className="flex items-center justify-center rounded-xl border border-slate-200 bg-white py-10 text-sm text-slate-400">
+              <Loader2 className="mr-2 h-4 w-4 animate-spin" /> Loading payroll records…
+            </div>
+          ) : filteredRecords.length === 0 ? (
+            <div className="rounded-xl border border-slate-200 bg-white py-12 text-center">
+              <ClipboardCheck className="mx-auto mb-2 h-10 w-10 text-slate-300" />
+              <p className="text-sm font-semibold text-slate-700">No payroll records {statusFilter === "ALL" ? "" : "match this filter "}for {MONTH_LABELS[month - 1]} {year}</p>
+              <p className="mt-1 text-xs text-slate-400">Run the payroll above (Run Payroll tab) to generate salaries for this period.</p>
+            </div>
+          ) : (
+            <DataTableShell>
+              <thead>
+                <tr>
+                  <th className={`${th} w-10`}>
+                    <input
+                      type="checkbox"
+                      className="h-4 w-4 accent-indigo-600"
+                      checked={allFilteredSelected}
+                      onChange={toggleSelectAllFiltered}
+                      aria-label="Select all filtered payroll records"
+                    />
+                  </th>
+                  <th className={th}>Employee</th>
+                  <th className={th}>Working Days</th>
+                  <th className={`${th} text-right`}>Gross</th>
+                  <th className={`${th} text-right`}>Employer PF</th>
+                  <th className={`${th} text-right`}>Employer ESI</th>
+                  <th className={`${th} text-right`}>Deductions</th>
+                  <th className={`${th} text-right`}>Net Salary</th>
+                  <th className={th}>Status</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filteredRecords.map((record: any) => (
+                  <tr key={record.id} className="hover:bg-slate-50/70">
+                    <td className={td}>
+                      <input
+                        type="checkbox"
+                        className="h-4 w-4 accent-indigo-600"
+                        checked={selectedIds.has(record.id)}
+                        onChange={() =>
+                          setSelectedIds((prev) => {
+                            const next = new Set(prev);
+                            if (next.has(record.id)) next.delete(record.id);
+                            else next.add(record.id);
+                            return next;
+                          })
+                        }
+                        aria-label={`Select payroll record for ${record.employee?.firstName || ""} ${record.employee?.lastName || ""}`}
+                      />
+                    </td>
+                    <td className={td}>
+                      <div className="font-semibold text-slate-900">
+                        {record.employee?.firstName} {record.employee?.lastName}
+                      </div>
+                      <div className="text-[11px] text-slate-500">{record.employee?.employeeCode}</div>
+                    </td>
+                    <td className={td}>
+                      <div className="tabular-nums">{record.presentDays} / {record.totalWorkingDays} days</div>
+                      {record.unpaidLeaves > 0 && (
+                        <div className="text-[11px] font-medium text-rose-500">{record.unpaidLeaves} LOP days</div>
+                      )}
+                    </td>
+                    <td className={`${td} text-right tabular-nums`}>{fmt(Number(record.basicPay || 0) + Number(record.allowances || 0))}</td>
+                    <td className={`${td} whitespace-nowrap text-right tabular-nums text-indigo-700`}>{moneyOrDash(record.employerPf)}</td>
+                    <td className={`${td} whitespace-nowrap text-right tabular-nums text-rose-600`}>{moneyOrDash(record.employerEsi)}</td>
+                    <td className={`${td} text-right tabular-nums text-rose-600`}>- {fmt(Number(record.deductions || 0))}</td>
+                    <td className={`${td} text-right font-bold tabular-nums text-slate-900`}>{fmt(Number(record.netSalary || 0))}</td>
+                    <td className={td}>{statusChip(record.status)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </DataTableShell>
+          )}
+        </TabsContent>
+
+        {/* TAB 3: SALARY STRUCTURES */}
         <TabsContent value="structures" className="mt-6">
           <Card>
             <CardHeader>
@@ -175,7 +744,7 @@ export default function PayrollDashboard() {
                       <p className="font-semibold text-slate-900">{emp.firstName} {emp.lastName}</p>
                       <p className="text-sm text-slate-500">{emp.department?.name || 'No Department'}</p>
                     </div>
-                    
+
                     <div className="flex-1 flex space-x-8 text-sm">
                       <div>
                         <p className="text-slate-500">Basic Pay</p>
@@ -238,6 +807,64 @@ export default function PayrollDashboard() {
           </div>
         </DialogContent>
       </Dialog>
+
+      {/* BULK STATUS CONFIRM DIALOG */}
+      <Dialog open={bulkAction !== null} onOpenChange={(open) => { if (!open) setBulkAction(null); }}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>
+              {bulkAction === "APPROVED" ? "Approve selected payroll records?" : "Mark selected records as paid?"}
+            </DialogTitle>
+            <DialogDescription>
+              {bulkAction === "APPROVED"
+                ? "Approved records unlock the Mark paid step. Only Draft / Pending records can be approved."
+                : "Mark paid confirms the bank transfer is done. Only Approved records can be marked paid."}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm text-slate-700">
+            <p>
+              <strong>{selectedIds.size}</strong> record{selectedIds.size === 1 ? "" : "s"} selected ·{" "}
+              <strong>{eligibleForBulk}</strong> will be {bulkAction === "APPROVED" ? "approved" : "marked paid"}.
+            </p>
+            {selectedIds.size - eligibleForBulk > 0 && (
+              <p className="text-xs text-amber-700">
+                {selectedIds.size - eligibleForBulk} record{(selectedIds.size - eligibleForBulk) === 1 ? "" : "s"} with a
+                different status will be skipped.
+              </p>
+            )}
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setBulkAction(null)}>Cancel</Button>
+            <Button
+              className={bulkAction === "APPROVED" ? "bg-emerald-600 hover:bg-emerald-700 text-white" : "bg-indigo-600 hover:bg-indigo-700 text-white"}
+              onClick={() =>
+                bulkMutation.mutate({
+                  ids: (bulkAction === "APPROVED" ? approveableSelected : payableSelected).map((r) => r.id),
+                  status: bulkAction!,
+                })
+              }
+              disabled={bulkMutation.isPending || eligibleForBulk === 0}
+            >
+              {bulkMutation.isPending ? (
+                <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+              ) : (
+                <CheckCircle2 className="h-4 w-4 mr-2" />
+              )}
+              Confirm {bulkAction === "APPROVED" ? "Approve" : "Mark paid"} ({eligibleForBulk})
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
+  );
+}
+
+// v3.14.0: plan gate — upgrade prompt when "payroll_console" is not in the
+// tenant's plan. Key mirrors src/lib/plan-modules.ts and the backend registry.
+export default function PayrollDashboard() {
+  return (
+    <ModuleGate moduleKey="payroll_console">
+      <PayrollDashboardInner />
+    </ModuleGate>
   );
 }

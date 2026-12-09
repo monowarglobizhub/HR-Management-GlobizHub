@@ -76,12 +76,14 @@ export function calculateStateProfessionalTax(input: StatePtInput): number {
 
     case 'TAMIL NADU':
     case 'TN': {
-      // Tamil Nadu: Semi-annual slabs. Monthly equivalent averaged:
-      if (gross <= 21000) return 0;
-      if (gross <= 30000) return 100;
-      if (gross <= 45000) return 150;
-      if (gross <= 60000) return 180;
-      return 208;
+      // Tamil Nadu — customer Register of Wages (Form No. XXVII, "Orginal ZNS
+      // LABS PAYROLL - PF (1).xlsx") ground truth: every row with earned gross
+      // above ₹12,500 deducts a flat ₹208/month (gross ₹15k–₹54k all show
+      // ₹208); the ₹10,000-gross row shows ₹115. Documented per the sheet:
+      //   gross > 12,500 → 208 | 7,501–12,500 → 115 | ≤ 7,500 → 0
+      if (gross > 12500) return 208;
+      if (gross > 7500) return 115;
+      return 0;
     }
 
     case 'MADHYA PRADESH':

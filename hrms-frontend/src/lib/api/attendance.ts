@@ -1,5 +1,22 @@
 import api from "../api";
 
+/**
+ * Shared implementation for the monthly attendance Excel workbook
+ * (GET /attendance/report-xlsx). Blob response — callers download `res.data`
+ * as `Attendance-<Month>-<Year>.xlsx`. `branchId` narrows to one branch.
+ */
+const getAttendanceReportXlsx = async (
+  month: number,
+  year: number,
+  branchId?: string
+) => {
+  const res = await api.get("/attendance/report-xlsx", {
+    params: { month, year, ...(branchId ? { branchId } : {}) },
+    responseType: "blob",
+  });
+  return res;
+};
+
 export const attendanceApi = {
   getMyStats: async () => {
     const res = await api.get("/attendance/my-stats");
@@ -51,6 +68,34 @@ export const attendanceApi = {
     return res.data;
   },
 
+  // ==========================================
+  // SHIFT ↔ ATTENDANCE CROSS-LINKS (CEO requirement: shifts & attendance
+  // correlate) — live roster totals + per-shift attendance summary + the
+  // per-day intensity series used by the attendance insight strip.
+  // ==========================================
+
+  /** Live "On Shift Now" roster from the schedules module. */
+  getOnShiftNow: async () => {
+    const res = await api.get("/schedules/on-shift-now");
+    return res.data;
+  },
+
+  /** Per-shift attendance summary for a date (defaults to tenant today). */
+  getShiftAttendanceSummary: async (params?: { date?: string }) => {
+    const res = await api.get("/schedules/attendance-summary", { params });
+    return res.data;
+  },
+
+  /** Working-intensity per-day series (scope: company | self). */
+  getWorkingIntensity: async (params?: {
+    scope?: string;
+    days?: number;
+    branchId?: string;
+  }) => {
+    const res = await api.get("/attendance/intensity", { params });
+    return res.data;
+  },
+
   exportAttendanceCsv: async (params?: {
     date?: string;
     departmentId?: string;
@@ -61,6 +106,46 @@ export const attendanceApi = {
       params,
       responseType: "blob",
     });
+    return res.data;
+  },
+
+  /**
+   * Monthly attendance workbook (Excel) — GET /attendance/report-xlsx.
+   * Returns the full Axios response so callers can stream `res.data` as a
+   * Blob download (filename: Attendance-<Month>-<Year>.xlsx).
+   */
+  getReportXlsx: getAttendanceReportXlsx,
+
+  // v3.18.0: Monthly late-coming summary (admin) — GET /attendance/late-summary
+  // ?month=&year= → [{ employeeId, employeeName, employeeCode, lateDays,
+  // totalLateMinutes, worstLateMinutes }]
+  getLateSummary: async (month: number, year: number) => {
+    const res = await api.get("/attendance/late-summary", {
+      params: { month, year },
+    });
+    return res.data;
+  },
+
+  // ==========================================
+  // FIELD / DEPUTATION ATTENDANCE APPROVALS
+  // Field punches (field staff / outsource deputation placements) only count
+  // as present after an HR Head or the employee's Department Head accepts
+  // them.
+  // ==========================================
+
+  /** List field attendance punches by approval status (default PENDING). */
+  getFieldApprovals: async (params?: { status?: string }) => {
+    const res = await api.get("/attendance/field-approvals", { params });
+    return res.data;
+  },
+
+  /** Approve or reject a field attendance punch. */
+  reviewFieldApproval: async (data: {
+    attendanceId: string;
+    decision: "APPROVED" | "REJECTED";
+    notes?: string;
+  }) => {
+    const res = await api.post("/attendance/field-approvals/approve", data);
     return res.data;
   },
 };
@@ -113,4 +198,7 @@ export const adminAttendanceApi = {
     const res = await api.get(`/attendance/admin/audit/${employeeId}`);
     return res.data;
   },
+
+  /** Monthly attendance workbook (Excel) — Payroll Console header download */
+  getReportXlsx: getAttendanceReportXlsx,
 };

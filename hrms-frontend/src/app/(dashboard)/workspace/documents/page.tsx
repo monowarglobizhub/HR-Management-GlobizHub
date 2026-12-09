@@ -1,5 +1,7 @@
 "use client";
 
+import ModuleGate from "@/components/ModuleGate";
+
 import { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -22,8 +24,9 @@ import {
 
 import { useViewMode } from "@/context/ViewModeContext";
 import { CardGridSkeleton } from "@/components/skeletons";
+import { StatCard, statsGrid } from "@/components/ui/kit";
 
-export default function EmployeeDocumentsPage() {
+function EmployeeDocumentsPageInner() {
   const router = useRouter();
   const queryClient = useQueryClient();
   const [uploadingId, setUploadingId] = useState<string | null>(null);
@@ -372,6 +375,25 @@ export default function EmployeeDocumentsPage() {
       
 
 
+      {/* Doc insights (v3.14.0) — derived from the loaded documents */}
+      {documents && documents.length > 0 && (
+        <div className={statsGrid}>
+          <StatCard label="My files" value={String(documents.length)} hint="across all categories" />
+          <StatCard
+            label="Need my action"
+            value={String(requiredDocs.filter((d: any) => d.status !== "VERIFIED").length)}
+            hint="requested or rejected"
+            tone="amber"
+          />
+          <StatCard
+            label="Verified"
+            value={String(documents.filter((d: any) => d.status === "VERIFIED").length)}
+            hint="approved by HR"
+            tone="emerald"
+          />
+        </div>
+      )}
+
       {/* 2. TAB PILLS (Horizontal toggle bar - visible only on mobile/tablet to avoid duplicate headers on desktop) */}
       <div className="grid grid-cols-2 lg:hidden gap-2.5 p-1.5 bg-slate-100/80 border border-slate-200/60 rounded-2xl shadow-inner max-w-5xl">
         {tabs.map((tab) => {
@@ -669,5 +691,15 @@ export default function EmployeeDocumentsPage() {
       </Dialog>
 
     </div>
+  );
+}
+
+// v3.14.0: plan gate — upgrade prompt when "documents" is not in the
+// tenant's plan. Key mirrors src/lib/plan-modules.ts and the backend registry.
+export default function EmployeeDocumentsPage() {
+  return (
+    <ModuleGate moduleKey="documents">
+      <EmployeeDocumentsPageInner />
+    </ModuleGate>
   );
 }

@@ -23,6 +23,7 @@ import { generateDepartmentScopedEmployeeCode } from './utils/employee-code.util
 import { SubscriptionLimitsService } from '../platform/subscriptions/subscription-limits.service';
 import { PlatformSettingsService } from '../platform/settings/platform-settings.service';
 import { branchScopeChunk, loadViewer } from '../common/branch-access.util';
+import { profilePhotoPublicUrl } from './profile-photo.util';
 
 const SENSITIVE_FIELDS = [
   'bankName',
@@ -128,6 +129,7 @@ export class EmployeeService {
         employeeCode: true, // ✅ Ensure the code is fetched for the frontend list
         gender: true, // ✅ Fetch gender for stats
         createdAt: true, // ✅ Fetch createdAt for stats
+        joiningDate: true, // ✅ DOJ for the directory list / CSV export
         reportingManagerId: true,
         reportingManager: {
           select: {
@@ -701,6 +703,22 @@ export class EmployeeService {
           ? null
           : await this.resolveBranchAssignment(companyId, dto.branchId);
     }
+    // v3.10.0 employment-profile dates: ''/null clears the value, an ISO
+    // string becomes a Date so Prisma stores a proper timestamp.
+    for (const f of [
+      'dateOfBirth',
+      'dateOfMarriage',
+      'promotionDate',
+      'lastAppraisalDate',
+      'lastIncrementDate',
+      'skillUpgradeRequestDate',
+    ]) {
+      if ((restDto as any)[f] !== undefined) {
+        (restDto as any)[f] = (restDto as any)[f]
+          ? new Date((restDto as any)[f])
+          : null;
+      }
+    }
     const encryptedData = encryptPayload(restDto);
 
     const updated = await this.prisma.employee.update({
@@ -887,10 +905,11 @@ export class EmployeeService {
     for (const field of FORBIDDEN) delete data[field as string];
 
     if (file) {
-      data.profilePhoto = await this.s3Service.uploadFile(
-        file,
-        'profile-photos',
-      );
+      // v3.16 photo fix: store locally (served from /uploads/profile-photos)
+      // instead of the S3 mock URL, which produced a permanently dead image
+      // link. Multer (ProfilePhotoFile interceptor) has already written the
+      // file to disk when storage=diskStorage is used.
+      data.profilePhoto = profilePhotoPublicUrl(file.filename);
     }
 
     if (data.bloodGroup === '') {
@@ -987,6 +1006,37 @@ export class EmployeeService {
     return decryptEmployee(updated);
   }
 
+  /**
+   * v3.16: dedicated profile-photo upload. Multer (ProfilePhotoFile
+   * interceptor) has already validated image/* + 5MB and written the file
+   * to uploads/profile-photos; persist the public /uploads URL on the
+   * Employee and return it as { photoUrl }.
+   */
+  async updateMyPhoto(employeeId: string, file?: Express.Multer.File) {
+    if (!file) {
+      throw new BadRequestException('No photo file uploaded');
+    }
+    const photoUrl = profilePhotoPublicUrl(file.filename);
+    const updated = await this.prisma.employee.update({
+      where: { id: employeeId },
+      data: { profilePhoto: photoUrl },
+      select: { id: true, companyId: true, profilePhoto: true },
+    });
+
+    await this.auditService
+      .logAction(
+        updated.companyId,
+        employeeId,
+        'UPDATE',
+        'Employee',
+        employeeId,
+        { info: 'Profile photo updated' },
+      )
+      .catch(() => {});
+
+    return { photoUrl };
+  }
+
   async getMyDevices(employeeId: string) {
     return this.prisma.employeeDevice.findMany({
       where: { employeeId },
@@ -1027,6 +1077,27 @@ export class EmployeeService {
       create: {
         employeeId,
         ...data,
+      },
+    });
+  }
+
+  // v3.18: self-service income-tax regime selection ("OLD" | "NEW") — the
+  // payroll service reads Employee.taxRegime and passes it to
+  // MonthlyTdsService.computeMonthlyTds() for the per-month payslip TDS.
+  async updateMyTaxRegime(
+    employeeId: string,
+    data: { taxRegime: 'OLD' | 'NEW'; taxAge?: number | null },
+  ) {
+    const update: Record<string, unknown> = { taxRegime: data.taxRegime };
+    if (data.taxAge !== undefined) update.taxAge = data.taxAge;
+
+    return this.prisma.employee.update({
+      where: { id: employeeId },
+      data: update,
+      select: {
+        id: true,
+        taxRegime: true,
+        taxAge: true,
       },
     });
   }
@@ -1145,6 +1216,36 @@ export class EmployeeService {
             establishment: true,
           },
         },
+        // v3.10.0: employment-profile summary inputs (gross/net salary,
+        // loans, expenses) — the CEO's 20-point employee profile card.
+        salaryStructure: true,
+        payrollRecords: {
+          orderBy: [{ year: 'desc' }, { month: 'desc' }],
+          take: 1,
+          select: {
+            month: true,
+            year: true,
+            basicPay: true,
+            allowances: true,
+            deductions: true,
+            presentDays: true,
+            unpaidLeaves: true,
+          },
+        },
+        employeeLoans: {
+          select: {
+            id: true,
+            type: true,
+            principalAmount: true,
+            monthlyEmi: true,
+            remainingBalance: true,
+            status: true,
+            disbursedDate: true,
+          },
+        },
+        expenseClaims: {
+          select: { id: true, title: true, amount: true, status: true, expenseDate: true },
+        },
       },
     });
     if (!employee) {
@@ -1152,8 +1253,54 @@ export class EmployeeService {
     }
     const decrypted = decryptEmployee(employee);
     const activeStat = employee.statutoryProfiles?.[0];
+
+    // Employment profile summary — gross/net from the latest payroll run (the
+    // numbers actually paid), falling back to the configured salary structure
+    // when payroll hasn't run yet.
+    const latestPayroll: any = decrypted.payrollRecords?.[0] || null;
+    const activeLoans = (decrypted.employeeLoans || []).filter(
+      (l: any) => l.status === 'ACTIVE',
+    );
+    const structureGross = decrypted.salaryStructure
+      ? (decrypted.salaryStructure.basicSalary || 0) +
+        (decrypted.salaryStructure.hra || 0) +
+        (decrypted.salaryStructure.otherAllowances || 0) +
+        (decrypted.salaryStructure.conveyanceAllowance || 0) +
+        (decrypted.salaryStructure.medicalAllowance || 0) +
+        (decrypted.salaryStructure.specialAllowance || 0)
+      : null;
+    const employmentProfile = {
+      grossSalary: latestPayroll
+        ? latestPayroll.basicPay + latestPayroll.allowances
+        : structureGross,
+      netSalary: latestPayroll
+        ? latestPayroll.basicPay +
+          latestPayroll.allowances -
+          latestPayroll.deductions
+        : null,
+      salaryPeriod: latestPayroll
+        ? `${String(latestPayroll.month).padStart(2, '0')}/${latestPayroll.year}`
+        : null,
+      loansAvailed: (decrypted.employeeLoans || []).length,
+      activeLoans: activeLoans.length,
+      loanOutstanding: activeLoans.reduce(
+        (s: number, l: any) => s + (l.remainingBalance || 0),
+        0,
+      ),
+      loanMonthlyDeduction: activeLoans.reduce(
+        (s: number, l: any) => s + (l.monthlyEmi || 0),
+        0,
+      ),
+      expensesRaised: (decrypted.expenseClaims || []).length,
+      expensesTotal: (decrypted.expenseClaims || []).reduce(
+        (s: number, e: any) => s + (e.amount || 0),
+        0,
+      ),
+    };
+
     return {
       ...decrypted,
+      employmentProfile,
       uanNumber: decrypted.uanNumber || activeStat?.epfoUan || null,
       esicIpNumber: activeStat?.esicIpNumber || null,
       establishmentId: activeStat?.establishmentId || null,

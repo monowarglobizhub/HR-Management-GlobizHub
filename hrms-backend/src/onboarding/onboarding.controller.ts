@@ -11,6 +11,7 @@ import {
   Request,
   ForbiddenException,
 } from '@nestjs/common';
+import { RequirePlanModule } from '../platform/subscriptions/guards/module-entitlement.guard';
 import { OnboardingService } from './onboarding.service';
 import { AuthGuard } from '../auth/auth.guard';
 import { CreateTemplateDto } from './dto/create-template.dto';
@@ -19,6 +20,7 @@ import { UpdateCaseStatusDto } from './dto/update-case-status.dto';
 import { AssignTemplateDto } from './dto/assign-template.dto';
 
 @Controller('onboarding')
+@RequirePlanModule('onboarding')
 @UseGuards(AuthGuard)
 export class OnboardingController {
   constructor(private readonly onboardingService: OnboardingService) {}

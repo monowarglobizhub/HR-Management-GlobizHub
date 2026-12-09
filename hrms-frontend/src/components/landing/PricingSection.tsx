@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { Check, Sparkles, Users } from "lucide-react";
+import { Building2, Check, Mail, Sparkles, Users } from "lucide-react";
 import ScrollReveal from "@/components/ui/ScrollReveal";
 import { usePublicConfig } from "@/hooks/usePublicConfig";
 import { FALLBACK_PRICING, PublicPricing, SectionData } from "@/lib/cms-types";
@@ -59,6 +59,23 @@ export default function PricingSection({ pricing, data = {} }: PricingSectionPro
   const footnote =
     data.footnote ??
     `Every limit, price and policy is controlled by the platform administrators — custom enterprise pricing available on request. Prices exclude GST (${cfg.gstPercent}%).`;
+
+  // Enterprise engagement (carried over from v3.11.0): a scoped, custom-priced
+  // banner below the self-serve plan cards. The CTA opens a prefilled enquiry
+  // mail so prospects hand over their requirements in one step.
+  const enterpriseFeatures: string[] = [
+    "Unlimited employees & multi-company groups",
+    "Custom statutory configurations per state/establishment",
+    "Dedicated onboarding & data migration",
+    "Priority SLA support",
+    "Custom reports & integrations",
+    "On-premise deployment options",
+  ];
+  const enterpriseMailto = `mailto:sales@globizhr.com?subject=${encodeURIComponent(
+    "Enterprise Enquiry",
+  )}&body=${encodeURIComponent(
+    "Hello GlobizHR team,\n\nWe are interested in the Enterprise plan. Please contact us to scope an engagement.\n\nOur requirements:\n- Organisation / group name:\n- Number of employees:\n- Companies / group entities:\n- States / establishments to cover:\n- Modules required (payroll, recruitment, training, etc.):\n- Custom reports & integrations needed:\n- Preferred deployment (cloud / on-premise):\n\nThank you,\n",
+  )}`;
 
   return (
     <section id="pricing" className="relative py-16 sm:py-24 bg-background overflow-hidden">
@@ -154,6 +171,44 @@ export default function PricingSection({ pricing, data = {} }: PricingSectionPro
             </div>
           </ScrollReveal>
         </div>
+
+        {/* Enterprise — custom scoped engagement (carried over from v3.11.0) */}
+        <ScrollReveal animation="fade-up">
+          <div className="mt-5 sm:mt-6 max-w-4xl mx-auto rounded-3xl border border-slate-700/60 bg-gradient-to-br from-slate-900 via-slate-800 to-slate-900 p-6 sm:p-8 text-white relative overflow-hidden shadow-xl">
+            <div className="absolute top-0 right-0 w-72 h-72 bg-emerald-500/10 blur-3xl rounded-full pointer-events-none" />
+            <div className="relative flex flex-col md:flex-row md:items-center gap-6 md:gap-8">
+              <div className="flex-1 min-w-0">
+                <div className="flex items-center gap-2 mb-1.5">
+                  <Building2 className="h-4 w-4 text-emerald-400 shrink-0" />
+                  <h3 className="text-lg font-bold text-white">Enterprise</h3>
+                </div>
+                <p className="text-xs text-slate-300 mb-4">
+                  Built around your requirements
+                </p>
+                <ul className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-2.5">
+                  {enterpriseFeatures.map((f) => (
+                    <li key={f} className="flex items-start gap-2 text-xs text-slate-200">
+                      <Check className="h-3.5 w-3.5 text-emerald-400 mt-0.5 shrink-0" />
+                      {f}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+              <div className="flex flex-col items-stretch md:items-center gap-3 md:w-56 shrink-0">
+                <a
+                  href={enterpriseMailto}
+                  className="inline-flex justify-center px-5 py-2.5 rounded-xl text-xs font-semibold bg-emerald-500 text-slate-950 hover:bg-emerald-400 transition-colors shadow-md"
+                >
+                  <Mail className="h-4 w-4 mr-2" />
+                  Talk to us
+                </a>
+                <p className="text-[11px] text-slate-400 md:text-center leading-relaxed">
+                  Custom pricing — scoped to your organisation&apos;s requirements
+                </p>
+              </div>
+            </div>
+          </div>
+        </ScrollReveal>
 
         <p className="text-center text-[11px] text-muted-foreground mt-6">
           {footnote}

@@ -1,14 +1,25 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import ModuleGate from "@/components/ModuleGate";
+
+import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import api, { leavesApi } from "@/lib/api";
-import { Loader2, CalendarCheck, Check, X, AlertCircle } from "lucide-react";
+import {
+  Loader2,
+  CalendarCheck,
+  CalendarDays,
+  Check,
+  CheckCircle2,
+  X,
+  XCircle,
+  Clock,
+  AlertCircle,
+  BarChart3,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import {
   Dialog,
   DialogContent,
@@ -17,9 +28,25 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import {
+  btn,
+  PageHeader,
+  StatCard,
+  StatusChip,
+  SectionCard,
+  DataTableShell,
+  th,
+  td,
+  statsGrid,
+  twoCol,
+} from "@/components/ui/kit";
+import { BarChart, HBars } from "@/components/ui/charts";
 import { useViewMode } from "@/context/ViewModeContext";
 
-export default function AdminLeaveApprovalPage() {
+const prettyLeaveType = (t?: string) =>
+  (t || "—").replace(/_/g, " ").toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase());
+
+function AdminLeaveApprovalPageInner() {
   const queryClient = useQueryClient();
   const router = useRouter();
 
@@ -91,84 +118,176 @@ export default function AdminLeaveApprovalPage() {
 
   const isLoading = isLoadingUser || isLoadingLeaves;
 
+  // ----- Derived stats & charts (computed from the loaded leave list) -----
+  const leaveList: Array<any> = useMemo(
+    () => (Array.isArray(leaves) ? leaves : []),
+    [leaves]
+  );
+
+  const now = new Date();
+  const pendingCount = leaveList.filter((r) => r.status === "PENDING").length;
+  const approvedThisMonth = leaveList.filter((r) => {
+    if (r.status !== "APPROVED") return false;
+    const d = new Date(r.startDate);
+    return d.getMonth() === now.getMonth() && d.getFullYear() === now.getFullYear();
+  }).length;
+  const rejectedCount = leaveList.filter((r) => r.status === "REJECTED").length;
+
+  // HBars data — leave requests grouped by type
+  const leaveTypeCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const r of leaveList) {
+      const label = prettyLeaveType(r.type);
+      counts.set(label, (counts.get(label) || 0) + 1);
+    }
+    return Array.from(counts.entries())
+      .map(([label, value]) => ({ label, value }))
+      .sort((a, b) => b.value - a.value)
+      .slice(0, 7);
+  }, [leaveList]);
+
+  // BarChart data — requests started per month over the last 6 months
+  const monthlyCounts = useMemo(() => {
+    const buckets: Array<{ label: string; value: number }> = [];
+    for (let i = 5; i >= 0; i--) {
+      const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+      const label = d.toLocaleDateString("en-IN", { month: "short" });
+      const value = leaveList.filter((r) => {
+        const rd = new Date(r.startDate);
+        return rd.getMonth() === d.getMonth() && rd.getFullYear() === d.getFullYear();
+      }).length;
+      buckets.push({ label, value });
+    }
+    return buckets;
+  }, [leaveList]);
+
+  const getStatusChip = (status: string) => {
+    switch (status) {
+      case "APPROVED":
+        return <StatusChip tone="success">Approved</StatusChip>;
+      case "REJECTED":
+        return <StatusChip tone="danger">Rejected</StatusChip>;
+      case "WITHDRAWN":
+        return <StatusChip tone="neutral">Withdrawn</StatusChip>;
+      case "PENDING":
+        return <StatusChip tone="warning">Pending</StatusChip>;
+      default:
+        return <StatusChip tone="info">{status}</StatusChip>;
+    }
+  };
+
   return (
-    <div className="p-8 max-w-6xl mx-auto space-y-6">
-      <div>
-        <h1 className="text-3xl font-bold text-slate-900">Leave Approvals</h1>
-        <p className="text-slate-500 mt-1">Review and manage pending time-off requests from your team members.</p>
+    <div className="p-4 sm:p-8 max-w-6xl mx-auto space-y-6">
+      <PageHeader
+        icon={CalendarCheck}
+        title="Leave Approvals"
+        description="Review and manage pending time-off requests from your team members."
+        badge={
+          pendingCount > 0 ? (
+            <StatusChip tone="warning">{pendingCount} pending</StatusChip>
+          ) : undefined
+        }
+      />
+
+      {/* STAT CARDS */}
+      <div className={statsGrid}>
+        <StatCard label="Pending Requests" value={pendingCount} icon={Clock} tone="amber" hint="Awaiting your decision" />
+        <StatCard
+          label="Approved This Month"
+          value={approvedThisMonth}
+          icon={CheckCircle2}
+          tone="emerald"
+          hint={now.toLocaleDateString("en-IN", { month: "long", year: "numeric" })}
+        />
+        <StatCard label="Total Requests" value={leaveList.length} icon={CalendarDays} tone="indigo" />
+        <StatCard label="Rejected" value={rejectedCount} icon={XCircle} tone="rose" />
       </div>
 
-      <Card className="border-slate-200 shadow-sm">
-        <CardHeader className="bg-slate-50/50 border-b border-slate-100">
-          <CardTitle className="flex items-center text-lg text-slate-800">
-            <CalendarCheck className="mr-2 h-5 w-5 text-emerald-500" />
-            Company Leave Requests
-          </CardTitle>
-          <CardDescription>Approve or reject employee leave applications.</CardDescription>
-        </CardHeader>
-        <CardContent className="p-0">
-          {isLoading ? (
-            <div className="flex justify-center items-center h-48 text-emerald-500">
-              <Loader2 className="h-8 w-8 animate-spin" />
-            </div>
-          ) : error ? (
-            <div className="p-6 text-center text-red-500">Failed to load leave requests. (Ensure you are logged in as Admin/HR).</div>
-          ) : leaves?.length === 0 ? (
-            <div className="p-12 text-center text-slate-500">No leave requests found from your employees yet.</div>
-          ) : (
-            <Table>
-              <TableHeader>
-                <TableRow className="bg-slate-50/50 hover:bg-slate-50/50">
-                  <TableHead className="font-semibold text-slate-700">Employee</TableHead>
-                  <TableHead className="font-semibold text-slate-700">Branch</TableHead>
-                  <TableHead className="font-semibold text-slate-700">Type</TableHead>
-                  <TableHead className="font-semibold text-slate-700">Dates</TableHead>
-                  <TableHead className="font-semibold text-slate-700">Days</TableHead>
-                  <TableHead className="font-semibold text-slate-700">Reason</TableHead>
-                  <TableHead className="font-semibold text-slate-700">Status</TableHead>
-                  <TableHead className="font-semibold text-slate-700 text-right">Actions</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {leaves.map((req: any) => (
-                  <TableRow key={req.id}>
-                    <TableCell className="font-medium text-slate-900">
+      {/* CHART ROW — computed from the loaded leave list */}
+      {!isLoading && leaveList.length > 0 && (
+        <div className={twoCol}>
+          <SectionCard
+            title="Leave Types by Request Count"
+            subtitle="Which time-off types your team uses most"
+            icon={BarChart3}
+          >
+            <HBars data={leaveTypeCounts} />
+          </SectionCard>
+          <SectionCard
+            title="Requests per Month"
+            subtitle="Leave requests started — last 6 months"
+            icon={CalendarDays}
+          >
+            <BarChart data={monthlyCounts} height={150} />
+          </SectionCard>
+        </div>
+      )}
+
+      <SectionCard
+        title="Company Leave Requests"
+        subtitle="Approve or reject employee leave applications."
+        icon={CalendarCheck}
+        bodyClassName="p-0"
+      >
+        {isLoading ? (
+          <div className="flex justify-center items-center h-48 text-indigo-500">
+            <Loader2 className="h-8 w-8 animate-spin" />
+          </div>
+        ) : error ? (
+          <div className="p-6 text-center text-rose-600">Failed to load leave requests. (Ensure you are logged in as Admin/HR).</div>
+        ) : leaveList.length === 0 ? (
+          <div className="p-12 text-center text-slate-500">No leave requests found from your employees yet.</div>
+        ) : (
+          <DataTableShell className="rounded-t-none border-0 shadow-none border-t border-slate-100">
+            <thead>
+              <tr>
+                <th className={th}>Employee</th>
+                <th className={th}>Branch</th>
+                <th className={th}>Type</th>
+                <th className={th}>Dates</th>
+                <th className={th}>Days</th>
+                <th className={th}>Reason</th>
+                <th className={th}>Status</th>
+                <th className={`${th} text-right`}>Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {leaveList.map((req: any) => (
+                <tr key={req.id} className="transition-colors hover:bg-slate-50/70">
+                  <td className={td}>
+                    <span className="font-medium text-slate-900">
                       {req.employee?.firstName} {req.employee?.lastName}
-                      <span className="block text-xs text-slate-400 font-normal">
-                        {req.employee?.employeeCode ? `${req.employee.employeeCode} · ` : ""}
-                        {req.employee?.email}
+                    </span>
+                    <span className="block text-xs text-slate-400 font-normal">
+                      {req.employee?.employeeCode ? `${req.employee.employeeCode} · ` : ""}
+                      {req.employee?.email}
+                    </span>
+                  </td>
+                  <td className={td}>
+                    <Badge variant="outline" className="text-[10px] font-medium bg-slate-50">
+                      {req.employee?.department?.branch?.name || "—"}
+                    </Badge>
+                  </td>
+                  <td className={td}>
+                    <Badge variant="outline" className="font-semibold">{prettyLeaveType(req.type)}</Badge>
+                  </td>
+                  <td className={`${td} text-slate-600 text-xs whitespace-nowrap`}>
+                    {new Date(req.startDate).toLocaleDateString("en-IN")} → {new Date(req.endDate).toLocaleDateString("en-IN")}
+                  </td>
+                  <td className={`${td} font-semibold text-slate-900 text-xs tabular-nums`}>
+                    {req.totalDays} {req.totalDays === 1 ? "day" : "days"}
+                  </td>
+                  <td className={`${td} text-slate-600 italic max-w-xs truncate`}>{req.reason}</td>
+                  <td className={td}>
+                    {getStatusChip(req.status)}
+                    {req.rejectionReason && (
+                      <span className="block text-[11px] text-rose-600 not-italic mt-0.5 truncate max-w-[140px]" title={req.rejectionReason}>
+                        Reason: {req.rejectionReason}
                       </span>
-                    </TableCell>
-                    <TableCell>
-                      <Badge variant="outline" className="text-[10px] font-medium bg-slate-50">
-                        {req.employee?.department?.branch?.name || "—"}
-                      </Badge>
-                    </TableCell>
-                    <TableCell>
-                      <Badge variant="outline" className="font-semibold">{req.type}</Badge>
-                    </TableCell>
-                    <TableCell className="text-slate-600 text-xs">
-                      {new Date(req.startDate).toLocaleDateString()} → {new Date(req.endDate).toLocaleDateString()}
-                    </TableCell>
-                    <TableCell className="text-slate-900 font-medium text-xs tabular-nums">
-                      {req.totalDays} {req.totalDays === 1 ? "day" : "days"}
-                    </TableCell>
-                    <TableCell className="text-slate-600 italic max-w-xs truncate">{req.reason}</TableCell>
-                    <TableCell>
-                      <Badge className={
-                        req.status === 'APPROVED' ? 'bg-emerald-500' :
-                        req.status === 'REJECTED' ? 'bg-rose-500' :
-                        req.status === 'WITHDRAWN' ? 'bg-slate-400' : 'bg-amber-500'
-                      }>
-                        {req.status}
-                      </Badge>
-                      {req.rejectionReason && (
-                        <span className="block text-[11px] text-rose-600 not-italic mt-0.5 truncate max-w-[140px]" title={req.rejectionReason}>
-                          Reason: {req.rejectionReason}
-                        </span>
-                      )}
-                    </TableCell>
-                    <TableCell className="text-right space-x-2">
+                    )}
+                  </td>
+                  <td className={`${td} text-right`}>
+                    <div className="inline-flex items-center gap-2">
                       {req.status === 'PENDING' && (
                         <>
                           {(req as any).employeeId === (user as any)?.id ? (
@@ -177,35 +296,32 @@ export default function AdminLeaveApprovalPage() {
                             </span>
                           ) : (
                             <>
-                          <Button 
-                            size="sm" 
-                            className="bg-emerald-500 hover:bg-emerald-600 text-white h-8 px-3"
-                            onClick={() => statusMutation.mutate({ id: req.id, status: 'APPROVED' })}
-                            disabled={statusMutation.isPending}
-                          >
-                            <Check className="w-4 h-4 mr-1" /> Approve
-                          </Button>
-                          <Button 
-                            size="sm" 
-                            variant="destructive"
-                            className="h-8 px-3"
-                            onClick={() => handleOpenReject(req.id)}
-                            disabled={statusMutation.isPending}
-                          >
-                            <X className="w-4 h-4 mr-1" /> Reject
-                          </Button>
+                              <button
+                                className={btn.success}
+                                onClick={() => statusMutation.mutate({ id: req.id, status: 'APPROVED' })}
+                                disabled={statusMutation.isPending}
+                              >
+                                <Check className="h-4 w-4" /> Approve
+                              </button>
+                              <button
+                                className={btn.danger}
+                                onClick={() => handleOpenReject(req.id)}
+                                disabled={statusMutation.isPending}
+                              >
+                                <X className="h-4 w-4" /> Reject
+                              </button>
                             </>
                           )}
                         </>
                       )}
-                    </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          )}
-        </CardContent>
-      </Card>
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </DataTableShell>
+        )}
+      </SectionCard>
 
       {/* REJECTION REASON MODAL */}
       <Dialog open={rejectModalOpen} onOpenChange={setRejectModalOpen}>
@@ -246,5 +362,15 @@ export default function AdminLeaveApprovalPage() {
         </DialogContent>
       </Dialog>
     </div>
+  );
+}
+
+// v3.14.0: plan gate — upgrade prompt when "leave_approvals" is not in the
+// tenant's plan. Key mirrors src/lib/plan-modules.ts and the backend registry.
+export default function AdminLeaveApprovalPage() {
+  return (
+    <ModuleGate moduleKey="leave_approvals">
+      <AdminLeaveApprovalPageInner />
+    </ModuleGate>
   );
 }

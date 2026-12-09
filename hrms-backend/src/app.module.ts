@@ -35,6 +35,10 @@ import { AppraisalModule } from './appraisal/appraisal.module';
 import { PerformanceModule } from './performance/performance.module';
 import { OutsourceModule } from './outsource/outsource.module';
 import { ExpensesModule } from './expenses/expenses.module';
+import { SurveysModule } from './surveys/surveys.module';
+import { MarqueeModule } from './marquee/marquee.module';
+import { InsuranceModule } from './insurance/insurance.module';
+import { TdsModule } from './payroll/tax/tds.module';
 
 import { APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
 import { ThrottlerModule, ThrottlerGuard } from '@nestjs/throttler';
@@ -126,6 +130,10 @@ import { UserModule } from './user/user.module';
     AppraisalModule,
     PerformanceModule,
     ExpensesModule,
+    SurveysModule,
+    MarqueeModule,
+    InsuranceModule, // Insurance & Schemes (employee-paid, 80C/80D)
+    TdsModule, // Monthly income-tax (TDS 192) per-payslip service
   ],
   controllers: [AppController],
   providers: [

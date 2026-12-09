@@ -4,6 +4,7 @@ import {
   IsNumber,
   IsBoolean,
   IsArray,
+  IsIn,
   Min,
   Max,
 } from 'class-validator';
@@ -259,4 +260,10 @@ export class UpdateCompanySettingsDto {
   @Min(0)
   @IsOptional()
   nightShiftAllowanceRate?: number;
+
+  // v3.12.0: payroll legislation country — India today, more countries planned
+  @IsString()
+  @IsIn(['IN'])
+  @IsOptional()
+  payrollCountry?: string;
 }

@@ -313,6 +313,8 @@ export function TargetsTab({ selected, isAdmin, isManagerOrAbove, user }: {
   const [showDates, setShowDates] = useState(false);
   const [dateEmp, setDateEmp] = useState<PerformanceEmployeeCycle | null>(null);
   const [dateForm, setDateForm] = useState<Record<string, string>>({});
+  const [editTarget, setEditTarget] = useState<PerformanceTarget | null>(null);
+  const [targetForm, setTargetForm] = useState({ title: "", deliverable: "", expectedOutcome: "", weight: "20", dueDate: "" });
 
   const invalidate = () => {
     qc.invalidateQueries({ queryKey: ["performanceCycleDetail", selected.id] });
@@ -467,6 +469,42 @@ export function TargetsTab({ selected, isAdmin, isManagerOrAbove, user }: {
     }
   };
 
+  const openEditTarget = (t: PerformanceTarget) => {
+    setEditTarget(t);
+    setTargetForm({
+      title: t.title,
+      deliverable: t.deliverable ?? "",
+      expectedOutcome: t.expectedOutcome ?? "",
+      weight: String(t.weight ?? 20),
+      dueDate: t.dueDate ? String(t.dueDate).slice(0, 10) : "",
+    });
+  };
+
+  const saveTarget = async () => {
+    if (!editTarget) return;
+    if (!targetForm.title.trim()) {
+      toast({ title: "Title is required", variant: "destructive" });
+      return;
+    }
+    setBusy(true);
+    try {
+      await performanceApi.updateTarget(editTarget.id, {
+        title: targetForm.title,
+        deliverable: targetForm.deliverable || null,
+        expectedOutcome: targetForm.expectedOutcome || null,
+        weight: Number(targetForm.weight) || 20,
+        dueDate: targetForm.dueDate ? new Date(targetForm.dueDate).toISOString() : null,
+      });
+      toast({ title: "Target updated" });
+      setEditTarget(null);
+      invalidate();
+    } catch (e) {
+      toast({ title: "Could not update target", description: err(e, "Update failed"), variant: "destructive" });
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const targetCols = (showEmployee: boolean) => showEmployee ? 8 : 7;
 
   const renderTargets = (targets: PerformanceTarget[], showEmployee: boolean) => (
@@ -499,7 +537,10 @@ export function TargetsTab({ selected, isAdmin, isManagerOrAbove, user }: {
               </TableCell>
               <TableCell>
                 {isManagerOrAbove && t.status === "ASSIGNED" && (
-                  <Button size="sm" variant="ghost" className="text-red-600" onClick={() => removeTarget(t)}>Remove</Button>
+                  <>
+                    <Button size="sm" variant="ghost" onClick={() => openEditTarget(t)}>Edit</Button>
+                    <Button size="sm" variant="ghost" className="text-red-600" onClick={() => removeTarget(t)}>Remove</Button>
+                  </>
                 )}
               </TableCell>
             </TableRow>
@@ -724,6 +765,40 @@ export function TargetsTab({ selected, isAdmin, isManagerOrAbove, user }: {
           <DialogFooter>
             <Button variant="outline" onClick={() => setShowSelf(false)}>Cancel</Button>
             <Button disabled={busy} onClick={submitSelf}>Submit self-assessment</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* edit target dialog (updateTarget) */}
+      <Dialog open={!!editTarget} onOpenChange={(v) => !v && setEditTarget(null)}>
+        <DialogContent className="sm:max-w-[640px] max-h-[85vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>
+              Edit target{editTarget?.employee ? ` — ${editTarget.employee.firstName} ${editTarget.employee.lastName}` : ""}
+            </DialogTitle>
+            <DialogDescription>Update the assignment while the target is still awaiting acknowledgement.</DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3">
+            <div className="space-y-1">
+              <Label>Title</Label>
+              <Input value={targetForm.title} onChange={(e) => setTargetForm({ ...targetForm, title: e.target.value })} />
+            </div>
+            <Textarea placeholder="Deliverable — what exactly is to be produced" value={targetForm.deliverable} onChange={(e) => setTargetForm({ ...targetForm, deliverable: e.target.value })} />
+            <Textarea placeholder="Expected outcome — measurable result" value={targetForm.expectedOutcome} onChange={(e) => setTargetForm({ ...targetForm, expectedOutcome: e.target.value })} />
+            <div className="flex gap-2">
+              <div className="flex-1 space-y-1">
+                <Label>Weight %</Label>
+                <Input type="number" min={1} max={100} value={targetForm.weight} onChange={(e) => setTargetForm({ ...targetForm, weight: e.target.value })} />
+              </div>
+              <div className="flex-1 space-y-1">
+                <Label>Due date</Label>
+                <Input type="date" value={targetForm.dueDate} onChange={(e) => setTargetForm({ ...targetForm, dueDate: e.target.value })} />
+              </div>
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setEditTarget(null)}>Cancel</Button>
+            <Button disabled={busy} onClick={saveTarget}>Save target</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

@@ -2,7 +2,7 @@
 
 import api, { API_BASE_URL } from "@/lib/api";
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import axios from "axios";
 import {
@@ -61,6 +61,8 @@ import { Badge } from "@/components/ui/badge";
 import { useToast } from "@/components/ToastProvider";
 import { ComingSoonStrip } from "@/components/common/ComingSoon";
 import { useViewMode } from "@/context/ViewModeContext";
+import { SectionCard } from "@/components/ui/kit";
+import { HBars } from "@/components/ui/charts";
 
 
 const REASON_OPTIONS = [
@@ -292,8 +294,30 @@ export default function ResignationModulePage() {
     }
   };
 
-  const filteredCompanyResignations = (companyResignations || []).filter((item: any) => {
-    if (!searchQuery) return true;
+  // v3.14.0: exit pipeline visuals derived from the loaded company resignations
+  const EXIT_STATUSES = ["PENDING", "UNDER_REVIEW", "APPROVED", "COMPLETED", "REJECTED", "WITHDRAWN"] as const;
+  const exitByStatus = useMemo(() => {
+    const list = companyResignations || [];
+    return EXIT_STATUSES.map((s) => ({
+      label: s.replace(/_/g, " ").toLowerCase(),
+      value: list.filter((item: any) => item.status === s).length,
+    })).filter((d) => d.value > 0);
+  }, [companyResignations]);
+
+  const exitByDepartment = useMemo(() => {
+    const list = companyResignations || [];
+    const m = new Map<string, number>();
+    list.forEach((item: any) => {
+      const dept = item.employee?.department?.name || "General";
+      m.set(dept, (m.get(dept) || 0) + 1);
+    });
+    return Array.from(m.entries())
+      .map(([label, value]) => ({ label, value }))
+      .sort((a, b) => b.value - a.value)
+      .slice(0, 6);
+  }, [companyResignations]);
+
+  const filteredCompanyResignations = (companyResignations || []).filter((item: any) => {    if (!searchQuery) return true;
     const name = `${item.employee?.firstName || ""} ${item.employee?.lastName || ""}`.toLowerCase();
     const email = (item.employee?.email || "").toLowerCase();
     const code = (item.employee?.employeeCode || "").toLowerCase();
@@ -388,6 +412,18 @@ export default function ResignationModulePage() {
               <Building2 className="w-3.5 h-3.5" /> Lifetime records tracked
             </CardContent>
           </Card>
+        </div>
+      )}
+
+      {/* Exit pipeline visuals (v3.14.0) — derived from the loaded resignations */}
+      {canManage && (companyResignations || []).length > 0 && (
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+          <SectionCard title="Exit cases by status" subtitle={`${(companyResignations || []).length} resignation case(s) in view`}>
+            <HBars data={exitByStatus} />
+          </SectionCard>
+          <SectionCard title="Exits by department" subtitle="Top departments by resignation count">
+            <HBars data={exitByDepartment} />
+          </SectionCard>
         </div>
       )}
 

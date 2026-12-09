@@ -13,6 +13,7 @@ import {
   PlatformSubscriptionService,
   ALL_HRMS_MODULES,
 } from './platform-subscription.service';
+import { MODULE_REGISTRY } from './module-registry';
 import { CreatePlanDto } from './dto/create-plan.dto';
 import { UpdatePlanDto } from './dto/update-plan.dto';
 import { UpdateEntitlementsDto } from './dto/update-entitlements.dto';
@@ -33,6 +34,22 @@ export class PlatformSubscriptionController {
   @Get('modules')
   getModules() {
     return ALL_HRMS_MODULES;
+  }
+
+  /**
+   * v3.14: canonical module registry — single source of truth for the
+   * per-plan module system. Keys equal the workspace sidebar keys; every
+   * entry carries name, one-line description, group and alwaysOn so admin
+   * UIs can render the plan matrix "with details".
+   *
+   * Same platform-admin auth as the sibling endpoints (PlatformAuthGuard +
+   * PlatformRolesGuard at controller level). Exposed under both the
+   * canonical path and a short alias next to the legacy catalog.
+   */
+  @Get('subscriptions/modules/registry')
+  @Get('modules/registry')
+  getModuleRegistry() {
+    return MODULE_REGISTRY;
   }
 
   // Plans CRUD

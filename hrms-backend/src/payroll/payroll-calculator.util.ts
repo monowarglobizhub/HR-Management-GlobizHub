@@ -1,3 +1,5 @@
+import { calculateStateProfessionalTax } from './statutory-compliance/common/state-statutory.util';
+
 /**
  * Statutory and CTC calculation engine according to Indian payroll standards
  * (rates as applicable FY 2026-27):
@@ -6,16 +8,18 @@
  * - Standard Conveyance Allowance: ₹1,600 / mo
  * - Medical Allowance: ₹1,250 / mo
  * - EPF (Employee & Employer): 12% of basic up to the statutory wage ceiling
- *   ₹25,000 (raised from ₹15,000 w.e.f. 17 Sep 2026 → max ₹3,000/mo)
- * - Professional Tax: state slabs (default ₹200/mo for gross ≥ ₹15,000)
+ *   ₹15,000 (customer Register of Wages methodology — Form No. XXVII
+ *   [Rule 78(1)(a)], "Orginal ZNS LABS PAYROLL - PF (1).xlsx") → max ₹1,800/mo
+ * - Professional Tax: Tamil Nadu practice per the customer register —
+ *   ₹208/mo flat for gross > ₹12,500 (₹115/mo for ₹7,501–₹12,500)
  * - Special Allowance: balancing figure to reconcile Gross = CTC - Employer PF
  * - TDS (Income Tax): New Tax Regime slabs (Budget 2025, unchanged by
  *   Budget 2026) with standard deduction ₹75,000 and section 87A rebate
  *   (zero tax for total income up to ₹12,00,000 + marginal relief above it)
  */
 
-export const EPF_WAGE_CEILING = 25000; // w.e.f. 17 Sep 2026 (was ₹15,000)
-export const EPS_MAX_SHARE = 2083; // 8.33% of ₹25,000, rounded to whole rupee
+export const EPF_WAGE_CEILING = 15000; // customer Register of Wages methodology (Form XXVII)
+export const EPS_MAX_SHARE = 1250; // 8.33% of ₹15,000, rounded to whole rupee
 
 export interface CtcCalculationInput {
   annualCTC: number;
@@ -62,7 +66,8 @@ export function calculateCtcBreakdown(
   const conveyanceAllowance = 1600;
   const medicalAllowance = 1250;
 
-  // 4. Statutory PF (12% of Basic, capped at statutory wage ceiling ₹25,000/mo = ₹3,000/mo)
+  // 4. Statutory PF (12% of Basic, capped at the statutory wage ceiling
+  //    ₹15,000/mo = ₹1,800/mo — customer Register of Wages methodology)
   let employeePf = 0;
   let employerPf = 0;
   if (!input.optOutPF) {
@@ -71,8 +76,15 @@ export function calculateCtcBreakdown(
     employerPf = employeePf;
   }
 
-  // 5. Professional Tax (Standard ₹200/month for earnings > ₹15,000)
-  const professionalTax = monthlyCTC >= 15000 ? 200 : 0;
+  // 5. Professional Tax — Tamil Nadu practice per the customer Register of
+  //    Wages (Form XXVII): ₹208/mo flat for gross > ₹12,500 (₹115/mo for
+  //    ₹7,501–₹12,500). TN is the tenant default state.
+  const professionalTax =
+    calculateStateProfessionalTax({
+      state: 'TAMIL NADU',
+      grossSalary: monthlyCTC,
+      month: 4,
+    });
 
   // 6. Special Allowance = Monthly CTC - (Basic + HRA + Conveyance + Medical + Employer PF)
   const subtotalEarnings =

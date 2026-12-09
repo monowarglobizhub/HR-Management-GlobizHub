@@ -16,11 +16,6 @@ export const documentsApi = {
     return res.data;
   },
 
-  getDocumentDetails: async (documentId: string) => {
-    const res = await api.get(`/documents/${documentId}/details`);
-    return res.data;
-  },
-
   uploadDocument: async (formData: FormData) => {
     const res = await api.post("/documents/upload", formData, {
       headers: { "Content-Type": "multipart/form-data" },

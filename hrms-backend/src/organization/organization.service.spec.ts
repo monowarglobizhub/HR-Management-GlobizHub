@@ -232,6 +232,112 @@ describe('OrganizationService', () => {
     });
   });
 
+  describe('designation module key validation', () => {
+    it('getDesignations returns the raw sidebarModules/dashboardWidgets/modulePermissions fields', async () => {
+      prisma.designation.findMany.mockResolvedValue([
+        {
+          id: 'desig-1',
+          name: 'Engineer',
+          sidebarModules: ['payroll'],
+          dashboardWidgets: [],
+          modulePermissions: { payroll: ['view'] },
+          _count: { employees: 2 },
+        },
+      ]);
+
+      const result = await service.getDesignations('company-1');
+      expect(result[0].sidebarModules).toEqual(['payroll']);
+      expect(result[0].dashboardWidgets).toEqual([]);
+      expect(result[0].modulePermissions).toEqual({ payroll: ['view'] });
+    });
+
+    it('createDesignation normalizes legacy aliases to canonical registry keys', async () => {
+      prisma.designation.create.mockImplementation(({ data }) =>
+        Promise.resolve(data),
+      );
+
+      const result = await service.createDesignation('company-1', {
+        name: 'Ops Lead',
+        sidebarModules: ['messaging', 'shift-swaps', 'analytics', 'payroll'],
+        modulePermissions: { messaging: ['view'] },
+        dashboardWidgets: ['clock_in_widget'],
+      } as any);
+
+      expect(result.sidebarModules).toEqual([
+        'messages',
+        'shift_swaps',
+        'reports',
+        'payroll',
+      ]);
+      expect(result.modulePermissions).toEqual({ messages: ['view'] });
+      expect(result.dashboardWidgets).toEqual(['clock_in_widget']);
+    });
+
+    it('createDesignation keeps empty arrays/objects legal ("use role defaults")', async () => {
+      prisma.designation.create.mockImplementation(({ data }) =>
+        Promise.resolve(data),
+      );
+
+      const result = await service.createDesignation('company-1', {
+        name: 'Intern',
+        sidebarModules: [],
+        modulePermissions: {},
+        dashboardWidgets: [],
+      } as any);
+
+      expect(result.sidebarModules).toEqual([]);
+      expect(result.modulePermissions).toEqual({});
+      expect(result.dashboardWidgets).toEqual([]);
+    });
+
+    it('createDesignation throws BadRequestException naming unknown keys', async () => {
+      await expect(
+        service.createDesignation('company-1', {
+          name: 'Broken',
+          sidebarModules: ['payroll', 'definitely_not_a_module'],
+        } as any),
+      ).rejects.toThrow(
+        /Unknown sidebarModules key\(s\): "definitely_not_a_module"/,
+      );
+    });
+
+    it('updateDesignationPermissions normalizes + dedupes keys on the permissions path', async () => {
+      prisma.designation.findFirst.mockResolvedValue({
+        id: 'desig-1',
+        companyId: 'company-1',
+      });
+      prisma.designation.update.mockImplementation(({ data }) =>
+        Promise.resolve(data),
+      );
+
+      const result = await service.updateDesignationPermissions(
+        'company-1',
+        'desig-1',
+        {
+          sidebarModules: ['messages', 'messaging'],
+          modulePermissions: { 'shift-swaps': ['view'] },
+        },
+      );
+
+      expect(result.sidebarModules).toEqual(['messages']);
+      expect(result.modulePermissions).toEqual({ shift_swaps: ['view'] });
+    });
+
+    it('updateDesignationPermissions rejects unknown keys with a registry pointer', async () => {
+      prisma.designation.findFirst.mockResolvedValue({
+        id: 'desig-1',
+        companyId: 'company-1',
+      });
+
+      await expect(
+        service.updateDesignationPermissions('company-1', 'desig-1', {
+          dashboardWidgets: ['bogus_widget'] as any,
+        }),
+      ).rejects.toThrow(/Unknown dashboardWidgets key\(s\): "bogus_widget"/);
+      expect(prisma.designation.update).not.toHaveBeenCalled();
+    });
+  });
+
   describe('deleteDesignation', () => {
     it('should throw NotFoundException if designation not found', async () => {
       prisma.designation.findFirst.mockResolvedValue(null);

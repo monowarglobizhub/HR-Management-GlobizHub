@@ -23,6 +23,19 @@ export interface PlanModuleState {
   enabled: boolean;
 }
 
+/** A purchasable plan tier (defensive shape — backend may omit fields). */
+export interface PlanTier {
+  code: string;
+  name: string;
+  monthlyPrice: number;
+  isPaid: boolean;
+}
+
+/** The next plan above the tenant's current plan, with the modules it unlocks. */
+export interface NextPlanInfo extends PlanTier {
+  unlocks?: { key: string; name: string }[];
+}
+
 interface PlanModulesContextValue {
   loading: boolean;
   plan: { code: string; name: string; monthlyPrice: number; isPaid: boolean } | null;
@@ -30,6 +43,10 @@ interface PlanModulesContextValue {
   freemiumEndsAt: string | null;
   freemiumActive: boolean;
   modules: PlanModuleState[];
+  /** The immediate next plan (upgrade target), or null when on the top tier. */
+  nextPlan: NextPlanInfo | null;
+  /** All plan tiers, ordered cheapest first (when the backend provides them). */
+  planTiers: PlanTier[];
   /** Is the module included in the tenant's plan? (defaults true while loading) */
   isEnabled: (moduleKey: string) => boolean;
   refresh: () => Promise<void>;
@@ -42,6 +59,8 @@ const PlanModulesContext = createContext<PlanModulesContextValue>({
   freemiumEndsAt: null,
   freemiumActive: false,
   modules: [],
+  nextPlan: null,
+  planTiers: [],
   isEnabled: () => true,
   refresh: async () => {},
 });
@@ -54,6 +73,8 @@ export function PlanModulesProvider({ children }: { children: React.ReactNode })
     freemiumEndsAt: null,
     freemiumActive: false,
     modules: [],
+    nextPlan: null,
+    planTiers: [],
   });
 
   const load = useCallback(async () => {
@@ -73,6 +94,34 @@ export function PlanModulesProvider({ children }: { children: React.ReactNode })
         freemiumEndsAt: d.freemiumEndsAt ?? null,
         freemiumActive: Boolean(d.freemiumActive),
         modules: Array.isArray(d.modules) ? d.modules : [],
+        // Upgrade info (defensive defaults — the backend may not send these yet)
+        nextPlan:
+          d.nextPlan && typeof d.nextPlan === "object"
+            ? {
+                code: String(d.nextPlan.code ?? ""),
+                name: String(d.nextPlan.name ?? "the next plan"),
+                monthlyPrice: Number(d.nextPlan.monthlyPrice ?? 0),
+                isPaid: Boolean(d.nextPlan.isPaid),
+                unlocks: Array.isArray(d.nextPlan.unlocks)
+                  ? d.nextPlan.unlocks
+                      .filter((u: any) => u && typeof u === "object")
+                      .map((u: any) => ({
+                        key: String(u.key ?? ""),
+                        name: String(u.name ?? u.key ?? ""),
+                      }))
+                  : [],
+              }
+            : null,
+        planTiers: Array.isArray(d.planTiers)
+          ? d.planTiers
+              .filter((t: any) => t && typeof t === "object")
+              .map((t: any) => ({
+                code: String(t.code ?? ""),
+                name: String(t.name ?? t.code ?? ""),
+                monthlyPrice: Number(t.monthlyPrice ?? 0),
+                isPaid: Boolean(t.isPaid),
+              }))
+          : [],
       });
     } catch {
       // On failure keep defaults (everything enabled) — the backend guard

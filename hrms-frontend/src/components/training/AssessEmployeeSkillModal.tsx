@@ -21,6 +21,7 @@ import {
 import { Loader2, Award, UserCheck } from "lucide-react";
 import api from "@/lib/api";
 import { useToast } from "@/components/ToastProvider";
+import { btn } from "@/components/ui/kit";
 
 interface AssessEmployeeSkillModalProps {
   isOpen: boolean;
@@ -92,16 +93,16 @@ export default function AssessEmployeeSkillModal({
   return (
     <Dialog open={isOpen} onOpenChange={onClose}>
       <DialogContent className="sm:max-w-lg rounded-2xl border shadow-2xl p-6">
-        <DialogHeader className="pb-3 border-b">
+        <DialogHeader className="pb-3 border-b border-slate-100">
           <div className="flex items-center gap-2.5">
-            <div className="p-2 rounded-xl bg-primary/10 text-primary border border-primary/20">
-              <UserCheck className="w-5 h-5" />
-            </div>
+            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-indigo-100 bg-indigo-50 text-indigo-600">
+              <UserCheck className="h-5 w-5" />
+            </span>
             <div>
-              <DialogTitle className="text-xl font-bold tracking-tight text-foreground">
+              <DialogTitle className="text-lg font-bold tracking-tight text-slate-900">
                 Assess & Verify Employee Competency
               </DialogTitle>
-              <p className="text-xs text-muted-foreground mt-0.5">
+              <p className="text-xs text-slate-500 mt-0.5">
                 Record verified skill proficiency, supervisor evaluation notes, or assessment evidence.
               </p>
             </div>
@@ -167,20 +168,20 @@ export default function AssessEmployeeSkillModal({
             />
           </div>
 
-          <DialogFooter className="pt-3 border-t">
+          <DialogFooter className="pt-3 border-t border-slate-100">
             <Button
               type="button"
               variant="outline"
               onClick={onClose}
               disabled={loading}
-              className="h-9 text-xs"
+              className={btn.outline}
             >
               Cancel
             </Button>
             <Button
               type="submit"
               disabled={loading || !selectedEmployeeId || !selectedCompetencyId}
-              className="h-9 text-xs font-semibold bg-primary gap-1.5"
+              className={btn.primary}
             >
               {loading && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
               Save Verified Level

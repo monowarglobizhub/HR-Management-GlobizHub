@@ -9,6 +9,7 @@ import {
   UseGuards,
   Request,
 } from '@nestjs/common';
+import { RequirePlanModule } from '../platform/subscriptions/guards/module-entitlement.guard';
 import { ResignationService } from './resignation.service';
 import { AuthGuard } from '../auth/auth.guard';
 import { CreateResignationDto } from './dto/create-resignation.dto';
@@ -17,6 +18,7 @@ import { UpdateClearanceDto } from './dto/update-clearance.dto';
 import { FinalizeResignationDto } from './dto/finalize-resignation.dto';
 
 @Controller('resignation')
+@RequirePlanModule('resignation')
 @UseGuards(AuthGuard)
 export class ResignationController {
   constructor(private readonly resignationService: ResignationService) {}

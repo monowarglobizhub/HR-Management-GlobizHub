@@ -7,6 +7,7 @@ import {
   UseGuards,
   Request,
 } from '@nestjs/common';
+import { RequirePlanModule } from '../../platform/subscriptions/guards/module-entitlement.guard';
 import { AuthGuard } from '../../auth/auth.guard';
 import { TrainingAdminGuard } from '../guards/training-admin.guard';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -14,6 +15,7 @@ import { AuditService } from '../../audit/audit.service';
 import { CreateTrainingExpenseDto } from '../dto/expense.dto';
 
 @Controller('training/expenses')
+@RequirePlanModule('training')
 @UseGuards(AuthGuard, TrainingAdminGuard)
 export class TrainingExpenseController {
   constructor(

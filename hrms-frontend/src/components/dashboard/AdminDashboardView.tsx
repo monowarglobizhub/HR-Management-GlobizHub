@@ -5,15 +5,17 @@ import api, { API_BASE_URL } from "@/lib/api";
 import { useQuery } from "@tanstack/react-query";
 import axios from "axios";
 import Link from "next/link";
-import { Users, UserCheck, UserX, Clock, Settings, Calendar, ShieldCheck, Activity, Megaphone } from "lucide-react";
+import { Users, UserCheck, UserX, Clock, Settings, Calendar, ShieldCheck, Activity, Megaphone, LayoutDashboard } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { BroadcastNotificationModal } from "@/components/notifications/BroadcastNotificationModal";
 import { useBranchStore } from "@/store/useBranchStore";
 import MiniCalendar from "@/components/dashboard/MiniCalendar";
 import WorkingIntensity from "@/components/dashboard/WorkingIntensity";
+import { AttendanceWidget } from "@/components/dashboard/AttendanceWidget";
+import { btn, PageHeader, StatCard, SectionCard, th, td, twoCol } from "@/components/ui/kit";
+import { DonutChart, HBars } from "@/components/ui/charts";
 
 export function AdminDashboardView() {
     const getToken = () => localStorage.getItem("hrms_token");
@@ -117,134 +119,121 @@ export function AdminDashboardView() {
 
   return (
     <div className="max-w-[1200px] mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 space-y-8">
-      {/* Header with Apple Large Title */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h1 className="type-large-title text-foreground tracking-tight">Admin Dashboard</h1>
-          <p className="type-subhead text-label-secondary mt-1">
-            {selectedBranchId && selectedBranchId !== "all" ? (
-              <>Branch-wise view: <span className="font-semibold text-foreground">{selectedBranchName}</span> — here is what is happening today.</>
-            ) : (
-              <>Here is what is happening across your workspace today.</>
-            )}
-          </p>
-        </div>
-        <BroadcastNotificationModal
-          trigger={
-            <Button variant="default" size="default" className="shrink-0 gap-2 font-medium">
-              <Megaphone className="size-4 stroke-[1.5]" /> Broadcast Notification
-            </Button>
-          }
-        />
-      </div>
+      {/* Unified page header */}
+      <PageHeader
+        icon={LayoutDashboard}
+        title="Admin Dashboard"
+        description={
+          selectedBranchId && selectedBranchId !== "all" ? (
+            <>Branch-wise view: <span className="font-semibold text-slate-900">{selectedBranchName}</span> — here is what is happening today.</>
+          ) : (
+            <>Here is what is happening across your workspace today.</>
+          )
+        }
+        actions={
+          <BroadcastNotificationModal
+            trigger={
+              <button className={`${btn.primary} shrink-0`}>
+                <Megaphone className="size-4" /> Broadcast Notification
+              </button>
+            }
+          />
+        }
+      />
 
       {/* STAT CARDS ROW */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-6">
         <Link href="/workspace/employees" className="block cursor-pointer">
-          <Card className="hover:scale-[1.01] transition-transform duration-150">
-            <CardContent className="p-5 sm:p-6">
-              <div className="flex justify-between items-start">
-                <div>
-                  <p className="type-subhead text-label-secondary font-medium">Total Employees</p>
-                  <div className="flex items-baseline mt-2">
-                    {statsLoading ? (
-                      <Skeleton className="h-8 w-16" />
-                    ) : (
-                      <span className="type-title-1 font-bold text-foreground tabular-nums">
-                        {stats?.totalEmployees ?? 0}
-                      </span>
-                    )}
-                  </div>
-                </div>
-                <div className="p-2.5 bg-primary/12 text-primary rounded-[12px]">
-                  <Users className="size-5 stroke-[1.5]" />
-                </div>
-              </div>
-            </CardContent>
-          </Card>
+          <StatCard
+            label="Total Employees"
+            value={statsLoading ? <Skeleton className="h-7 w-16" /> : stats?.totalEmployees ?? 0}
+            icon={Users}
+            tone="indigo"
+            className="transition-transform duration-150 hover:scale-[1.01]"
+          />
         </Link>
 
         <Link href="/workspace/attendance" className="block cursor-pointer">
-          <Card className="hover:scale-[1.01] transition-transform duration-150">
-            <CardContent className="p-5 sm:p-6">
-              <div className="flex justify-between items-start">
-                <div>
-                  <p className="type-subhead text-label-secondary font-medium">Present Today</p>
-                  <div className="flex items-baseline mt-2">
-                    {statsLoading ? (
-                      <Skeleton className="h-8 w-16" />
-                    ) : (
-                      <span className="type-title-1 font-bold text-foreground tabular-nums">
-                        {stats?.presentToday ?? 0}
-                      </span>
-                    )}
-                  </div>
-                </div>
-                <div className="p-2.5 bg-[rgba(52,199,89,0.15)] text-status-green rounded-[12px]">
-                  <UserCheck className="size-5 stroke-[1.5]" />
-                </div>
-              </div>
-            </CardContent>
-          </Card>
+          <StatCard
+            label="Present Today"
+            value={statsLoading ? <Skeleton className="h-7 w-16" /> : stats?.presentToday ?? 0}
+            icon={UserCheck}
+            tone="emerald"
+            className="transition-transform duration-150 hover:scale-[1.01]"
+          />
         </Link>
 
         <Link href="/workspace/attendance" className="block cursor-pointer">
-          <Card className="hover:scale-[1.01] transition-transform duration-150">
-            <CardContent className="p-5 sm:p-6">
-              <div className="flex justify-between items-start">
-                <div>
-                  <p className="type-subhead text-label-secondary font-medium">Absent / Pending</p>
-                  <div className="flex items-baseline mt-2">
-                    {statsLoading ? (
-                      <Skeleton className="h-8 w-16" />
-                    ) : (
-                      <span className="type-title-1 font-bold text-foreground tabular-nums">
-                        {stats?.absentToday ?? 0}
-                      </span>
-                    )}
-                  </div>
-                </div>
-                <div className="p-2.5 bg-[rgba(255,59,48,0.15)] text-destructive rounded-[12px]">
-                  <UserX className="size-5 stroke-[1.5]" />
-                </div>
-              </div>
-            </CardContent>
-          </Card>
+          <StatCard
+            label="Absent / Pending"
+            value={statsLoading ? <Skeleton className="h-7 w-16" /> : stats?.absentToday ?? 0}
+            icon={UserX}
+            tone="rose"
+            className="transition-transform duration-150 hover:scale-[1.01]"
+          />
         </Link>
 
         <Link href="/workspace/attendance" className="block cursor-pointer">
-          <Card className="hover:scale-[1.01] transition-transform duration-150">
-            <CardContent className="p-5 sm:p-6">
-              <div className="flex justify-between items-start">
-                <div>
-                  <p className="type-subhead text-label-secondary font-medium">Late Arrivals</p>
-                  <div className="flex items-baseline mt-2">
-                    {statsLoading ? (
-                      <Skeleton className="h-8 w-16" />
-                    ) : (
-                      <span className="type-title-1 font-bold text-foreground tabular-nums">
-                        {stats?.lateToday ?? 0}
-                      </span>
-                    )}
-                  </div>
-                </div>
-                <div className="p-2.5 bg-[rgba(255,149,0,0.15)] text-status-orange rounded-[12px]">
-                  <Clock className="size-5 stroke-[1.5]" />
-                </div>
-              </div>
-            </CardContent>
-          </Card>
+          <StatCard
+            label="Late Arrivals"
+            value={statsLoading ? <Skeleton className="h-7 w-16" /> : stats?.lateToday ?? 0}
+            icon={Clock}
+            tone="amber"
+            className="transition-transform duration-150 hover:scale-[1.01]"
+          />
         </Link>
       </div>
 
+      {/* VISUAL OVERVIEW — charts computed from the stats already loaded */}
+      <div className={twoCol}>
+        <SectionCard
+          title="Attendance Mix Today"
+          subtitle={selectedBranchId && selectedBranchId !== "all" ? selectedBranchName : "Company-wide"}
+          icon={UserCheck}
+        >
+          <DonutChart
+            data={[
+              { label: "Present", value: Number(stats?.presentToday ?? 0) },
+              { label: "Absent / Pending", value: Number(stats?.absentToday ?? 0) },
+              { label: "Late Arrivals", value: Number(stats?.lateToday ?? 0) },
+            ]}
+            centerValue={Number(stats?.presentToday ?? 0)}
+            centerLabel="present"
+          />
+        </SectionCard>
+        <SectionCard
+          title="Leave Balance Leaders"
+          subtitle="Top 8 employees by total days remaining"
+          icon={Calendar}
+        >
+          <HBars
+            data={(leaveBalances || [])
+              .map((emp: any) => ({
+                label: `${emp.firstName} ${emp.lastName}`.trim(),
+                value:
+                  Number(emp.balance?.casual ?? 0) +
+                  Number(emp.balance?.medical ?? 0) +
+                  Number(emp.balance?.earned ?? 0),
+              }))
+              .sort((a: { value: number }, b: { value: number }) => b.value - a.value)
+              .slice(0, 8)}
+            format={(n) => `${n} days`}
+          />
+        </SectionCard>
+      </div>
+
       {/* CALENDAR + WORKING INTENSITY ROW */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 sm:gap-6">
+      {/* v3.16.0 — Clock In/Out widget is auto-enabled for every role, so the
+          Owner / Super Admin dashboard carries it too (previously admin views
+          had no punch widget at all). */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 sm:gap-6">
         <MiniCalendar holidays={holidays || []} />
         <WorkingIntensity
           series={intensity?.series || []}
           avgHours={intensity?.avgHours}
           title={selectedBranchId && selectedBranchId !== "all" ? `Working Intensity — ${selectedBranchName}` : "Working Intensity — Company"}
         />
+        <AttendanceWidget />
       </div>
 
       {/* DUAL SECTION LAYOUT */}
@@ -356,32 +345,32 @@ export function AdminDashboardView() {
             ) : (
               <div className="overflow-x-auto max-h-[300px] overflow-y-auto">
                 <table className="w-full text-left border-collapse text-[13px]">
-                  <thead className="sticky top-0 material-translucent border-b border-hairline border-separator">
-                    <tr className="text-label-secondary font-semibold">
-                      <th className="p-3.5 pl-5">Employee</th>
-                      <th className="p-3.5">Casual</th>
-                      <th className="p-3.5">Medical</th>
-                      <th className="p-3.5 pr-5">Earned</th>
+                  <thead className="sticky top-0 material-translucent">
+                    <tr>
+                      <th className={`${th} pl-5`}>Employee</th>
+                      <th className={th}>Casual</th>
+                      <th className={th}>Medical</th>
+                      <th className={`${th} pr-5`}>Earned</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-separator/40">
+                  <tbody className="divide-y divide-slate-100">
                     {leaveBalances.map((emp: any) => (
-                      <tr key={emp.id} className="hover:bg-fill/40 transition-colors">
-                        <td className="p-3.5 pl-5">
-                          <div className="font-semibold text-foreground">{emp.firstName} {emp.lastName}</div>
+                      <tr key={emp.id} className="hover:bg-slate-50/70 transition-colors">
+                        <td className={`${td} pl-5`}>
+                          <div className="font-semibold text-slate-900">{emp.firstName} {emp.lastName}</div>
                           <div className="type-caption text-label-tertiary font-normal">{emp.employeeCode || "N/A"}</div>
                         </td>
-                        <td className="p-3.5">
+                        <td className={td}>
                           <Badge variant="default" className="tabular-nums font-medium">
                             {emp.balance?.casual ?? 0} days
                           </Badge>
                         </td>
-                        <td className="p-3.5">
+                        <td className={td}>
                           <Badge variant="secondary" className="tabular-nums font-medium">
                             {emp.balance?.medical ?? 0} days
                           </Badge>
                         </td>
-                        <td className="p-3.5 pr-5">
+                        <td className={`${td} pr-5`}>
                           <Badge variant="success" className="tabular-nums font-medium">
                             {emp.balance?.earned ?? 0} days
                           </Badge>

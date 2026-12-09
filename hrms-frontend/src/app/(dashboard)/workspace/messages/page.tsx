@@ -459,7 +459,7 @@ function MessagesPageInner() {
   }, [thread]);
 
   return (
-    <ModuleGate moduleKey="messaging">
+    <ModuleGate moduleKey="messages">
       <div className="p-4 md:p-8 max-w-7xl mx-auto space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">

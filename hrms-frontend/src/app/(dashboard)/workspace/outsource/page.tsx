@@ -8,6 +8,8 @@ import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import api from "@/lib/api";
 import { organizationApi } from "@/lib/api/organization";
+import { SectionCard } from "@/components/ui/kit";
+import { DonutChart, HBars } from "@/components/ui/charts";
 import {
   Building2,
   Users,
@@ -107,6 +109,28 @@ export default function OutsourcePage() {
   const clientName = (id: string) => clients.find((c: any) => c.id === id)?.name || "—";
   const activePlacements = useMemo(() => placements.filter((p: any) => p.status === "ACTIVE"), [placements]);
 
+  // v3.14.0: placement visuals derived from the already-loaded placements/clients
+  const placementsByClient = useMemo(() => {
+    const m = new Map<string, number>();
+    placements.forEach((p: any) => {
+      const name = p.client?.name || "—";
+      m.set(name, (m.get(name) || 0) + 1);
+    });
+    return Array.from(m.entries())
+      .map(([label, value]) => ({ label, value }))
+      .sort((a, b) => b.value - a.value)
+      .slice(0, 6);
+  }, [placements]);
+
+  const placementsByStatus = useMemo(() => {
+    const active = placements.filter((p: any) => p.status === "ACTIVE").length;
+    const ended = placements.length - active;
+    return [
+      { label: "active", value: active },
+      { label: "ended", value: ended },
+    ].filter((d) => d.value > 0);
+  }, [placements]);
+
   return (
     <div className="p-4 md:p-8 max-w-7xl mx-auto space-y-6">
       {/* Header */}
@@ -160,6 +184,22 @@ export default function OutsourcePage() {
           </div>
         ))}
       </div>
+
+      {/* Placement visuals (v3.14.0) — derived from the loaded placements */}
+      {placements.length > 0 && (
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+          <SectionCard title="Placements by client" subtitle={`${placements.length} placement(s) total`}>
+            <HBars data={placementsByClient} />
+          </SectionCard>
+          <SectionCard title="Placement status" subtitle={`${activePlacements.length} currently deployed`}>
+            <DonutChart
+              data={placementsByStatus}
+              centerValue={String(activePlacements.length)}
+              centerLabel="active"
+            />
+          </SectionCard>
+        </div>
+      )}
 
       {/* Tabs */}
       <div className="flex gap-2 border-b border-border">

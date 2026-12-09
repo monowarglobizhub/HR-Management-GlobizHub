@@ -1,8 +1,9 @@
 "use client";
 
 import { designationsApi } from "@/lib/api";
+import Link from "next/link";
 
-import { useState, useEffect } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   Plus,
@@ -10,6 +11,7 @@ import {
   Pencil,
   Shield,
   ChevronRight,
+  ChevronDown,
   Loader2,
   Save,
   Users,
@@ -18,18 +20,20 @@ import {
   Monitor,
   Settings2,
   Check,
-  X,
   Search,
-  Copy,
   Palette,
+  Lock,
+  Info,
+  ArrowUpCircle,
+  Layers,
+  type LucideIcon,
 } from "lucide-react";
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Badge } from "@/components/ui/badge";
-import { Separator } from "@/components/ui/separator";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
   Dialog,
@@ -47,6 +51,8 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
+import { usePlanModules } from "@/context/PlanModulesContext";
+import { useToast } from "@/components/ToastProvider";
 import {
   type Designation,
   SIDEBAR_MODULES,
@@ -58,6 +64,66 @@ import {
   getDefaultDashboardWidgets,
   getDefaultModulePermissions,
 } from "@/lib/permissions";
+import {
+  MODULE_REGISTRY,
+  MODULE_GROUPS,
+  ALWAYS_ON_MODULE_KEYS,
+  type PlanModuleRegistryEntry,
+} from "@/lib/plan-modules";
+
+// ============================================================
+// Constants & helpers
+// ============================================================
+
+const ROLE_LABELS: Record<string, string> = {
+  EMPLOYEE: "Employee",
+  MANAGER: "Manager",
+  HR_HEAD: "HR Admin",
+  SUPER_ADMIN: "Super Admin",
+  OWNER: "Owner",
+};
+
+/** Widget key → the plan module its data depends on. Widgets not listed here are ungated. */
+const WIDGET_MODULE_DEPENDENCY: Record<string, string> = {
+  welcome_banner: "attendance",
+  clock_in_widget: "attendance",
+  attendance_stats: "attendance",
+  leave_balance: "leave",
+  leave_balances_table: "leave_approvals",
+  employee_stats: "employees",
+  team_overview: "employees",
+  payroll_summary: "payroll",
+};
+
+/** Widgets that are always enabled at runtime and cannot be switched off. */
+const FORCED_WIDGET_KEYS: string[] = ["clock_in_widget"];
+
+/** Registry modules whose stored permissions use the full CRUD action vocabulary. */
+const CRUD_PERMISSION_MODULE_KEYS = new Set<string>(
+  PERMISSION_MODULES.map((m) => m.key)
+);
+
+const SIDEBAR_ICON_BY_KEY = new Map<string, LucideIcon>(
+  SIDEBAR_MODULES.map((m) => [m.key, m.icon])
+);
+
+const getModuleIcon = (key: string): LucideIcon =>
+  SIDEBAR_ICON_BY_KEY.get(key) ?? Layers;
+
+const matchesSearch = (entry: PlanModuleRegistryEntry, rawQuery: string): boolean => {
+  const q = rawQuery.trim().toLowerCase();
+  if (!q) return true;
+  return (
+    entry.name.toLowerCase().includes(q) ||
+    entry.key.toLowerCase().includes(q) ||
+    entry.description.toLowerCase().includes(q)
+  );
+};
+
+const formatMonthlyPrice = (monthlyPrice: number, isPaid: boolean): string => {
+  if (!isPaid || monthlyPrice <= 0) return "Free";
+  return `₹${monthlyPrice.toLocaleString("en-IN")}/month`;
+};
 
 // ============================================================
 // Main Page Component
@@ -65,6 +131,7 @@ import {
 
 export default function DesignationsPage() {
   const queryClient = useQueryClient();
+  const { toast } = useToast();
   const [selectedDesignation, setSelectedDesignation] = useState<Designation | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [createOpen, setCreateOpen] = useState(false);
@@ -87,15 +154,19 @@ export default function DesignationsPage() {
   );
 
   const deleteDesignation = useMutation({
-    mutationFn: async (id: string) => {
+    mutationFn: async ({ id }: { id: string; name: string }) => {
       await designationsApi.delete(id);
     },
-    onSuccess: () => {
+    onSuccess: (_data, variables) => {
       queryClient.invalidateQueries({ queryKey: ["designations"] });
       if (selectedDesignation) setSelectedDesignation(null);
+      toast(`${variables.name} designation deleted`, "info");
     },
     onError: (err: any) => {
-      alert(err.response?.data?.message || "Failed to delete designation");
+      toast({
+        title: err?.response?.data?.message || "Failed to delete designation",
+        variant: "destructive",
+      });
     },
   });
 
@@ -108,10 +179,12 @@ export default function DesignationsPage() {
             <div className="p-2.5 bg-primary/20 rounded-xl">
               <Shield className="w-6 h-6 text-secondary" />
             </div>
-            Designations & Permissions
+            Designations &amp; Permissions
           </h1>
-          <p className="text-muted-foreground mt-1.5 text-sm">
-            Create designations and configure what each role can see, access, and modify across the platform.
+          <p className="text-muted-foreground mt-1.5 text-sm max-w-2xl">
+            Designation-wise access control — choose which sidebar modules, dashboard widgets and
+            action permissions each designation gets. Assignment is plan-aware: modules not included
+            in your current plan stay locked and show the upgrade path.
           </p>
         </div>
         <Dialog open={createOpen} onOpenChange={setCreateOpen}>
@@ -124,6 +197,10 @@ export default function DesignationsPage() {
             onCreated={(d) => {
               setSelectedDesignation(d);
               setCreateOpen(false);
+              toast({
+                title: `${d.name} designation created`,
+                description: "It starts with the base-role defaults — fine-tune sidebar, widget and permission access below.",
+              });
             }}
           />
         </Dialog>
@@ -168,8 +245,8 @@ export default function DesignationsPage() {
                   isSelected={selectedDesignation?.id === d.id}
                   onSelect={() => setSelectedDesignation(d)}
                   onDelete={() => {
-                    if (confirm(`Delete designation "${d.name}"? This cannot be undone.`)) {
-                      deleteDesignation.mutate(d.id);
+                    if (confirm(`Delete designation "${d.name}"? Employees using it will fall back to their base role defaults. This cannot be undone.`)) {
+                      deleteDesignation.mutate({ id: d.id, name: d.name });
                     }
                   }}
                 />
@@ -179,7 +256,7 @@ export default function DesignationsPage() {
         </div>
 
         {/* Right Panel — Permission Editor */}
-        <div className="lg:col-span-8">
+        <div className="lg:col-span-8 min-w-0">
           {selectedDesignation ? (
             <PermissionEditor
               designation={selectedDesignation}
@@ -209,13 +286,20 @@ function DesignationCard({
   onSelect: () => void;
   onDelete: () => void;
 }) {
-  const roleLabels: Record<string, string> = {
-    EMPLOYEE: "Employee",
-    MANAGER: "Manager",
-    HR_HEAD: "HR Admin",
-    SUPER_ADMIN: "Super Admin",
-    OWNER: "Owner",
-  };
+  const { isEnabled } = usePlanModules();
+
+  // Accurate counts: only modules that are actually assignable on this plan,
+  // widgets whose dependent module is in the plan, and non-empty permission sets.
+  const sidebar = Array.isArray(designation.sidebarModules) ? designation.sidebarModules : [];
+  const widgets = Array.isArray(designation.dashboardWidgets) ? designation.dashboardWidgets : [];
+  const moduleCount = sidebar.filter((k) => isEnabled(k)).length;
+  const widgetCount = widgets.filter((k) => {
+    const dep = WIDGET_MODULE_DEPENDENCY[k];
+    return !dep || isEnabled(dep);
+  }).length;
+  const permissionCount = Object.values(designation.modulePermissions ?? {}).filter(
+    (actions) => Array.isArray(actions) && actions.length > 0
+  ).length;
 
   return (
     <div
@@ -236,9 +320,9 @@ function DesignationCard({
           </div>
           <div className="min-w-0">
             <h3 className="font-semibold text-sm text-foreground truncate">{designation.name}</h3>
-            <div className="flex items-center gap-2 mt-1">
+            <div className="flex items-center gap-2 mt-1 flex-wrap">
               <span className="text-[10px] font-medium bg-muted text-muted-foreground px-2 py-0.5 rounded-full border border-border">
-                {roleLabels[designation.baseRole] || designation.baseRole}
+                {ROLE_LABELS[designation.baseRole] || designation.baseRole}
               </span>
               {designation.isDefault && (
                 <span className="text-[10px] font-medium bg-primary/20 text-secondary px-2 py-0.5 rounded-full border border-primary/30">
@@ -273,14 +357,18 @@ function DesignationCard({
       </div>
 
       {/* Stats bar */}
-      <div className="flex items-center gap-4 mt-3 pt-3 border-t border-border/50">
+      <div className="flex items-center gap-3 mt-3 pt-3 border-t border-border/50 flex-wrap">
         <div className="flex items-center gap-1 text-[10px] text-muted-foreground">
           <Monitor className="w-3 h-3" />
-          <span>{designation.sidebarModules?.length || 0} modules</span>
+          <span>{moduleCount} modules</span>
         </div>
         <div className="flex items-center gap-1 text-[10px] text-muted-foreground">
           <LayoutDashboard className="w-3 h-3" />
-          <span>{designation.dashboardWidgets?.length || 0} widgets</span>
+          <span>{widgetCount} widgets</span>
+        </div>
+        <div className="flex items-center gap-1 text-[10px] text-muted-foreground">
+          <Shield className="w-3 h-3" />
+          <span>{permissionCount} permissions</span>
         </div>
         {designation.employeeCount !== undefined && (
           <div className="flex items-center gap-1 text-[10px] text-muted-foreground">
@@ -305,7 +393,8 @@ function EmptyDesignationState({ onCreateClick }: { onCreateClick: () => void })
       </div>
       <h3 className="font-semibold text-foreground text-base">No designations yet</h3>
       <p className="text-sm text-muted-foreground mt-2 max-w-xs mx-auto">
-        Create your first designation to start configuring role-based access and permissions.
+        Create your first designation to control which sidebar modules, dashboard widgets and
+        permissions its employees get — starting from sensible role defaults.
       </p>
       <Button onClick={onCreateClick} className="mt-6 bg-secondary hover:bg-secondary/90 text-secondary-foreground">
         <Plus className="w-4 h-4 mr-2" />
@@ -324,7 +413,8 @@ function EmptyEditorState() {
         </div>
         <h3 className="font-semibold text-foreground text-lg">Select a designation</h3>
         <p className="text-sm text-muted-foreground mt-2 max-w-sm mx-auto">
-          Choose a designation from the list to configure its sidebar visibility, module permissions, and dashboard layout.
+          Choose a designation from the list to configure its sidebar access, dashboard widgets and
+          permission details in one place.
         </p>
       </div>
     </Card>
@@ -343,6 +433,7 @@ function CreateDesignationDialog({
   onCreated: (d: Designation) => void;
 }) {
   const queryClient = useQueryClient();
+  const { toast } = useToast();
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [baseRole, setBaseRole] = useState("EMPLOYEE");
@@ -369,19 +460,24 @@ function CreateDesignationDialog({
       onCreated(data);
     },
     onError: (err: any) => {
-      alert(err.response?.data?.message || "Failed to create designation");
+      toast({
+        title: err?.response?.data?.message || "Failed to create designation",
+        variant: "destructive",
+      });
     },
   });
 
   return (
-    <DialogContent className="sm:max-w-[480px]">
+    <DialogContent className="sm:max-w-[480px] max-h-[88dvh] overflow-y-auto">
       <DialogHeader>
         <DialogTitle className="flex items-center gap-2">
           <Plus className="w-5 h-5 text-primary" />
           Create New Designation
         </DialogTitle>
         <DialogDescription>
-          Define a new designation and its base access level. You can fine-tune permissions after creation.
+          Define the designation and pick a starting access level — sidebar modules, dashboard
+          widgets and permissions follow the base role&apos;s defaults. Fine-tune everything after
+          creation.
         </DialogDescription>
       </DialogHeader>
 
@@ -412,7 +508,7 @@ function CreateDesignationDialog({
         <div className="space-y-2">
           <Label className="text-xs font-semibold text-foreground">Base Access Level</Label>
           <p className="text-[11px] text-muted-foreground -mt-1">
-            This determines the starting permissions. You can customize everything after creation.
+            Determines the starting defaults. Everything stays customizable after creation.
           </p>
           <Select value={baseRole} onValueChange={(val) => val && setBaseRole(val)}>
             <SelectTrigger>
@@ -464,7 +560,7 @@ function CreateDesignationDialog({
             <div>
               <p className="font-semibold text-sm text-foreground">{name || "Untitled Designation"}</p>
               <span className="text-[10px] font-medium bg-muted text-muted-foreground px-2 py-0.5 rounded-full border border-border">
-                {baseRole === "EMPLOYEE" ? "Employee" : baseRole === "MANAGER" ? "Manager" : baseRole === "HR_HEAD" ? "HR Admin" : "Super Admin"}
+                {ROLE_LABELS[baseRole] || baseRole}
               </span>
             </div>
           </div>
@@ -499,7 +595,146 @@ function CreateDesignationDialog({
 }
 
 // ============================================================
-// Permission Editor Panel
+// Edit Designation Dialog (name / description / base role / color)
+// ============================================================
+
+function EditDesignationDialog({
+  designation,
+  onClose,
+  onSaved,
+}: {
+  designation: Designation;
+  onClose: () => void;
+  onSaved: (d: Designation) => void;
+}) {
+  const queryClient = useQueryClient();
+  const { toast } = useToast();
+  const [name, setName] = useState(designation.name);
+  const [description, setDescription] = useState(designation.description || "");
+  const [baseRole, setBaseRole] = useState(designation.baseRole);
+  const [color, setColor] = useState<string>(designation.color || DESIGNATION_COLORS[0].value);
+
+  const updateMutation = useMutation({
+    mutationFn: async () => {
+      return await designationsApi.update(designation.id, {
+        name: name.trim(),
+        description,
+        baseRole,
+        color,
+      });
+    },
+    onSuccess: (data) => {
+      queryClient.invalidateQueries({ queryKey: ["designations"] });
+      toast(`${data.name} designation updated`);
+      onSaved(data);
+      onClose();
+    },
+    onError: (err: any) => {
+      toast({
+        title: err?.response?.data?.message || "Failed to update designation",
+        variant: "destructive",
+      });
+    },
+  });
+
+  return (
+    <DialogContent className="sm:max-w-[480px] max-h-[88dvh] overflow-y-auto">
+      <DialogHeader>
+        <DialogTitle className="flex items-center gap-2">
+          <Pencil className="w-5 h-5 text-primary" />
+          Edit Designation Details
+        </DialogTitle>
+        <DialogDescription>
+          Update the designation&apos;s profile. Access configuration (sidebar, widgets,
+          permissions) is managed in the editor tabs.
+        </DialogDescription>
+      </DialogHeader>
+
+      <div className="space-y-5 pt-2">
+        <div className="space-y-2">
+          <Label className="text-xs font-semibold text-foreground">Designation Name</Label>
+          <Input value={name} onChange={(e) => setName(e.target.value)} />
+        </div>
+
+        <div className="space-y-2">
+          <Label className="text-xs font-semibold text-foreground">Description</Label>
+          <Textarea
+            value={description}
+            onChange={(e) => setDescription(e.target.value)}
+            rows={2}
+            className="resize-none"
+          />
+        </div>
+
+        <div className="space-y-2">
+          <Label className="text-xs font-semibold text-foreground">Base Access Level</Label>
+          <p className="text-[11px] text-muted-foreground -mt-1">
+            Changing this does not rewrite the saved access lists — adjust them in the editor tabs
+            if needed.
+          </p>
+          <Select value={baseRole} onValueChange={(val) => val && setBaseRole(val as Designation["baseRole"])}>
+            <SelectTrigger>
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="EMPLOYEE">Employee — Basic access, personal views</SelectItem>
+              <SelectItem value="MANAGER">Manager — Team management access</SelectItem>
+              <SelectItem value="HR_HEAD">HR Admin — Full HR + payroll access</SelectItem>
+              <SelectItem value="SUPER_ADMIN">Super Admin — Unrestricted access</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
+
+        <div className="space-y-2">
+          <Label className="text-xs font-semibold text-foreground flex items-center gap-1.5">
+            <Palette className="w-3.5 h-3.5" />
+            Badge Color
+          </Label>
+          <div className="flex flex-wrap gap-2">
+            {DESIGNATION_COLORS.map((c) => (
+              <button
+                key={c.value}
+                type="button"
+                onClick={() => setColor(c.value)}
+                className={`w-8 h-8 rounded-lg border-2 transition-all duration-150 hover:scale-110 ${
+                  color === c.value ? "border-foreground shadow-md scale-110" : "border-transparent"
+                }`}
+                style={{ backgroundColor: c.value }}
+                title={c.name}
+              />
+            ))}
+          </div>
+        </div>
+
+        <div className="flex justify-end gap-3 pt-2">
+          <Button variant="outline" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button
+            onClick={() => updateMutation.mutate()}
+            disabled={!name.trim() || updateMutation.isPending}
+            className="bg-secondary hover:bg-secondary/90 text-secondary-foreground"
+          >
+            {updateMutation.isPending ? (
+              <>
+                <Loader2 className="w-4 h-4 mr-2 animate-spin" />
+                Saving...
+              </>
+            ) : (
+              <>
+                <Save className="w-4 h-4 mr-2" />
+                Save Details
+              </>
+            )}
+          </Button>
+        </div>
+      </div>
+    </DialogContent>
+  );
+}
+
+// ============================================================
+// Permission Editor Panel — Sidebar Access / Dashboard Widgets / Permission Details
 // ============================================================
 
 function PermissionEditor({
@@ -510,93 +745,232 @@ function PermissionEditor({
   onUpdate: (updated: Designation) => void;
 }) {
   const queryClient = useQueryClient();
+  const { toast } = useToast();
+  const { isEnabled, plan, nextPlan } = usePlanModules();
 
-  // Local editable state — initialized from designation
-  const [sidebarModules, setSidebarModules] = useState<string[]>(designation.sidebarModules || []);
-  const [modulePermissions, setModulePermissions] = useState<Record<string, string[]>>(
-    designation.modulePermissions || {}
-  );
-  const [dashboardWidgets, setDashboardWidgets] = useState<string[]>(designation.dashboardWidgets || []);
-  const [hasChanges, setHasChanges] = useState(false);
+  // Local editable state — initialized from the designation (role defaults when
+  // the stored lists are empty, so legacy designations are healed on next save).
+  const [sidebarModules, setSidebarModules] = useState<string[]>([]);
+  const [modulePermissions, setModulePermissions] = useState<Record<string, string[]>>({});
+  const [dashboardWidgets, setDashboardWidgets] = useState<string[]>([]);
+  const [dirty, setDirty] = useState({ sidebar: false, widgets: false, permissions: false });
+  const [sidebarSearch, setSidebarSearch] = useState("");
+  const [permissionSearch, setPermissionSearch] = useState("");
+  const [expandedPlanKey, setExpandedPlanKey] = useState<string | null>(null);
+  const [editOpen, setEditOpen] = useState(false);
+  const [customPermKey, setCustomPermKey] = useState("");
+  const [customPermAction, setCustomPermAction] = useState("");
 
-  // Reset state when designation changes
+  // Reset state when the designation changes
   useEffect(() => {
-    setSidebarModules(designation.sidebarModules || []);
-    setModulePermissions(designation.modulePermissions || {});
-    setDashboardWidgets(designation.dashboardWidgets || []);
-    setHasChanges(false);
+    const storedSidebar = designation.sidebarModules;
+    setSidebarModules(
+      Array.isArray(storedSidebar) && storedSidebar.length > 0
+        ? storedSidebar
+        : getDefaultSidebarModules(designation.baseRole)
+    );
+    const storedWidgets = designation.dashboardWidgets;
+    setDashboardWidgets(
+      Array.isArray(storedWidgets) && storedWidgets.length > 0
+        ? storedWidgets
+        : getDefaultDashboardWidgets(designation.baseRole)
+    );
+    const storedPerms = designation.modulePermissions;
+    setModulePermissions(
+      storedPerms && Object.keys(storedPerms).length > 0
+        ? { ...storedPerms }
+        : getDefaultModulePermissions(designation.baseRole)
+    );
+    setDirty({ sidebar: false, widgets: false, permissions: false });
+    setExpandedPlanKey(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [designation.id]);
+
+  const hasChanges = dirty.sidebar || dirty.widgets || dirty.permissions;
+  const markDirty = (section: "sidebar" | "widgets" | "permissions") =>
+    setDirty((d) => ({ ...d, [section]: true }));
 
   const saveMutation = useMutation({
     mutationFn: async () => {
       return await designationsApi.updatePermissions(designation.id, {
-        sidebarModules,
+        // Always-on modules are part of every plan and every designation —
+        // keep them in the saved list even though they show as locked chips.
+        sidebarModules: Array.from(new Set([...sidebarModules, ...ALWAYS_ON_MODULE_KEYS])),
+        // The clock in/out widget is core functionality and auto-enabled at runtime.
+        dashboardWidgets: Array.from(new Set([...dashboardWidgets, ...FORCED_WIDGET_KEYS])),
         modulePermissions,
-        dashboardWidgets,
       });
     },
     onSuccess: (data) => {
       queryClient.invalidateQueries({ queryKey: ["designations"] });
+      queryClient.invalidateQueries({ queryKey: ["userDesignation"] });
       onUpdate(data);
-      setHasChanges(false);
+      const changed: string[] = [];
+      if (dirty.sidebar) changed.push("Sidebar access");
+      if (dirty.widgets) changed.push("Dashboard widgets");
+      if (dirty.permissions) changed.push("Permission details");
+      if (changed.length === 1) {
+        toast(`${changed[0]} saved for ${designation.name}`);
+      } else if (changed.length > 1) {
+        toast({
+          title: `Access settings saved for ${designation.name}`,
+          description: `${changed.join(", ")} were updated.`,
+        });
+      }
+      setDirty({ sidebar: false, widgets: false, permissions: false });
     },
     onError: (err: any) => {
-      alert(err.response?.data?.message || "Failed to save permissions");
+      toast({
+        title: err?.response?.data?.message || "Failed to save access settings",
+        variant: "destructive",
+      });
     },
   });
 
-  // Sidebar toggle
+  // ----- Sidebar Access helpers -----
   const toggleSidebarModule = (key: string) => {
     setSidebarModules((prev) =>
       prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]
     );
-    setHasChanges(true);
+    markDirty("sidebar");
+  };
+  const selectGroup = (group: string) => {
+    const keys = MODULE_REGISTRY
+      .filter((m) => m.group === group && !m.alwaysOn && isEnabled(m.key))
+      .map((m) => m.key);
+    setSidebarModules((prev) => Array.from(new Set([...prev, ...keys])));
+    markDirty("sidebar");
+  };
+  const clearGroup = (group: string) => {
+    const keys = new Set(MODULE_REGISTRY.filter((m) => m.group === group).map((m) => m.key));
+    setSidebarModules((prev) => prev.filter((k) => !keys.has(k)));
+    markDirty("sidebar");
+  };
+  const selectAllSidebar = () => {
+    setSidebarModules(
+      MODULE_REGISTRY.filter((m) => !m.alwaysOn && isEnabled(m.key)).map((m) => m.key)
+    );
+    markDirty("sidebar");
+  };
+  const deselectAllSidebar = () => {
+    setSidebarModules([]);
+    markDirty("sidebar");
   };
 
-  // Module permission toggle
+  // ----- Dashboard Widgets helpers -----
+  const toggleDashboardWidget = (key: string) => {
+    setDashboardWidgets((prev) =>
+      prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]
+    );
+    markDirty("widgets");
+  };
+  const selectAllWidgets = () => {
+    setDashboardWidgets(
+      DASHBOARD_WIDGETS.filter((w) => {
+        const dep = WIDGET_MODULE_DEPENDENCY[w.key];
+        return !dep || isEnabled(dep);
+      }).map((w) => w.key)
+    );
+    markDirty("widgets");
+  };
+  const deselectAllWidgets = () => {
+    setDashboardWidgets([]);
+    markDirty("widgets");
+  };
+
+  // ----- Permission Details helpers -----
   const toggleModulePermission = (moduleKey: string, action: string) => {
     setModulePermissions((prev) => {
       const existing = prev[moduleKey] || [];
       const updated = existing.includes(action)
         ? existing.filter((a) => a !== action)
         : [...existing, action];
-      return { ...prev, [moduleKey]: updated };
+      const next = { ...prev };
+      if (updated.length === 0) delete next[moduleKey];
+      else next[moduleKey] = updated;
+      return next;
     });
-    setHasChanges(true);
+    markDirty("permissions");
+  };
+  // Modules without a CRUD action vocabulary: one switch grants full access
+  // (writes the "manage" action string, mirroring backend "module.manage" guards).
+  const toggleFullModulePermission = (moduleKey: string) => {
+    setModulePermissions((prev) => {
+      const next = { ...prev };
+      if ((next[moduleKey] || []).length > 0) delete next[moduleKey];
+      else next[moduleKey] = ["manage"];
+      return next;
+    });
+    markDirty("permissions");
+  };
+  const removePermissionKey = (moduleKey: string) => {
+    setModulePermissions((prev) => {
+      const next = { ...prev };
+      delete next[moduleKey];
+      return next;
+    });
+    markDirty("permissions");
+  };
+  const addCustomPermission = () => {
+    const key = customPermKey.trim().toLowerCase().replace(/\s+/g, "_");
+    const action = customPermAction.trim().toLowerCase().replace(/\s+/g, "_");
+    if (!key || !action) return;
+    setModulePermissions((prev) => {
+      const existing = prev[key] || [];
+      if (existing.includes(action)) return prev;
+      return { ...prev, [key]: [...existing, action] };
+    });
+    setCustomPermKey("");
+    setCustomPermAction("");
+    markDirty("permissions");
   };
 
-  // Dashboard widget toggle
-  const toggleDashboardWidget = (key: string) => {
-    setDashboardWidgets((prev) =>
-      prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]
-    );
-    setHasChanges(true);
-  };
+  // Stored permission keys that don't map to a registry module or the CRUD
+  // vocabulary (e.g. legacy backend keys like "shifts") — surfaced, not hidden.
+  const customPermKeys = Object.keys(modulePermissions).filter(
+    (k) => !MODULE_REGISTRY.some((m) => m.key === k) && !CRUD_PERMISSION_MODULE_KEYS.has(k)
+  );
 
-  // Select/deselect all
-  const selectAllSidebar = () => {
-    setSidebarModules(SIDEBAR_MODULES.map((m) => m.key));
-    setHasChanges(true);
-  };
-  const deselectAllSidebar = () => {
-    setSidebarModules([]);
-    setHasChanges(true);
-  };
-  const selectAllWidgets = () => {
-    setDashboardWidgets(DASHBOARD_WIDGETS.map((w) => w.key));
-    setHasChanges(true);
-  };
-  const deselectAllWidgets = () => {
-    setDashboardWidgets([]);
-    setHasChanges(true);
-  };
+  // ----- Derived data -----
+  const planEnabledCount = useMemo(
+    () => MODULE_REGISTRY.filter((m) => isEnabled(m.key)).length,
+    [isEnabled]
+  );
+  const notInPlanCount = useMemo(
+    () => MODULE_REGISTRY.filter((m) => !m.alwaysOn && !isEnabled(m.key)).length,
+    [isEnabled]
+  );
+  const enabledModuleCount = useMemo(
+    () => new Set([...sidebarModules, ...ALWAYS_ON_MODULE_KEYS]).size,
+    [sidebarModules]
+  );
+  const sidebarGroups = useMemo(
+    () =>
+      MODULE_GROUPS.map((group) => ({
+        group,
+        entries: MODULE_REGISTRY.filter(
+          (m) => m.group === group && matchesSearch(m, sidebarSearch)
+        ),
+      })).filter((g) => g.entries.length > 0),
+    [sidebarSearch]
+  );
+  const permissionGroups = useMemo(
+    () =>
+      MODULE_GROUPS.map((group) => ({
+        group,
+        entries: MODULE_REGISTRY.filter(
+          (m) => m.group === group && matchesSearch(m, permissionSearch)
+        ),
+      })).filter((g) => g.entries.length > 0),
+    [permissionSearch]
+  );
 
-  const roleLabels: Record<string, string> = {
-    EMPLOYEE: "Employee",
-    MANAGER: "Manager",
-    HR_HEAD: "HR Admin",
-    SUPER_ADMIN: "Super Admin",
-    OWNER: "Owner",
+  const widgetCategories = ["personal", "team", "admin", "company"] as const;
+  const widgetCategoryLabels: Record<(typeof widgetCategories)[number], string> = {
+    personal: "Personal Widgets",
+    team: "Team Widgets",
+    admin: "Admin & Management Widgets",
+    company: "Company-wide Widgets",
   };
 
   return (
@@ -613,9 +987,9 @@ function PermissionEditor({
             </div>
             <div className="min-w-0">
               <CardTitle className="text-lg truncate">{designation.name}</CardTitle>
-              <div className="flex items-center gap-2 mt-0.5">
+              <div className="flex items-center gap-2 mt-0.5 flex-wrap">
                 <span className="text-[10px] font-medium bg-muted text-muted-foreground px-2 py-0.5 rounded-full border border-border">
-                  {roleLabels[designation.baseRole] || designation.baseRole}
+                  {ROLE_LABELS[designation.baseRole] || designation.baseRole}
                 </span>
                 {designation.description && (
                   <span className="text-xs text-muted-foreground truncate max-w-[200px]">
@@ -626,62 +1000,97 @@ function PermissionEditor({
             </div>
           </div>
 
-          {/* Save Button */}
-          <Button
-            onClick={() => saveMutation.mutate()}
-            disabled={!hasChanges || saveMutation.isPending}
-            className={`shrink-0 font-semibold transition-all ${
-              hasChanges
-                ? "bg-secondary hover:bg-secondary/90 text-secondary-foreground shadow-md"
-                : "bg-muted text-muted-foreground"
-            }`}
-          >
-            {saveMutation.isPending ? (
-              <Loader2 className="w-4 h-4 mr-2 animate-spin" />
-            ) : (
-              <Save className="w-4 h-4 mr-2" />
-            )}
-            {hasChanges ? "Save Changes" : "No Changes"}
-          </Button>
+          {/* Actions */}
+          <div className="flex items-center gap-2 shrink-0">
+            <Button
+              variant="outline"
+              onClick={() => setEditOpen(true)}
+              className="shrink-0"
+              title="Edit name, description, base role and color"
+            >
+              <Pencil className="w-4 h-4 mr-2" />
+              <span className="hidden sm:inline">Edit Details</span>
+            </Button>
+            <Button
+              onClick={() => saveMutation.mutate()}
+              disabled={!hasChanges || saveMutation.isPending}
+              className={`shrink-0 font-semibold transition-all ${
+                hasChanges
+                  ? "bg-secondary hover:bg-secondary/90 text-secondary-foreground shadow-md"
+                  : "bg-muted text-muted-foreground"
+              }`}
+            >
+              {saveMutation.isPending ? (
+                <Loader2 className="w-4 h-4 mr-2 animate-spin" />
+              ) : (
+                <Save className="w-4 h-4 mr-2" />
+              )}
+              {hasChanges ? "Save Changes" : "No Changes"}
+            </Button>
+          </div>
         </div>
       </CardHeader>
 
+      {/* Plan awareness banner */}
+      <div className="flex flex-wrap items-center justify-between gap-2 px-4 sm:px-6 py-3 bg-muted/20 border-b border-border">
+        <div className="flex items-center gap-2 text-xs text-muted-foreground min-w-0">
+          <Shield className="w-3.5 h-3.5 shrink-0 text-secondary" />
+          <span className="truncate">
+            Current plan: <span className="font-semibold text-foreground">{plan?.name || "—"}</span>
+            {" · "}
+            {planEnabledCount} of {MODULE_REGISTRY.length} modules included
+            {notInPlanCount > 0 ? ` · ${notInPlanCount} need an upgrade` : ""}
+          </span>
+        </div>
+        {nextPlan && (
+          <Link
+            href="/workspace/settings/billing"
+            className="text-xs font-semibold text-primary hover:underline shrink-0"
+          >
+            See upgrade options
+          </Link>
+        )}
+      </div>
+
       <CardContent className="p-0">
         <Tabs defaultValue="sidebar" className="w-full">
-          <TabsList className="flex flex-row w-full justify-start gap-0 px-6 pt-4 bg-transparent border-b border-border rounded-none h-auto pb-0">
+          <TabsList className="flex flex-row w-full justify-start gap-0 px-4 sm:px-6 pt-4 bg-transparent border-b border-border rounded-none h-auto pb-0 overflow-x-auto">
             <TabsTrigger
               value="sidebar"
-              className="flex-none px-5 py-3 text-xs sm:text-sm font-semibold rounded-none border-b-2 border-transparent data-[state=active]:border-primary data-[state=active]:text-foreground data-[state=active]:bg-transparent data-[state=active]:shadow-none text-muted-foreground"
+              className="flex-none px-4 sm:px-5 py-3 text-xs sm:text-sm font-semibold rounded-none border-b-2 border-transparent data-[state=active]:border-primary data-[state=active]:text-foreground data-[state=active]:bg-transparent data-[state=active]:shadow-none text-muted-foreground"
             >
               <Monitor className="mr-1.5 h-4 w-4 shrink-0" />
               Sidebar Access
             </TabsTrigger>
             <TabsTrigger
               value="permissions"
-              className="flex-none px-5 py-3 text-xs sm:text-sm font-semibold rounded-none border-b-2 border-transparent data-[state=active]:border-primary data-[state=active]:text-foreground data-[state=active]:bg-transparent data-[state=active]:shadow-none text-muted-foreground"
+              className="flex-none px-4 sm:px-5 py-3 text-xs sm:text-sm font-semibold rounded-none border-b-2 border-transparent data-[state=active]:border-primary data-[state=active]:text-foreground data-[state=active]:bg-transparent data-[state=active]:shadow-none text-muted-foreground"
             >
               <Shield className="mr-1.5 h-4 w-4 shrink-0" />
-              Module Permissions
+              Permission Details
             </TabsTrigger>
             <TabsTrigger
               value="dashboard"
-              className="flex-none px-5 py-3 text-xs sm:text-sm font-semibold rounded-none border-b-2 border-transparent data-[state=active]:border-primary data-[state=active]:text-foreground data-[state=active]:bg-transparent data-[state=active]:shadow-none text-muted-foreground"
+              className="flex-none px-4 sm:px-5 py-3 text-xs sm:text-sm font-semibold rounded-none border-b-2 border-transparent data-[state=active]:border-primary data-[state=active]:text-foreground data-[state=active]:bg-transparent data-[state=active]:shadow-none text-muted-foreground"
             >
               <LayoutDashboard className="mr-1.5 h-4 w-4 shrink-0" />
               Dashboard Widgets
             </TabsTrigger>
           </TabsList>
 
-          {/* TAB 1: Sidebar Access */}
-          <TabsContent value="sidebar" className="p-6 space-y-4 mt-0">
-            <div className="flex items-center justify-between">
-              <div>
-                <h3 className="font-semibold text-sm text-foreground">Sidebar Navigation Modules</h3>
+          {/* ============================================================
+              TAB 1: Sidebar Access — grouped by module group, plan-gated
+              ============================================================ */}
+          <TabsContent value="sidebar" className="p-4 sm:p-6 space-y-5 mt-0">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="min-w-0">
+                <h3 className="font-semibold text-sm text-foreground">Sidebar Access</h3>
                 <p className="text-xs text-muted-foreground mt-0.5">
-                  Toggle which sidebar items this designation can see.
+                  Controls which menu items employees with this designation see. Modules outside
+                  your current plan are locked — upgrade to assign them.
                 </p>
               </div>
-              <div className="flex gap-2">
+              <div className="flex gap-2 shrink-0">
                 <button
                   onClick={selectAllSidebar}
                   className="text-[10px] font-semibold text-primary hover:text-primary/80 transition-colors px-2 py-1 rounded-md hover:bg-primary/10"
@@ -697,112 +1106,336 @@ function PermissionEditor({
               </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              {SIDEBAR_MODULES.map((mod) => {
-                const Icon = mod.icon;
-                const isEnabled = sidebarModules.includes(mod.key);
-                return (
-                  <div
-                    key={mod.key}
-                    onClick={() => toggleSidebarModule(mod.key)}
-                    className={`flex items-center justify-between p-3.5 rounded-xl border cursor-pointer transition-all duration-200 group ${
-                      isEnabled
-                        ? "bg-primary/5 border-primary/30 hover:bg-primary/10"
-                        : "bg-card border-border hover:bg-muted/30"
-                    }`}
-                  >
-                    <div className="flex items-center gap-3 min-w-0">
-                      <div
-                        className={`p-2 rounded-lg transition-colors ${
-                          isEnabled
-                            ? "bg-primary/20 text-secondary"
-                            : "bg-muted text-muted-foreground"
-                        }`}
-                      >
-                        <Icon className="w-4 h-4" />
-                      </div>
-                      <div className="min-w-0">
-                        <p className={`text-sm font-medium truncate ${isEnabled ? "text-foreground" : "text-muted-foreground"}`}>
-                          {mod.label}
-                        </p>
-                        <p className="text-[10px] text-muted-foreground/60 truncate">{mod.description}</p>
-                      </div>
-                    </div>
-                    <ToggleSwitch enabled={isEnabled} />
-                  </div>
-                );
-              })}
+            {/* Search + enabled summary */}
+            <div className="flex flex-wrap items-center gap-3">
+              <div className="relative flex-1 min-w-[200px]">
+                <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground/60" />
+                <Input
+                  placeholder="Search modules (e.g. AI, payroll, leave)..."
+                  className="pl-9 h-9 bg-card border-border text-xs"
+                  value={sidebarSearch}
+                  onChange={(e) => setSidebarSearch(e.target.value)}
+                />
+              </div>
+              <span className="text-[11px] font-medium text-muted-foreground shrink-0">
+                {enabledModuleCount} of {MODULE_REGISTRY.length} modules enabled
+              </span>
             </div>
 
-            {/* Mini Sidebar Preview */}
+            {sidebarGroups.length === 0 ? (
+              <div className="py-10 text-center">
+                <p className="text-sm text-muted-foreground">No modules match your search.</p>
+              </div>
+            ) : (
+              sidebarGroups.map(({ group, entries }) => {
+                const groupEntries = MODULE_REGISTRY.filter((m) => m.group === group);
+                const selectableKeys = groupEntries
+                  .filter((m) => !m.alwaysOn && isEnabled(m.key))
+                  .map((m) => m.key);
+                const selectedInGroup = selectableKeys.filter(
+                  (k) => ALWAYS_ON_MODULE_KEYS.includes(k) || sidebarModules.includes(k)
+                ).length;
+                const lockedInGroup = groupEntries.filter(
+                  (m) => !m.alwaysOn && !isEnabled(m.key)
+                ).length;
+                return (
+                  <div key={group} className="space-y-2">
+                    {/* Group header with All / None */}
+                    <div className="flex items-center justify-between gap-2 pt-1">
+                      <div className="flex items-center gap-2 min-w-0 flex-wrap">
+                        <h4 className="text-[11px] font-bold text-muted-foreground uppercase tracking-wider">
+                          {group}
+                        </h4>
+                        <span className="text-[10px] text-muted-foreground/70">
+                          {selectedInGroup}/{selectableKeys.length} enabled
+                          {lockedInGroup > 0 ? ` · ${lockedInGroup} not in plan` : ""}
+                        </span>
+                      </div>
+                      <div className="flex gap-1 shrink-0">
+                        <button
+                          onClick={() => selectGroup(group)}
+                          disabled={selectableKeys.length === 0}
+                          className="text-[10px] font-semibold text-primary hover:text-primary/80 transition-colors px-2 py-1 rounded-md hover:bg-primary/10 disabled:opacity-30 disabled:cursor-not-allowed"
+                        >
+                          All
+                        </button>
+                        <button
+                          onClick={() => clearGroup(group)}
+                          disabled={selectableKeys.length === 0}
+                          className="text-[10px] font-semibold text-muted-foreground hover:text-foreground transition-colors px-2 py-1 rounded-md hover:bg-muted disabled:opacity-30 disabled:cursor-not-allowed"
+                        >
+                          None
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 items-start">
+                      {entries.map((mod) => {
+                        const Icon = getModuleIcon(mod.key);
+                        const selected =
+                          ALWAYS_ON_MODULE_KEYS.includes(mod.key) || sidebarModules.includes(mod.key);
+                        const planAllowed = Boolean(mod.alwaysOn) || isEnabled(mod.key);
+                        const rowKey = `mod:${mod.key}`;
+                        return (
+                          <PlanGateRow
+                            key={mod.key}
+                            icon={Icon}
+                            label={mod.name}
+                            description={mod.description}
+                            selected={selected}
+                            alwaysOn={Boolean(mod.alwaysOn)}
+                            planLocked={!planAllowed}
+                            expanded={expandedPlanKey === rowKey}
+                            onExpandToggle={() =>
+                              setExpandedPlanKey(expandedPlanKey === rowKey ? null : rowKey)
+                            }
+                            onToggle={() => toggleSidebarModule(mod.key)}
+                          />
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })
+            )}
+
+            {/* Live preview */}
             <SidebarPreview enabledModules={sidebarModules} designationColor={designation.color} />
           </TabsContent>
 
-          {/* TAB 2: Module Permissions */}
-          <TabsContent value="permissions" className="p-6 space-y-4 mt-0">
-            <div>
-              <h3 className="font-semibold text-sm text-foreground">Module-Level Permissions</h3>
-              <p className="text-xs text-muted-foreground mt-0.5">
-                Configure what actions (View, Create, Edit, Delete) each designation can perform per module.
-              </p>
+          {/* ============================================================
+              TAB 2: Permission Details — readable action editor
+              ============================================================ */}
+          <TabsContent value="permissions" className="p-4 sm:p-6 space-y-5 mt-0">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="min-w-0">
+                <h3 className="font-semibold text-sm text-foreground">Permission Details</h3>
+                <p className="text-xs text-muted-foreground mt-0.5">
+                  Fine-grained action rights per module — exactly the view / create / edit / delete
+                  flags the backend guards check. Modules without specific actions get one
+                  full-access switch.
+                </p>
+              </div>
             </div>
 
-            <div className="overflow-x-auto rounded-xl border border-border">
-              <table className="w-full text-left border-collapse">
-                <thead>
-                  <tr className="bg-muted/30 border-b border-border">
-                    <th className="p-4 text-xs font-semibold text-muted-foreground uppercase tracking-wider w-1/3">Module</th>
-                    {PERMISSION_ACTIONS.map((action) => (
-                      <th key={action} className="p-4 text-xs font-semibold text-muted-foreground uppercase tracking-wider text-center w-[16%]">
-                        {action}
-                      </th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-border">
-                  {PERMISSION_MODULES.map((mod) => {
-                    const perms = modulePermissions[mod.key] || [];
+            <div className="relative">
+              <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground/60" />
+              <Input
+                placeholder="Search modules..."
+                className="pl-9 h-9 bg-card border-border text-xs"
+                value={permissionSearch}
+                onChange={(e) => setPermissionSearch(e.target.value)}
+              />
+            </div>
+
+            {permissionGroups.length === 0 ? (
+              <div className="py-10 text-center">
+                <p className="text-sm text-muted-foreground">No modules match your search.</p>
+              </div>
+            ) : (
+              permissionGroups.map(({ group, entries }) => (
+                <div key={group} className="space-y-2">
+                  <h4 className="text-[11px] font-bold text-muted-foreground uppercase tracking-wider pt-1">
+                    {group}
+                  </h4>
+                  <div className="space-y-2">
+                    {entries.map((mod) => {
+                      const Icon = getModuleIcon(mod.key);
+                      const perms = modulePermissions[mod.key] || [];
+                      const planAllowed = Boolean(mod.alwaysOn) || isEnabled(mod.key);
+                      const hasCrud = CRUD_PERMISSION_MODULE_KEYS.has(mod.key);
+                      const rowKey = `perm:${mod.key}`;
+
+                      if (hasCrud) {
+                        // Full CRUD action editor (mirrors backend guards)
+                        return (
+                          <div key={mod.key}>
+                            <div
+                              onClick={
+                                planAllowed
+                                  ? undefined
+                                  : () =>
+                                      setExpandedPlanKey(
+                                        expandedPlanKey === rowKey ? null : rowKey
+                                      )
+                              }
+                              className={`p-3.5 rounded-xl border transition-all duration-200 ${
+                                planAllowed
+                                  ? "bg-card border-border"
+                                  : "bg-muted/20 border-border cursor-pointer hover:bg-muted/40"
+                              }`}
+                            >
+                              <div className="flex items-start sm:items-center justify-between gap-3 flex-col sm:flex-row">
+                                <div className="flex items-center gap-3 min-w-0 flex-1">
+                                  <div className="p-2 rounded-lg bg-muted text-muted-foreground shrink-0">
+                                    <Icon className="w-4 h-4" />
+                                  </div>
+                                  <div className="min-w-0">
+                                    <p className="text-sm font-medium text-foreground truncate">
+                                      {mod.name}
+                                    </p>
+                                    <p className="text-[10px] text-muted-foreground/60 line-clamp-1">
+                                      {mod.description}
+                                    </p>
+                                  </div>
+                                </div>
+                                <div className="flex items-center gap-2 sm:gap-3 shrink-0 flex-wrap">
+                                  {PERMISSION_ACTIONS.map((action) => (
+                                    <div
+                                      key={action}
+                                      className="flex flex-col items-center gap-1"
+                                    >
+                                      <PermissionCheckButton
+                                        checked={perms.includes(action)}
+                                        disabled={!planAllowed}
+                                        onClick={() => toggleModulePermission(mod.key, action)}
+                                        label={`${action} permission for ${mod.name}`}
+                                      />
+                                      <span className="text-[9px] font-medium text-muted-foreground capitalize">
+                                        {action}
+                                      </span>
+                                    </div>
+                                  ))}
+                                  {!planAllowed && <NotInPlanChip />}
+                                </div>
+                              </div>
+                            </div>
+                            {!planAllowed && expandedPlanKey === rowKey && <PlanUpgradeCard />}
+                          </div>
+                        );
+                      }
+
+                      // No action vocabulary — single full-module permission switch
+                      return (
+                        <PlanGateRow
+                          key={mod.key}
+                          icon={Icon}
+                          label={mod.name}
+                          description={mod.description}
+                          selected={perms.length > 0}
+                          planLocked={!planAllowed}
+                          expanded={expandedPlanKey === rowKey}
+                          onExpandToggle={() =>
+                            setExpandedPlanKey(expandedPlanKey === rowKey ? null : rowKey)
+                          }
+                          onToggle={() => toggleFullModulePermission(mod.key)}
+                        />
+                      );
+                    })}
+                  </div>
+                </div>
+              ))
+            )}
+
+            {/* Custom / legacy permission keys */}
+            <div className="space-y-2 pt-2">
+              <h4 className="text-[11px] font-bold text-muted-foreground uppercase tracking-wider">
+                Other Configured Permission Keys
+              </h4>
+              <p className="text-[10px] text-muted-foreground">
+                Stored permission keys that don&apos;t map to a registry module (legacy or
+                backend-specific keys). They stay saved even if not shown above.
+              </p>
+              {customPermKeys.length === 0 ? (
+                <p className="text-xs text-muted-foreground/70 italic px-1 py-2">
+                  No custom permission keys configured.
+                </p>
+              ) : (
+                <div className="space-y-2">
+                  {customPermKeys.map((key) => {
+                    const perms = modulePermissions[key] || [];
                     return (
-                      <tr key={mod.key} className="hover:bg-muted/10 transition-colors">
-                        <td className="p-4">
-                          <p className="text-sm font-medium text-foreground">{mod.label}</p>
-                          <p className="text-[10px] text-muted-foreground">{mod.description}</p>
-                        </td>
-                        {PERMISSION_ACTIONS.map((action) => {
-                          const isChecked = perms.includes(action);
-                          return (
-                            <td key={action} className="p-4 text-center">
-                              <button
-                                onClick={() => toggleModulePermission(mod.key, action)}
-                                className={`w-8 h-8 rounded-lg border-2 flex items-center justify-center transition-all duration-200 mx-auto ${
-                                  isChecked
-                                    ? "bg-secondary border-secondary text-secondary-foreground shadow-sm"
-                                    : "bg-card border-border text-transparent hover:border-muted-foreground/30"
-                                }`}
-                              >
-                                <Check className="w-4 h-4" />
-                              </button>
-                            </td>
-                          );
-                        })}
-                      </tr>
+                      <div
+                        key={key}
+                        className="p-3.5 rounded-xl border bg-card border-border flex items-start sm:items-center justify-between gap-3 flex-col sm:flex-row"
+                      >
+                        <div className="flex items-center gap-3 min-w-0 flex-1">
+                          <div className="p-2 rounded-lg bg-muted text-muted-foreground shrink-0">
+                            <Layers className="w-4 h-4" />
+                          </div>
+                          <div className="min-w-0">
+                            <p className="text-sm font-medium text-foreground font-mono truncate">
+                              {key}
+                            </p>
+                            <p className="text-[10px] text-muted-foreground/60">
+                              Custom permission key
+                            </p>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2 sm:gap-3 shrink-0 flex-wrap">
+                          {PERMISSION_ACTIONS.map((action) => (
+                            <div key={action} className="flex flex-col items-center gap-1">
+                              <PermissionCheckButton
+                                checked={perms.includes(action)}
+                                onClick={() => toggleModulePermission(key, action)}
+                                label={`${action} permission for ${key}`}
+                              />
+                              <span className="text-[9px] font-medium text-muted-foreground capitalize">
+                                {action}
+                              </span>
+                            </div>
+                          ))}
+                          <button
+                            onClick={() => removePermissionKey(key)}
+                            title="Remove this permission key"
+                            className="p-1.5 rounded-md text-muted-foreground/50 hover:text-rose-500 hover:bg-rose-500/10 transition-colors"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
                     );
                   })}
-                </tbody>
-              </table>
+                </div>
+              )}
+
+              {/* Add custom permission row */}
+              <div className="p-3.5 rounded-xl border border-dashed border-border bg-muted/10">
+                <p className="text-xs font-semibold text-foreground">Add a Custom Permission</p>
+                <p className="text-[10px] text-muted-foreground mt-0.5 mb-3">
+                  For future or backend-specific keys — stored as module → action, e.g. survey →
+                  manage.
+                </p>
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <Input
+                    placeholder="Module key (e.g. survey)"
+                    value={customPermKey}
+                    onChange={(e) => setCustomPermKey(e.target.value)}
+                    className="flex-1 h-9 text-xs"
+                  />
+                  <Input
+                    placeholder="Action (e.g. manage)"
+                    value={customPermAction}
+                    onChange={(e) => setCustomPermAction(e.target.value)}
+                    className="flex-1 h-9 text-xs"
+                  />
+                  <Button
+                    variant="outline"
+                    onClick={addCustomPermission}
+                    disabled={!customPermKey.trim() || !customPermAction.trim()}
+                    className="shrink-0"
+                  >
+                    <Plus className="w-4 h-4 mr-1.5" />
+                    Add
+                  </Button>
+                </div>
+              </div>
             </div>
           </TabsContent>
 
-          {/* TAB 3: Dashboard Widgets */}
-          <TabsContent value="dashboard" className="p-6 space-y-4 mt-0">
-            <div className="flex items-center justify-between">
-              <div>
-                <h3 className="font-semibold text-sm text-foreground">Dashboard Widget Configuration</h3>
+          {/* ============================================================
+              TAB 3: Dashboard Widgets — plan-gated where obvious
+              ============================================================ */}
+          <TabsContent value="dashboard" className="p-4 sm:p-6 space-y-5 mt-0">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="min-w-0">
+                <h3 className="font-semibold text-sm text-foreground">Dashboard Widgets</h3>
                 <p className="text-xs text-muted-foreground mt-0.5">
-                  Choose which widgets appear on this designation's dashboard.
+                  Controls the widgets on the employee dashboard. Widgets that read from a module
+                  follow that module&apos;s plan availability.
                 </p>
               </div>
-              <div className="flex gap-2">
+              <div className="flex gap-2 shrink-0">
                 <button
                   onClick={selectAllWidgets}
                   className="text-[10px] font-semibold text-primary hover:text-primary/80 transition-colors px-2 py-1 rounded-md hover:bg-primary/10"
@@ -818,40 +1451,39 @@ function PermissionEditor({
               </div>
             </div>
 
-            {/* Group widgets by category */}
-            {(["personal", "team", "admin", "company"] as const).map((category) => {
+            {widgetCategories.map((category) => {
               const categoryWidgets = DASHBOARD_WIDGETS.filter((w) => w.category === category);
               if (categoryWidgets.length === 0) return null;
-              const categoryLabels = {
-                personal: "Personal Widgets",
-                team: "Team Widgets",
-                admin: "Admin & Management Widgets",
-                company: "Company-wide Widgets",
-              };
               return (
                 <div key={category} className="space-y-2">
-                  <h4 className="text-[11px] font-bold text-muted-foreground uppercase tracking-wider">{categoryLabels[category]}</h4>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <h4 className="text-[11px] font-bold text-muted-foreground uppercase tracking-wider pt-1">
+                    {widgetCategoryLabels[category]}
+                  </h4>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 items-start">
                     {categoryWidgets.map((widget) => {
-                      const isEnabled = dashboardWidgets.includes(widget.key);
+                      const dep = WIDGET_MODULE_DEPENDENCY[widget.key];
+                      const forced = FORCED_WIDGET_KEYS.includes(widget.key);
+                      const selected = dashboardWidgets.includes(widget.key);
+                      const planAllowed = !dep || isEnabled(dep);
+                      const rowKey = `widget:${widget.key}`;
+                      const description = forced
+                        ? `${widget.description}. Always enabled — attendance punching is core HRMS functionality.`
+                        : widget.description;
                       return (
-                        <div
+                        <PlanGateRow
                           key={widget.key}
-                          onClick={() => toggleDashboardWidget(widget.key)}
-                          className={`flex items-center justify-between p-3.5 rounded-xl border cursor-pointer transition-all duration-200 ${
-                            isEnabled
-                              ? "bg-primary/5 border-primary/30 hover:bg-primary/10"
-                              : "bg-card border-border hover:bg-muted/30"
-                          }`}
-                        >
-                          <div className="min-w-0">
-                            <p className={`text-sm font-medium ${isEnabled ? "text-foreground" : "text-muted-foreground"}`}>
-                              {widget.label}
-                            </p>
-                            <p className="text-[10px] text-muted-foreground/60">{widget.description}</p>
-                          </div>
-                          <ToggleSwitch enabled={isEnabled} />
-                        </div>
+                          icon={LayoutDashboard}
+                          label={widget.label}
+                          description={description}
+                          selected={selected}
+                          alwaysOn={forced}
+                          planLocked={!planAllowed && !forced}
+                          expanded={expandedPlanKey === rowKey}
+                          onExpandToggle={() =>
+                            setExpandedPlanKey(expandedPlanKey === rowKey ? null : rowKey)
+                          }
+                          onToggle={() => toggleDashboardWidget(widget.key)}
+                        />
                       );
                     })}
                   </div>
@@ -861,7 +1493,228 @@ function PermissionEditor({
           </TabsContent>
         </Tabs>
       </CardContent>
+
+      {/* Edit details dialog */}
+      {editOpen && (
+        <Dialog open={editOpen} onOpenChange={setEditOpen}>
+          <EditDesignationDialog
+            designation={designation}
+            onClose={() => setEditOpen(false)}
+            onSaved={(d) => onUpdate(d)}
+          />
+        </Dialog>
+      )}
     </Card>
+  );
+}
+
+// ============================================================
+// Plan-gated access row (sidebar modules, widgets, full-module permissions)
+// ============================================================
+
+function PlanGateRow({
+  icon: Icon,
+  label,
+  description,
+  selected,
+  planLocked,
+  alwaysOn,
+  expanded,
+  onExpandToggle,
+  onToggle,
+  children,
+}: {
+  icon: LucideIcon;
+  label: string;
+  description: string;
+  selected: boolean;
+  planLocked?: boolean;
+  alwaysOn?: boolean;
+  expanded?: boolean;
+  onExpandToggle?: () => void;
+  onToggle?: () => void;
+  children?: ReactNode;
+}) {
+  return (
+    <div className="min-w-0">
+      <div
+        onClick={planLocked ? onExpandToggle : onToggle}
+        className={`flex items-center justify-between gap-3 p-3.5 rounded-xl border transition-all duration-200 ${
+          planLocked
+            ? "bg-muted/20 border-border cursor-pointer hover:bg-muted/40"
+            : selected
+              ? "bg-primary/5 border-primary/30 hover:bg-primary/10 cursor-pointer"
+              : "bg-card border-border hover:bg-muted/30 cursor-pointer"
+        }`}
+      >
+        <div className="flex items-center gap-3 min-w-0">
+          <div
+            className={`p-2 rounded-lg transition-colors shrink-0 ${
+              selected && !planLocked
+                ? "bg-primary/20 text-secondary"
+                : "bg-muted text-muted-foreground"
+            }`}
+          >
+            <Icon className="w-4 h-4" />
+          </div>
+          <div className="min-w-0">
+            <p
+              className={`text-sm font-medium truncate ${
+                selected && !planLocked ? "text-foreground" : "text-muted-foreground"
+              }`}
+            >
+              {label}
+            </p>
+            <p className="text-[10px] text-muted-foreground/60 line-clamp-1">{description}</p>
+          </div>
+        </div>
+        <div className="flex items-center gap-2 shrink-0">
+          {children}
+          {planLocked && <NotInPlanChip />}
+          {alwaysOn && <AlwaysOnChip />}
+          {!children && !alwaysOn && (
+            <div className={planLocked ? "opacity-50 pointer-events-none" : ""}>
+              <ToggleSwitch enabled={selected} />
+            </div>
+          )}
+          {planLocked && (
+            <ChevronDown
+              className={`w-4 h-4 text-muted-foreground/50 transition-transform ${
+                expanded ? "rotate-180" : ""
+              }`}
+            />
+          )}
+        </div>
+      </div>
+      {planLocked && expanded && <PlanUpgradeCard />}
+    </div>
+  );
+}
+
+// ============================================================
+// Chips
+// ============================================================
+
+function NotInPlanChip() {
+  return (
+    <Badge variant="warning" className="h-5 px-2 text-[10px] gap-1 shrink-0">
+      <Lock className="h-2.5 w-2.5" />
+      Not in plan
+    </Badge>
+  );
+}
+
+function AlwaysOnChip() {
+  return (
+    <Badge variant="outline" className="h-5 px-2 text-[10px] gap-1 shrink-0">
+      <Lock className="h-2.5 w-2.5" />
+      Always on
+    </Badge>
+  );
+}
+
+// ============================================================
+// Inline Upgrade Card (shown when a plan-locked row is clicked)
+// ============================================================
+
+function PlanUpgradeCard() {
+  const { nextPlan, plan } = usePlanModules();
+
+  if (!nextPlan) {
+    return (
+      <div className="mt-2 rounded-xl border border-amber-200/70 bg-amber-50/70 dark:border-amber-500/30 dark:bg-amber-500/10 p-4">
+        <div className="flex items-start gap-2.5">
+          <Info className="w-4 h-4 text-amber-600 dark:text-amber-400 mt-0.5 shrink-0" />
+          <div className="min-w-0">
+            <p className="text-sm font-semibold text-foreground">
+              Not included in your current plan
+            </p>
+            <p className="text-xs text-muted-foreground mt-0.5">
+              {plan ? `${plan.name} does not include this module` : "Your current plan does not include this module"}
+              , and no upgrade plan is configured for this workspace. Contact support to enable it.
+            </p>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const unlocks = Array.isArray(nextPlan.unlocks)
+    ? nextPlan.unlocks.filter((u) => u && u.name)
+    : [];
+
+  return (
+    <div className="mt-2 rounded-xl border border-primary/30 bg-gradient-to-br from-primary/10 via-card to-secondary/10 p-4">
+      <div className="flex items-start gap-2.5">
+        <ArrowUpCircle className="w-5 h-5 text-primary mt-0.5 shrink-0" />
+        <div className="min-w-0 flex-1">
+          <p className="text-sm font-semibold text-foreground">
+            Upgrade to {nextPlan.name} — {formatMonthlyPrice(nextPlan.monthlyPrice, nextPlan.isPaid)}
+          </p>
+          <p className="text-xs text-muted-foreground mt-0.5">
+            {unlocks.length > 0
+              ? `Unlocks ${unlocks.length} module${unlocks.length === 1 ? "" : "s"} not available on your current plan:`
+              : "Includes every module in your current plan and more."}
+          </p>
+          {unlocks.length > 0 && (
+            <div className="flex flex-wrap gap-1.5 mt-2">
+              {unlocks.map((u) => (
+                <span
+                  key={u.key || u.name}
+                  className="text-[10px] font-medium bg-primary/10 text-secondary border border-primary/20 px-2 py-0.5 rounded-full"
+                >
+                  {u.name}
+                </span>
+              ))}
+            </div>
+          )}
+          <p className="text-[11px] text-muted-foreground mt-2.5">
+            Talk to your account manager or visit{" "}
+            <Link
+              href="/workspace/settings/billing"
+              className="font-semibold text-primary hover:underline"
+            >
+              Subscription &amp; Billing
+            </Link>{" "}
+            to upgrade.
+          </p>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ============================================================
+// Permission action checkbox
+// ============================================================
+
+function PermissionCheckButton({
+  checked,
+  disabled,
+  onClick,
+  label,
+}: {
+  checked: boolean;
+  disabled?: boolean;
+  onClick: () => void;
+  label: string;
+}) {
+  return (
+    <button
+      type="button"
+      title={label}
+      aria-label={label}
+      aria-pressed={checked}
+      disabled={disabled}
+      onClick={onClick}
+      className={`w-7 h-7 rounded-lg border-2 flex items-center justify-center transition-all duration-200 ${
+        checked
+          ? "bg-secondary border-secondary text-secondary-foreground shadow-sm"
+          : "bg-card border-border text-transparent hover:border-muted-foreground/30"
+      } ${disabled ? "opacity-40 cursor-not-allowed" : "cursor-pointer"}`}
+    >
+      <Check className="w-3.5 h-3.5" />
+    </button>
   );
 }
 
@@ -889,14 +1742,24 @@ function ToggleSwitch({ enabled }: { enabled: boolean }) {
 // Sidebar Preview Component
 // ============================================================
 
-function SidebarPreview({ enabledModules, designationColor }: { enabledModules: string[]; designationColor: string }) {
-  const visibleModules = SIDEBAR_MODULES.filter((m) => enabledModules.includes(m.key));
+function SidebarPreview({
+  enabledModules,
+  designationColor,
+}: {
+  enabledModules: string[];
+  designationColor: string;
+}) {
+  // Always-on modules are permanently visible regardless of selection
+  const enabledSet = new Set([...enabledModules, ...ALWAYS_ON_MODULE_KEYS]);
+  const visibleModules = SIDEBAR_MODULES.filter((m) => enabledSet.has(m.key));
 
   return (
     <div className="mt-4 p-4 bg-muted/20 rounded-xl border border-border">
       <div className="flex items-center gap-2 mb-3">
         <Eye className="w-3.5 h-3.5 text-muted-foreground" />
-        <span className="text-[10px] font-bold text-muted-foreground uppercase tracking-wider">Live Sidebar Preview</span>
+        <span className="text-[10px] font-bold text-muted-foreground uppercase tracking-wider">
+          Live Sidebar Preview
+        </span>
       </div>
 
       <div className="bg-card rounded-xl border border-border shadow-sm p-3 max-w-[220px]">
@@ -910,7 +1773,9 @@ function SidebarPreview({ enabledModules, designationColor }: { enabledModules: 
         {/* Links */}
         <div className="space-y-0.5">
           {visibleModules.length === 0 ? (
-            <p className="text-[10px] text-muted-foreground/60 italic py-4 text-center">No modules enabled</p>
+            <p className="text-[10px] text-muted-foreground/60 italic py-4 text-center">
+              No modules enabled
+            </p>
           ) : (
             visibleModules.map((mod, idx) => {
               const Icon = mod.icon;
@@ -933,8 +1798,10 @@ function SidebarPreview({ enabledModules, designationColor }: { enabledModules: 
       </div>
 
       <p className="text-[9px] text-muted-foreground/40 mt-2 text-center">
-        {visibleModules.length} of {SIDEBAR_MODULES.length} modules visible
+        {visibleModules.length} of {SIDEBAR_MODULES.length} sidebar items visible (plan-gated
+        modules are hidden at runtime too)
       </p>
     </div>
   );
 }
+

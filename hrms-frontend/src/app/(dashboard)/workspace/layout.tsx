@@ -6,6 +6,7 @@ import Sidebar from "@/components/Sidebar";
 import Header from "@/components/Header";
 import { MobileTabBar } from "@/components/MobileTabBar";
 import { CopilotWidget } from "@/components/copilot/CopilotWidget";
+import { MarqueeBar } from "@/components/MarqueeBar";
 import RouteGuard from "@/components/RouteGuard";
 import { Loader2 } from "lucide-react";
 import { ViewModeProvider, useViewMode } from "@/context/ViewModeContext";
@@ -54,6 +55,9 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
       <div className="flex flex-col flex-1 h-full min-w-0 overflow-hidden">
         <Header />
         <main className="flex-1 overflow-y-auto bg-background pb-20 lg:pb-6 momentum-scroll">
+          {/* v3.16.0 — Announcements ticker above the page content for every
+              employee; renders nothing on error / empty / dismissed */}
+          <MarqueeBar />
           {/* Common access guard: shows the Unauthorized screen for any page
               the effective user's role/designation/plan does not include */}
           <RouteGuard>{children}</RouteGuard>

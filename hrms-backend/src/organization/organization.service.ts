@@ -9,6 +9,10 @@ import { CreateDesignationDto } from './dto/create-designation.dto';
 import { UpdateDesignationDto } from './dto/update-designation.dto';
 import { UpdateDesignationPermissionsDto } from './dto/update-designation-permissions.dto';
 import { PlatformSettingsService } from '../platform/settings/platform-settings.service';
+import {
+  KNOWN_PLAN_MODULE_KEYS,
+  LEGACY_MODULE_ALIASES,
+} from '../platform/subscriptions/module-registry';
 import { addMonths } from '../common/time';
 
 @Injectable()
@@ -370,7 +374,156 @@ export class OrganizationService {
     };
   }
 
+  /**
+   * Designation permission keys must come from the plan module registry so
+   * the designation editor, the workspace sidebar and plan enforcement all
+   * speak the same vocabulary (see MODULE_REGISTRY in
+   * platform/subscriptions/module-registry.ts). Legacy stored spellings
+   * (messaging, shift-swaps, analytics) are auto-accepted via
+   * LEGACY_MODULE_ALIASES and normalized to their canonical registry key
+   * before persisting; canonical keys are left untouched.
+   *
+   * Empty arrays / empty objects stay legal — downstream they mean "use the
+   * role defaults", so only non-empty input is key-validated. Unknown keys
+   * throw a BadRequestException naming every offending key.
+   */
+  private normalizeDesignationModuleKeys(dto: {
+    sidebarModules?: string[];
+    dashboardWidgets?: string[];
+    modulePermissions?: Record<string, any>;
+  }): {
+    sidebarModules?: string[];
+    dashboardWidgets?: string[];
+    modulePermissions?: Record<string, any>;
+  } {
+    const toCanonical = (key: string): string =>
+      LEGACY_MODULE_ALIASES[key] ?? key;
+
+    const isKnown = (key: string): boolean =>
+      KNOWN_PLAN_MODULE_KEYS.has(key) || LEGACY_MODULE_ALIASES[key] !== undefined;
+
+    // Widget keys are a separate namespace from module keys: they mirror the
+    // frontend DASHBOARD_WIDGETS registry and are consumed by
+    // PermissionContext.isWidgetEnabled — module keys are invalid here.
+    const DESIGNATION_WIDGET_KEYS = [
+      'welcome_banner',
+      'clock_in_widget',
+      'attendance_stats',
+      'employee_stats',
+      'leave_balance',
+      'leave_balances_table',
+      'team_activity',
+      'announcements',
+      'quick_actions',
+      'team_overview',
+      'quick_reports',
+      'payroll_summary',
+    ];
+
+    // modulePermissions keys written before the canonical registry that the
+    // PermissionsGuard still consumes verbatim — accepted, never rewritten.
+    const LEGACY_PERMISSION_KEYS = new Set(['shifts']);
+
+    const assertKnown = (field: string, keys: string[]) => {
+      const unknown = keys.filter((k) => !isKnown(k));
+      if (unknown.length > 0) {
+        throw new BadRequestException(
+          `Unknown ${field} key(s): ${unknown
+            .map((k) => `"${k}"`)
+            .join(', ')}. Valid keys come from the plan module registry (GET /organization/subscription/modules → registry); legacy aliases (messaging, shift-swaps, analytics) are accepted automatically.`,
+        );
+      }
+    };
+
+    const assertKnownWidgets = (field: string, keys: string[]) => {
+      const unknown = keys.filter(
+        (k) => !DESIGNATION_WIDGET_KEYS.includes(k),
+      );
+      if (unknown.length > 0) {
+        throw new BadRequestException(
+          `Unknown ${field} key(s): ${unknown
+            .map((k) => `"${k}"`)
+            .join(', ')}. Valid widget keys: ${DESIGNATION_WIDGET_KEYS.join(', ')}.`,
+        );
+      }
+    };
+
+    const normalizeList = (
+      field: string,
+      list: string[] | undefined,
+    ): string[] | undefined => {
+      if (list === undefined) return undefined;
+      if (list.length === 0) return list; // empty = "use role defaults"
+      assertKnown(field, list);
+      // Normalize aliases to canonical and de-duplicate mixed spellings
+      // (["messaging", "messages"] collapses to ["messages"]).
+      const out: string[] = [];
+      for (const key of list) {
+        const canonical = toCanonical(key);
+        if (!out.includes(canonical)) out.push(canonical);
+      }
+      return out;
+    };
+
+    const normalizeWidgetList = (
+      field: string,
+      list: string[] | undefined,
+    ): string[] | undefined => {
+      if (list === undefined) return undefined;
+      if (list.length === 0) return list; // empty = "use role defaults"
+      assertKnownWidgets(field, list);
+      return Array.from(new Set(list));
+    };
+
+    const sidebarModules = normalizeList('sidebarModules', dto.sidebarModules);
+    const dashboardWidgets = normalizeWidgetList(
+      'dashboardWidgets',
+      dto.dashboardWidgets,
+    );
+
+    let modulePermissions: Record<string, any> | undefined;
+    if (
+      dto.modulePermissions !== undefined &&
+      dto.modulePermissions !== null &&
+      typeof dto.modulePermissions === 'object' &&
+      !Array.isArray(dto.modulePermissions)
+    ) {
+      const keys = Object.keys(dto.modulePermissions);
+      if (keys.length > 0) {
+        const unknown = keys.filter(
+          (k) => !isKnown(k) && !LEGACY_PERMISSION_KEYS.has(k),
+        );
+        if (unknown.length > 0) {
+          throw new BadRequestException(
+            `Unknown modulePermissions key(s): ${unknown
+              .map((k) => `"${k}"`)
+              .join(', ')}. Valid keys come from the plan module registry (GET /organization/subscription/modules → registry); legacy keys (messaging, shift-swaps, analytics, shifts) are accepted automatically.`,
+          );
+        }
+        modulePermissions = {};
+        for (const key of keys) {
+          // Last spelling wins when both a legacy and a canonical key arrive;
+          // legacy permission keys (e.g. "shifts") are kept verbatim because
+          // the PermissionsGuard still looks them up by their stored name.
+          modulePermissions[
+            LEGACY_PERMISSION_KEYS.has(key) ? key : toCanonical(key)
+          ] = dto.modulePermissions[key];
+        }
+      } else {
+        modulePermissions = dto.modulePermissions;
+      }
+    }
+
+    return { sidebarModules, dashboardWidgets, modulePermissions };
+  }
+
   async createDesignation(companyId: string, dto: CreateDesignationDto) {
+    const normalized = this.normalizeDesignationModuleKeys({
+      sidebarModules: dto.sidebarModules,
+      dashboardWidgets: dto.dashboardWidgets,
+      modulePermissions: dto.modulePermissions,
+    });
+
     return this.prisma.designation.create({
       data: {
         companyId,
@@ -378,9 +531,9 @@ export class OrganizationService {
         description: dto.description,
         baseRole: dto.baseRole,
         color: dto.color || '#6366F1',
-        sidebarModules: dto.sidebarModules || [],
-        modulePermissions: dto.modulePermissions || {},
-        dashboardWidgets: dto.dashboardWidgets || [],
+        sidebarModules: normalized.sidebarModules ?? [],
+        modulePermissions: normalized.modulePermissions ?? {},
+        dashboardWidgets: normalized.dashboardWidgets ?? [],
       },
     });
   }
@@ -416,12 +569,18 @@ export class OrganizationService {
     });
     if (!designation) throw new NotFoundException('Designation not found');
 
+    const normalized = this.normalizeDesignationModuleKeys({
+      sidebarModules: dto.sidebarModules,
+      dashboardWidgets: dto.dashboardWidgets,
+      modulePermissions: dto.modulePermissions,
+    });
+
     return this.prisma.designation.update({
       where: { id },
       data: {
-        sidebarModules: dto.sidebarModules ?? [],
-        modulePermissions: dto.modulePermissions ?? {},
-        dashboardWidgets: dto.dashboardWidgets ?? [],
+        sidebarModules: normalized.sidebarModules ?? [],
+        modulePermissions: normalized.modulePermissions ?? {},
+        dashboardWidgets: normalized.dashboardWidgets ?? [],
       },
     });
   }

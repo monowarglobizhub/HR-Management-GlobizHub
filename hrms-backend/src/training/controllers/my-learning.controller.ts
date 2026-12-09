@@ -1,9 +1,11 @@
 import { Controller, Get, UseGuards, Request } from '@nestjs/common';
+import { RequirePlanModule } from '../../platform/subscriptions/guards/module-entitlement.guard';
 import { AuthGuard } from '../../auth/auth.guard';
 import { TrainingAdminGuard } from '../guards/training-admin.guard';
 import { PrismaService } from '../../prisma/prisma.service';
 
 @Controller('training/my-learning')
+@RequirePlanModule('training')
 @UseGuards(AuthGuard, TrainingAdminGuard)
 export class MyLearningController {
   constructor(private readonly prisma: PrismaService) {}

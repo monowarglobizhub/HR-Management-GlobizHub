@@ -9,6 +9,7 @@ import {
   UseGuards,
   Request,
 } from '@nestjs/common';
+import { RequirePlanModule } from '../../platform/subscriptions/guards/module-entitlement.guard';
 import { AuthGuard } from '../../auth/auth.guard';
 import { TrainingAdminGuard } from '../guards/training-admin.guard';
 import { TrainingAssessmentService } from '../services/training-assessment.service';
@@ -20,6 +21,7 @@ import {
 } from '../dto/assessment.dto';
 
 @Controller('training')
+@RequirePlanModule('training')
 @UseGuards(AuthGuard, TrainingAdminGuard)
 export class TrainingAssessmentController {
   constructor(private readonly service: TrainingAssessmentService) {}

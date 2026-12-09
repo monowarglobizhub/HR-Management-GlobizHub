@@ -391,7 +391,9 @@ export const DASHBOARD_WIDGETS: DashboardWidgetDefinition[] = [
     key: "clock_in_widget",
     label: "Clock In/Out Widget",
     description: "Quick clock-in/clock-out action widget",
-    defaultRoles: ["HR_HEAD", "SUPER_ADMIN", "OWNER"],
+    // Auto-enabled for EVERY role — attendance punching is core HRMS
+    // functionality, not an opt-in perk.
+    defaultRoles: ["EMPLOYEE", "MANAGER", "HR_HEAD", "SUPER_ADMIN", "OWNER"],
     category: "personal",
   },
   {

@@ -4,10 +4,28 @@ import { useState, useEffect } from "react";
 import Link from "next/link";
 import { attendanceApi, organizationApi } from "@/lib/api";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Clock, MapPin, Loader2, LogIn, LogOut, AlertCircle, CheckCircle, Building2 } from "lucide-react";
+import { Clock, MapPin, Loader2, LogIn, LogOut, AlertCircle, CheckCircle, Building2, Clock3, ShieldAlert } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Alert, AlertDescription } from "@/components/ui/alert";
+
+/** Best-effort reverse geocode (OpenStreetMap Nominatim). Fails silently. */
+async function reverseGeocode(lat: number, lon: number): Promise<string | null> {
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4000);
+    const res = await fetch(
+      `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat}&lon=${lon}`,
+      { signal: controller.signal, headers: { Accept: "application/json" } }
+    );
+    clearTimeout(timer);
+    if (!res.ok) return null;
+    const data = await res.json();
+    return data?.display_name || null;
+  } catch {
+    return null;
+  }
+}
 
 export function AttendanceWidget() {
   const queryClient = useQueryClient();
@@ -15,8 +33,18 @@ export function AttendanceWidget() {
   const [locationNotice, setLocationNotice] = useState("");
   const [successMessage, setSuccessMessage] = useState("");
   const [secondsWorked, setSecondsWorked] = useState(0);
+  // Live wall-clock time (ticking) so the widget doubles as an office clock
+  const [now, setNow] = useState<Date | null>(null);
+  useEffect(() => {
+    setNow(new Date());
+    const t = setInterval(() => setNow(new Date()), 1000);
+    return () => clearInterval(t);
+  }, []);
   // Branch-wise attendance: which office/location this session is marked at
   const [selectedBranchId, setSelectedBranchId] = useState<string>("");
+  // FIELD / DEPUTATION: the outsource client (deputation point) this field
+  // clock-in is being marked against.
+  const [selectedDeputationPoint, setSelectedDeputationPoint] = useState<string>("");
 
   // Branches for branch-wise location marking
   const { data: branches = [] } = useQuery({
@@ -73,6 +101,9 @@ export function AttendanceWidget() {
     mutationFn: (payload: {
       latitude: number | null;
       longitude: number | null;
+      accuracy?: number;
+      address?: string;
+      deputationPoint?: string;
       branchId?: string;
     }) => attendanceApi.clockIn(payload),
     onSuccess: (data) => {
@@ -109,25 +140,49 @@ export function AttendanceWidget() {
     setLocationNotice("");
 
     const branchId = selectedBranchId || undefined;
+    const deputationPoint = selectedDeputationPoint || undefined;
+
+    const finishClockIn = (coords: {
+      latitude: number | null;
+      longitude: number | null;
+      accuracy?: number;
+      address?: string;
+    }) => {
+      clockInMutation.mutate({
+        latitude: coords.latitude,
+        longitude: coords.longitude,
+        accuracy: coords.accuracy,
+        address: coords.address,
+        deputationPoint,
+        branchId,
+      });
+    };
 
     if (!navigator.geolocation) {
       setLocationNotice("Location is unavailable in this browser. Your organization may verify this check-in using IP address instead.");
-      clockInMutation.mutate({ latitude: null, longitude: null, branchId });
+      finishClockIn({ latitude: null, longitude: null });
       return;
     }
 
     navigator.geolocation.getCurrentPosition(
-      (position) => {
-        clockInMutation.mutate({
+      async (position) => {
+        // Field punches capture GPS + accuracy + best-effort address so HR /
+        // Dept Head can correlate the location before accepting attendance.
+        const address = await reverseGeocode(
+          position.coords.latitude,
+          position.coords.longitude
+        );
+        finishClockIn({
           latitude: position.coords.latitude,
           longitude: position.coords.longitude,
-          branchId,
+          accuracy: position.coords.accuracy ?? undefined,
+          address: address || undefined,
         });
       },
       (error) => {
         console.warn("Geolocation error:", error);
         setLocationNotice("Location permission was not granted. Your organization may verify this check-in using IP address instead.");
-        clockInMutation.mutate({ latitude: null, longitude: null, branchId });
+        finishClockIn({ latitude: null, longitude: null });
       },
       { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
     );
@@ -167,6 +222,21 @@ export function AttendanceWidget() {
   const hasClockedOut = !!stats?.checkInTime && !!stats?.checkOutTime;
   const hasNotClockedIn = !stats?.checkInTime;
 
+  // FIELD / DEPUTATION ATTENDANCE: field staff and employees on an active
+  // outsource placement clock in with GPS + deputation point, and their
+  // attendance counts as present only after HR / Dept Head approval.
+  const fieldStats = stats as any;
+  const activePlacements: Array<{
+    id: string;
+    clientName: string;
+    clientAddress?: string | null;
+    roleAtClient?: string | null;
+  }> = fieldStats?.activePlacements || [];
+  const isFieldStaff = !!fieldStats?.isFieldStaff;
+  const isFieldMode = isFieldStaff || activePlacements.length > 0;
+  const fieldApprovalStatus: string | null =
+    fieldStats?.todayFieldApprovalStatus ?? null;
+
   // SVG configurations for time tracker circle (Radius 50 -> Circumference 314.159)
   const radius = 50;
   const stroke = 6;
@@ -183,9 +253,25 @@ export function AttendanceWidget() {
       <CardHeader className="pb-3">
         <CardTitle className="text-lg font-bold text-foreground flex items-center">
           <Clock className="w-5 h-5 mr-2 text-primary" />
-          Time & Attendance
+          Time &amp; Attendance
         </CardTitle>
-        <CardDescription className="text-muted-foreground">Record your daily attendance</CardDescription>
+        <CardDescription className="text-muted-foreground">
+          {/* Current time + today's punch state, auto-enabled for every employee */}
+          {now
+            ? now.toLocaleTimeString("en-US", {
+                hour: "numeric",
+                minute: "2-digit",
+                second: "2-digit",
+                hour12: true,
+              })
+            : "--:--"}
+          {stats?.checkInTime
+            ? ` · In ${new Date(stats.checkInTime).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", hour12: true })}`
+            : " · Not clocked in yet"}
+          {stats?.checkOutTime
+            ? ` · Out ${new Date(stats.checkOutTime).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", hour12: true })}`
+            : ""}
+        </CardDescription>
       </CardHeader>
       
       <CardContent className="space-y-6 flex flex-col items-center">
@@ -261,7 +347,62 @@ export function AttendanceWidget() {
               <AlertDescription className="text-xs ml-2 font-medium">Your work record for today is complete.</AlertDescription>
             </Alert>
           )}
+          {fieldApprovalStatus === "PENDING" && (
+            <Alert className="py-2 bg-amber-50 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300 border-amber-200">
+              <Clock3 className="h-4 w-4 text-amber-600" />
+              <AlertDescription className="text-xs ml-2 font-medium">
+                Pending approval — your field clock-in is awaiting HR / Dept Head acceptance and does not count as present yet.
+                {fieldStats?.todayDeputationPoint ? ` Deputation point: ${fieldStats.todayDeputationPoint}.` : ""}
+              </AlertDescription>
+            </Alert>
+          )}
+          {fieldApprovalStatus === "REJECTED" && (
+            <Alert variant="destructive" className="py-2">
+              <ShieldAlert className="h-4 w-4" />
+              <AlertDescription className="text-xs ml-2 font-medium">
+                Your field clock-in was rejected by HR / Dept Head — it does not count as present. Please contact your approver.
+              </AlertDescription>
+            </Alert>
+          )}
         </div>
+
+        {/* FIELD / DEPUTATION: deputation point + approval notice */}
+        {isFieldMode && (
+          <div className="w-full space-y-2">
+            {activePlacements.length > 0 && !hasClockedOut && (
+              <div>
+                <label className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground mb-1.5">
+                  <Building2 className="h-3 w-3" /> Deputation point (client site)
+                </label>
+                <select
+                  value={selectedDeputationPoint}
+                  onChange={(e) => setSelectedDeputationPoint(e.target.value)}
+                  disabled={isClockedIn || statsLoading}
+                  className="w-full px-3 py-2 rounded-lg bg-background border border-border text-xs text-foreground focus:outline-none focus:border-primary disabled:opacity-60"
+                >
+                  <option value="">No deputation — office / other site</option>
+                  {activePlacements.map((p) => (
+                    <option key={p.id} value={p.clientName}>
+                      {p.clientName}
+                      {p.roleAtClient ? ` — ${p.roleAtClient}` : ""}
+                    </option>
+                  ))}
+                </select>
+                {selectedDeputationPoint && (
+                  <p className="text-[10px] text-muted-foreground mt-1 flex items-center gap-1">
+                    <MapPin className="h-2.5 w-2.5" /> Attendance will be correlated with this client location
+                  </p>
+                )}
+              </div>
+            )}
+            <Alert className="py-2 bg-blue-50 text-blue-800 dark:bg-blue-950/40 dark:text-blue-300 border-blue-200">
+              <MapPin className="h-4 w-4 text-blue-600" />
+              <AlertDescription className="text-xs ml-2 font-medium">
+                Field attendance requires HR / Dept Head approval — it only counts as present after they accept it.
+              </AlertDescription>
+            </Alert>
+          </div>
+        )}
 
         {/* BRANCH-WISE LOCATION SELECTOR */}
         {branches.length > 0 && (

@@ -52,11 +52,25 @@ export { employeesApi } from "./api/employees";
 export { attendanceApi } from "./api/attendance";
 export { leavesApi } from "./api/leaves";
 export { payrollApi } from "./api/payroll";
-export { recruitmentApi } from "./api/recruitment";
 export { authApi } from "./api/auth";
 export { designationsApi } from "./api/designations";
 export { settingsApi } from "./api/settings";
 export { organizationApi } from "./api/organization";
 export { auditApi } from "./api/audit";
+export { surveysApi } from "./api/surveys";
+export { marqueeApi, platformMarqueeApi } from "./api/marquee";
+export { insuranceApi } from "./api/insurance";
+export type {
+  InsuranceScheme,
+  InsuranceSchemeType,
+  InsuranceTaxSection,
+  InsuranceEnrollmentStatus,
+} from "./api/insurance";
+export type {
+  MarqueeItem,
+  MarqueeTone,
+  MarqueeAdminPayload,
+  MarqueePlatformPayload,
+} from "./api/marquee";
 
 export default api;

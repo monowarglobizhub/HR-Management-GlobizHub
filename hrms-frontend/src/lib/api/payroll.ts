@@ -104,6 +104,36 @@ export const payrollApi = {
     return res;
   },
 
+  // v3.10.0: A/c-wise EPFO + ESIC challan preview (portal-filing ready)
+  challanPreview: async (data: { establishmentId: string; month: number; year: number }) => {
+    const res = await api.post("/payroll/statutory/challan-preview", data);
+    return res.data;
+  },
+
+  // v3.10.0: transparent per-employee PF/ESIC calculation breakdown
+  calculationDetails: async (data: { establishmentId: string; month: number; year: number }) => {
+    const res = await api.post("/payroll/statutory/calculation-details", data);
+    return res.data;
+  },
+
+  // v3.11.0: yearly statutory coverage + financial summary (Reports tab)
+  statutoryReportsSummary: async (data: { establishmentId: string; year: number }) => {
+    const res = await api.post("/payroll/statutory/reports/summary", data);
+    return res.data;
+  },
+
+  // v3.12.0: gratuity per the Payment of Gratuity Act, 1972 (India)
+  gratuitySummary: async () => {
+    const res = await api.get("/payroll/gratuity/summary");
+    return res.data;
+  },
+
+  // v3.13.0: graphical payroll insights — 12-month trend + department split
+  insights: async (year: number) => {
+    const res = await api.get("/payroll/insights", { params: { year } });
+    return res.data;
+  },
+
   submitReturn: async (data: { returnId: string; portalReference: string; documentPath: string }) => {
     const res = await api.post("/payroll/statutory/submit", data);
     return res.data;
@@ -257,6 +287,54 @@ export const payrollApi = {
   // Monthly Salary Sheet / ECR Salary Register CSV
   getMonthlySalarySheet: async (month: number, year: number) => {
     const res = await api.get("/payroll/monthly-salary-sheet", {
+      params: { month, year },
+      responseType: "blob",
+    });
+    return res;
+  },
+
+  // Statutory Register of Wages (Excel) — mirrors the business payroll template
+  getSalaryRegisterXlsx: async (month: number, year: number) => {
+    const res = await api.get("/payroll/salary-register-xlsx", {
+      params: { month, year },
+      responseType: "blob",
+    });
+    return res;
+  },
+
+  // Bulk status transitions from the Payroll Console (DRAFT/PENDING → APPROVED,
+  // APPROVED → PAID). Backend contract: POST /payroll/bulk-status
+  // { ids: string[], status } → { updated: number, skipped: string[] }
+  bulkStatus: async (ids: string[], status: string) => {
+    const res = await api.post("/payroll/bulk-status", { ids, status });
+    return res.data as { updated: number; skipped: string[] };
+  },
+
+  // Detailed payroll workbook (per-employee earnings/deductions, Excel)
+  getDetailedReportXlsx: async (month: number, year: number) => {
+    const res = await api.get("/payroll/detailed-report-xlsx", {
+      params: { month, year },
+      responseType: "blob",
+    });
+    return res;
+  },
+
+  // v3.18.0: Employer PF challan workbook (remittance summary + ECR rows).
+  // GET /payroll/pf-challan-xlsx?month=&year=&establishmentId? → blob.
+  // Filename from the backend: PF-Challan-<Month>-<Year>.xlsx
+  getPfChallanXlsx: async (month: number, year: number, establishmentId?: string) => {
+    const res = await api.get("/payroll/pf-challan-xlsx", {
+      params: { month, year, ...(establishmentId ? { establishmentId } : {}) },
+      responseType: "blob",
+    });
+    return res;
+  },
+
+  // v3.18.0: Employer ESIC challan workbook (EE 0.75% + ER 3.25%).
+  // GET /payroll/esic-challan-xlsx?month=&year= → blob.
+  // Filename from the backend: ESIC-Challan-<Month>-<Year>.xlsx
+  getEsicChallanXlsx: async (month: number, year: number) => {
+    const res = await api.get("/payroll/esic-challan-xlsx", {
       params: { month, year },
       responseType: "blob",
     });

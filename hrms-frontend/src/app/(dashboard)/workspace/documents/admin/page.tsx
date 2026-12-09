@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useMemo, useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import api, { documentsApi, employeesApi } from "@/lib/api";
 import { 
@@ -17,8 +17,10 @@ import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow 
 } from "@/components/ui/table";
 import { 
-  Sheet, SheetContent, SheetHeader, SheetTitle 
+  Sheet, SheetContent, SheetHeader, SheetTitle
 } from "@/components/ui/sheet";
+import { btn, PageHeader, SectionCard } from "@/components/ui/kit";
+import { DonutChart, HBars } from "@/components/ui/charts";
 import { 
   Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter 
 } from "@/components/ui/dialog";
@@ -200,7 +202,7 @@ export default function EnterpriseAdminDocumentHub() {
   );
 
   const filteredDocs = (documents || []).filter((doc: any) => {
-    const matchesSearch = 
+    const matchesSearch =
       (doc.employee ? `${doc.employee.firstName} ${doc.employee.lastName}` : "All Employees").toLowerCase().includes(searchTerm.toLowerCase()) ||
       (doc.employee?.employeeCode || "Global").toLowerCase().includes(searchTerm.toLowerCase()) ||
       (doc.name || "").toLowerCase().includes(searchTerm.toLowerCase());
@@ -212,6 +214,25 @@ export default function EnterpriseAdminDocumentHub() {
     return matchesSearch && matchesDept && matchesCategory && matchesStatus;
   });
 
+  // v3.14.0: document hub visuals derived from the already-loaded documents
+  const docsByCategory = useMemo(() => {
+    const m = new Map<string, number>();
+    (documents || []).forEach((doc: any) => {
+      const cat = (doc.category || "Other").toLowerCase();
+      m.set(cat, (m.get(cat) || 0) + 1);
+    });
+    return Array.from(m.entries()).map(([label, value]) => ({ label, value }));
+  }, [documents]);
+
+  const docsByStatus = useMemo(() => {
+    const m = new Map<string, number>();
+    (documents || []).forEach((doc: any) => {
+      const st = (doc.status || "Unknown").replace(/_/g, " ").toLowerCase();
+      m.set(st, (m.get(st) || 0) + 1);
+    });
+    return Array.from(m.entries()).map(([label, value]) => ({ label, value }));
+  }, [documents]);
+
   const employeeSelectItems = (employees || []).map((emp: any) => ({
     value: emp.id,
     label: `${emp.firstName} ${emp.lastName} (${emp.employeeCode || "N/A"})`
@@ -221,28 +242,24 @@ export default function EnterpriseAdminDocumentHub() {
     <div className="p-8 max-w-7xl mx-auto space-y-6 font-sans">
       
       {/* 2. MAIN HEADER */}
-      <div className="flex justify-between items-center">
-        <div>
-          <h1 className="text-3xl font-bold text-slate-900">Employee Documents</h1>
-          <p className="text-slate-500 mt-1">View and manage all employee documents</p>
-        </div>
-        
-        <div className="flex items-center space-x-2">
-          <Button 
-            variant="outline" 
-            onClick={() => router.push("/workspace/documents")} 
-            className="border-slate-200 text-slate-700 hover:bg-slate-50 h-9"
-          >
-            <User className="w-4 h-4 mr-2" /> My Personal Documents
-          </Button>
-          <Button onClick={() => setIsUploadOpen(true)} className="bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm h-9">
-            <Upload className="w-4 h-4 mr-2" /> Upload Document
-          </Button>
-          <Button onClick={() => setIsRequestModalOpen(true)} className="bg-teal-600 hover:bg-teal-700 text-white shadow-sm h-9">
-            <Plus className="w-4 h-4 mr-2" /> Request Document
-          </Button>
-        </div>
-      </div>
+      <PageHeader
+        icon={FileText}
+        title="Employee Documents"
+        description="View and manage all employee documents"
+        actions={
+          <>
+            <button className={btn.outline} onClick={() => router.push("/workspace/documents")}>
+              <User className="w-4 h-4" /> My Personal Documents
+            </button>
+            <button className={btn.success} onClick={() => setIsUploadOpen(true)}>
+              <Upload className="w-4 h-4" /> Upload Document
+            </button>
+            <button className={btn.primary} onClick={() => setIsRequestModalOpen(true)}>
+              <Plus className="w-4 h-4" /> Request Document
+            </button>
+          </>
+        }
+      />
           
           {/* 3. STATISTICS CARDS */}
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -281,6 +298,22 @@ export default function EnterpriseAdminDocumentHub() {
               <p className="text-xs text-slate-400 mt-1">Needs re-upload</p>
             </div>
           </div>
+
+          {/* Document hub visuals (v3.14.0) — derived from the loaded documents */}
+          {totalDocs > 0 && (
+            <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+              <SectionCard title="Documents by category" subtitle={`${totalDocs} document(s) in the hub`}>
+                <HBars data={docsByCategory} />
+              </SectionCard>
+              <SectionCard title="Verification status mix" subtitle={`${pendingReview} awaiting review`}>
+                <DonutChart
+                  data={docsByStatus}
+                  centerValue={String(totalDocs)}
+                  centerLabel="documents"
+                />
+              </SectionCard>
+            </div>
+          )}
 
           {/* 4. SEARCH AND FILTERS */}
           <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm flex flex-col lg:flex-row gap-4 justify-between items-center">

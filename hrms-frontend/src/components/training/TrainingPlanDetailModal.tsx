@@ -32,6 +32,32 @@ import {
 } from "lucide-react";
 import api from "@/lib/api";
 import { useToast } from "@/components/ToastProvider";
+import { btn, StatusChip } from "@/components/ui/kit";
+import { cn } from "@/lib/utils";
+
+// Status → kit StatusChip tone (unified pill across the training module)
+const STATUS_TONES: Record<string, string> = {
+  DRAFT: "neutral",
+  PENDING_APPROVAL: "warning",
+  APPROVED: "info",
+  SCHEDULED: "info",
+  IN_PROGRESS: "violet",
+  COMPLETED: "success",
+  REJECTED: "danger",
+  CANCELLED: "danger",
+  RESCHEDULED: "warning",
+  ENROLLED: "info",
+  DROPPED: "danger",
+  FAILED: "danger",
+};
+
+function StatusPill({ status }: { status: string }) {
+  return (
+    <StatusChip tone={STATUS_TONES[status] || "neutral"}>
+      {status.replace(/_/g, " ")}
+    </StatusChip>
+  );
+}
 
 interface TrainingPlanDetailModalProps {
   planId: string | null;
@@ -171,24 +197,6 @@ export default function TrainingPlanDetailModal({
   const canApprove =
     userRole === "HR_HEAD" || userRole === "SUPER_ADMIN" || userRole === "OWNER";
 
-  const getStatusBadgeVariant = (status: string) => {
-    switch (status) {
-      case "COMPLETED":
-        return "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border-emerald-500/30";
-      case "IN_PROGRESS":
-      case "SCHEDULED":
-        return "bg-blue-500/15 text-blue-600 dark:text-blue-400 border-blue-500/30";
-      case "APPROVED":
-        return "bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 border-indigo-500/30";
-      case "PENDING_APPROVAL":
-        return "bg-amber-500/15 text-amber-600 dark:text-amber-400 border-amber-500/30";
-      case "REJECTED":
-        return "bg-rose-500/15 text-rose-600 dark:text-rose-400 border-rose-500/30";
-      default:
-        return "bg-muted text-muted-foreground border-border";
-    }
-  };
-
   const totalActualExpenditure =
     plan?.expenses?.reduce((sum: number, exp: any) => sum + (exp.amount || 0), 0) || 0;
 
@@ -210,14 +218,12 @@ export default function TrainingPlanDetailModal({
                     <Badge variant="outline" className="font-mono text-xs">
                       {plan.planNumber}
                     </Badge>
-                    <Badge variant="outline" className={getStatusBadgeVariant(plan.status)}>
-                      {plan.status.replace(/_/g, " ")}
-                    </Badge>
+                    <StatusPill status={plan.status} />
                     <Badge variant="outline" className="text-xs">
                       {plan.trainingType.replace(/_/g, " ")}
                     </Badge>
                   </div>
-                  <DialogTitle className="text-2xl font-bold mt-1 text-foreground">
+                  <DialogTitle className="text-xl font-bold tracking-tight text-slate-900 mt-1">
                     {plan.title}
                   </DialogTitle>
                   <p className="text-xs text-muted-foreground mt-0.5">
@@ -234,7 +240,7 @@ export default function TrainingPlanDetailModal({
                       size="sm"
                       onClick={handleSubmitForApproval}
                       disabled={submittingAction}
-                      className="gap-1.5"
+                      className={cn(btn.primary, "h-8")}
                     >
                       <Send className="w-4 h-4" />
                       Submit For Approval
@@ -246,7 +252,7 @@ export default function TrainingPlanDetailModal({
                       size="sm"
                       onClick={() => setIsReviewOpen(true)}
                       disabled={submittingAction}
-                      className="gap-1.5 bg-amber-600 hover:bg-amber-700 text-white"
+                      className={cn(btn.success, "h-8")}
                     >
                       <Check className="w-4 h-4" />
                       Review & Approve
@@ -256,9 +262,9 @@ export default function TrainingPlanDetailModal({
                   {plan.status === "APPROVED" && (
                     <Button
                       size="sm"
-                      variant="outline"
                       onClick={() => handleStatusChange("SCHEDULED")}
                       disabled={submittingAction}
+                      className={cn(btn.outline, "h-8")}
                     >
                       Mark Scheduled
                     </Button>
@@ -269,7 +275,7 @@ export default function TrainingPlanDetailModal({
                       size="sm"
                       onClick={() => handleStatusChange("IN_PROGRESS")}
                       disabled={submittingAction}
-                      className="bg-blue-600 hover:bg-blue-700 text-white"
+                      className={cn(btn.primary, "h-8")}
                     >
                       Start Training
                     </Button>
@@ -280,7 +286,7 @@ export default function TrainingPlanDetailModal({
                       size="sm"
                       onClick={() => handleStatusChange("COMPLETED")}
                       disabled={submittingAction}
-                      className="bg-emerald-600 hover:bg-emerald-700 text-white"
+                      className={cn(btn.success, "h-8")}
                     >
                       Mark Completed
                     </Button>
@@ -295,7 +301,7 @@ export default function TrainingPlanDetailModal({
                             const firstEmp = plan.enrollments[0]?.employee?.id;
                             if (firstEmp) onOpenNewEvaluation(plan.id, firstEmp);
                           }}
-                          className="bg-primary hover:bg-primary/90 text-primary-foreground text-xs gap-1.5 shadow-sm"
+                          className={cn(btn.primary, "h-8")}
                         >
                           <Award className="w-3.5 h-3.5" />
                           Log Manager Review
@@ -309,7 +315,7 @@ export default function TrainingPlanDetailModal({
                             const firstEmp = plan.enrollments[0]?.employee?.id;
                             if (firstEmp) onOpenInitiatePositionChange(plan.id, firstEmp);
                           }}
-                          className="text-xs gap-1.5 border-primary/30 text-primary hover:bg-primary/10 shadow-sm"
+                          className={cn(btn.outline, "h-8 text-indigo-700")}
                         >
                           <TrendingUp className="w-3.5 h-3.5" />
                           Propose Promotion
@@ -435,7 +441,7 @@ export default function TrainingPlanDetailModal({
                 <div className="flex items-center justify-between">
                   <h4 className="text-sm font-semibold">Scheduled Cohort Sessions</h4>
                   {onOpenNewSession && (
-                    <Button size="sm" onClick={() => onOpenNewSession(plan.id)} className="gap-1.5 text-xs">
+                    <Button size="sm" onClick={() => onOpenNewSession(plan.id)} className={cn(btn.primary, "h-8 text-xs")}>
                       <Plus className="w-3.5 h-3.5" />
                       Add Session
                     </Button>
@@ -477,10 +483,10 @@ export default function TrainingPlanDetailModal({
                             <Button
                               size="sm"
                               variant="secondary"
-                              className="text-xs h-7 gap-1"
+                              className={cn(btn.outline, "h-7 text-xs")}
                               onClick={() => onOpenBatchAttendance(sess.id)}
                             >
-                              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />
+                              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
                               Mark Session Attendance
                             </Button>
                           </div>
@@ -530,9 +536,7 @@ export default function TrainingPlanDetailModal({
                               {enr.employee.department?.name || "Unassigned"}
                             </td>
                             <td className="p-3">
-                              <Badge variant="outline" className="text-[10px]">
-                                {enr.status}
-                              </Badge>
+                              <StatusPill status={enr.status} />
                             </td>
                             <td className="p-3">{enr.actualHoursSpent} hrs</td>
                             <td className="p-3">
@@ -545,7 +549,7 @@ export default function TrainingPlanDetailModal({
                                 <Button
                                   size="sm"
                                   variant="outline"
-                                  className="text-[11px] h-7"
+                                  className={cn(btn.outline, "h-7 text-[11px]")}
                                   onClick={() => onOpenNewEvaluation(plan.id, enr.employee.id)}
                                 >
                                   Post-Training Evaluation
@@ -662,7 +666,7 @@ export default function TrainingPlanDetailModal({
                             onOpenInitiatePositionChange && (
                               <Button
                                 size="sm"
-                                className="h-7 text-xs gap-1 bg-primary text-primary-foreground"
+                                className={cn(btn.primary, "h-7 text-xs")}
                                 onClick={() =>
                                   onOpenInitiatePositionChange(plan.id, ev.employee.id, ev.id)
                                 }
@@ -706,7 +710,7 @@ export default function TrainingPlanDetailModal({
                     </Badge>
                   </div>
 
-                  <Button size="sm" onClick={() => setIsExpenseOpen(true)} className="gap-1.5 text-xs">
+                  <Button size="sm" onClick={() => setIsExpenseOpen(true)} className={cn(btn.outline, "h-8 text-xs")}>
                     <Plus className="w-3.5 h-3.5" />
                     Record Expense
                   </Button>
@@ -851,10 +855,11 @@ export default function TrainingPlanDetailModal({
                         variant="outline"
                         onClick={() => setIsReviewOpen(false)}
                         disabled={submittingAction}
+                        className={btn.outline}
                       >
                         Cancel
                       </Button>
-                      <Button type="submit" disabled={submittingAction}>
+                      <Button type="submit" disabled={submittingAction} className={btn.primary}>
                         {submittingAction && <Loader2 className="w-4 h-4 mr-1 animate-spin" />}
                         Confirm Decision
                       </Button>
@@ -920,10 +925,11 @@ export default function TrainingPlanDetailModal({
                         variant="outline"
                         onClick={() => setIsExpenseOpen(false)}
                         disabled={submittingAction}
+                        className={btn.outline}
                       >
                         Cancel
                       </Button>
-                      <Button type="submit" disabled={submittingAction}>
+                      <Button type="submit" disabled={submittingAction} className={btn.primary}>
                         {submittingAction && <Loader2 className="w-4 h-4 mr-1 animate-spin" />}
                         Save Expense
                       </Button>
@@ -934,7 +940,7 @@ export default function TrainingPlanDetailModal({
             )}
 
             <DialogFooter className="pt-2 border-t border-border">
-              <Button variant="outline" onClick={onClose}>
+              <Button variant="outline" onClick={onClose} className={btn.outline}>
                 Close
               </Button>
             </DialogFooter>

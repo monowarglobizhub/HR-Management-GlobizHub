@@ -71,12 +71,27 @@ export function PermissionProvider({ children }: { children: React.ReactNode }) 
   const isLoading = userLoading || designationLoading;
   const effectiveRole = isViewAsUser ? "EMPLOYEE" : (activeRole || "EMPLOYEE");
 
+  // v3.17.0 — empty-array trap fix: `??` only catches null/undefined, so a
+  // designation saved with an EMPTY sidebarModules/dashboardWidgets array used
+  // to blank the whole sidebar/dashboard for its holders. Now an empty stored
+  // list is treated as "never configured" and falls back to the role defaults;
+  // only an explicit NON-empty list overrides the defaults.
+  const storedSidebarModules = designation?.sidebarModules;
+  const storedDashboardWidgets = designation?.dashboardWidgets;
+  const storedModulePermissions = designation?.modulePermissions;
+  const hasStoredSidebar = Array.isArray(storedSidebarModules) && storedSidebarModules.length > 0;
+  const hasStoredWidgets = Array.isArray(storedDashboardWidgets) && storedDashboardWidgets.length > 0;
+  const hasStoredPermissions =
+    !!storedModulePermissions && Object.keys(storedModulePermissions).length > 0;
+
   // Resolve sidebar modules:
   // When in User View (isViewAsUser), strictly use standard EMPLOYEE modules without onboarding.
   // Otherwise use designation config if available, fallback to effectiveRole defaults.
   const rawSidebarModules = isViewAsUser
     ? getDefaultSidebarModules("EMPLOYEE").filter((k) => k !== "onboarding")
-    : (designation?.sidebarModules ?? getDefaultSidebarModules(effectiveRole));
+    : hasStoredSidebar
+      ? storedSidebarModules!
+      : getDefaultSidebarModules(effectiveRole);
 
   // Ensure "resignation" is included if the role has default access to it, even for pre-existing designations
   const resignationAllowed = SIDEBAR_MODULES.find((m) => m.key === "resignation")?.defaultRoles.includes(effectiveRole);
@@ -87,12 +102,16 @@ export function PermissionProvider({ children }: { children: React.ReactNode }) 
   // Resolve dashboard widgets
   const dashboardWidgetKeys = isViewAsUser
     ? getDefaultDashboardWidgets("EMPLOYEE")
-    : (designation?.dashboardWidgets ?? getDefaultDashboardWidgets(effectiveRole));
+    : hasStoredWidgets
+      ? storedDashboardWidgets!
+      : getDefaultDashboardWidgets(effectiveRole);
 
   // Resolve module permissions
   const modulePermissions = isViewAsUser
     ? getDefaultModulePermissions("EMPLOYEE")
-    : (designation?.modulePermissions ?? getDefaultModulePermissions(effectiveRole));
+    : hasStoredPermissions
+      ? storedModulePermissions!
+      : getDefaultModulePermissions(effectiveRole);
 
   const canAccessModule = (moduleKey: string): boolean => {
     return sidebarModuleKeys.includes(moduleKey);
@@ -105,6 +124,11 @@ export function PermissionProvider({ children }: { children: React.ReactNode }) 
   };
 
   const isWidgetEnabled = (widgetKey: string): boolean => {
+    // v3.16.0 — the Clock In/Out widget is AUTO-ENABLED for every employee:
+    // designation configs saved before this change may omit the key (or an
+    // admin may have switched it off), but attendance punching is core
+    // functionality so the widget is always on and opt-in gating is ignored.
+    if (widgetKey === "clock_in_widget") return true;
     return dashboardWidgetKeys.includes(widgetKey);
   };
 

@@ -292,6 +292,13 @@ export interface PayslipPdfData {
   };
   earnings: Array<{ label: string; amount: number }>;
   deductions: Array<{ label: string; amount: number }>;
+  /** v3.11.0 — employer statutory contributions shown for transparency (NOT deducted from salary) */
+  employerContribs?: {
+    epfEr?: number; // employer 12% total
+    eps?: number; // of which EPS 8.33%
+    edli?: number;
+    esicEr?: number;
+  };
   grossEarnings: number;
   totalDeductions: number;
   netSalary: number;
@@ -439,7 +446,31 @@ export function generatePayslipPdf(d: PayslipPdfData): jsPDF {
   const lastPage = doc.getNumberOfPages();
   doc.setPage(lastPage);
   const footY = pageHeight - 16 - (footLines.length - 1) * 4;
-  footLines.forEach((line, i) => doc.text(line, margin, footY + i * 4));
+  // ---- 6. Employer statutory contributions (v3.11.0 — clarity block) ------
+  let footerShift = 0;
+  const ec = d.employerContribs;
+  if (ec && (ec.epfEr || ec.esicEr)) {
+    const parts: string[] = [];
+    if (ec.epfEr) {
+      parts.push(`EPF Employer ₹${formatMoney(ec.epfEr, currency, { decimals: 0 })}`);
+      if (ec.eps) parts.push(`EPS 8.33% ₹${formatMoney(ec.eps, currency, { decimals: 0 })} + EPF ₹${formatMoney(ec.epfEr - ec.eps, currency, { decimals: 0 })}`);
+    }
+    if (ec.edli) parts.push(`EDLI ₹${formatMoney(ec.edli, currency, { decimals: 0 })}`);
+    if (ec.esicEr) parts.push(`ESIC Employer ₹${formatMoney(ec.esicEr, currency, { decimals: 0 })}`);
+    doc.setFillColor(248, 250, 252);
+    doc.roundedRect(margin, footY, pageWidth - margin * 2, 10, 1.5, 1.5, "F");
+    doc.setDrawColor(203, 213, 225);
+    doc.roundedRect(margin, footY, pageWidth - margin * 2, 10, 1.5, 1.5, "S");
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(7.5);
+    doc.setTextColor(...MUTED);
+    doc.text("EMPLOYER CONTRIBUTIONS (paid by the company — NOT deducted from salary)", margin + 3, footY + 4);
+    doc.setFont("helvetica", "normal");
+    doc.text(fitText(doc, parts.join("  ·  "), pageWidth - margin * 2 - 6), margin + 3, footY + 8);
+    footerShift = 14;
+  }
+
+  footLines.forEach((line, i) => doc.text(line, margin, footY + footerShift + i * 4));
 
   // v3.9.8 branding: Powered by GlobizHR (auto-hidden on paid plans)
   stampPoweredBy(doc, d.company?.poweredBy !== false);

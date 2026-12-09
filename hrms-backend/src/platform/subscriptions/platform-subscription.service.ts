@@ -2,6 +2,7 @@ import {
   Injectable,
   NotFoundException,
   ConflictException,
+  BadRequestException,
   Logger,
   OnModuleInit,
 } from '@nestjs/common';
@@ -11,6 +12,10 @@ import { CreatePlanDto } from './dto/create-plan.dto';
 import { UpdatePlanDto } from './dto/update-plan.dto';
 import { UpdateEntitlementsDto } from './dto/update-entitlements.dto';
 import { AssignSubscriptionDto } from './dto/assign-subscription.dto';
+import {
+  KNOWN_PLAN_MODULE_KEYS,
+  resolveEffectiveModules,
+} from './module-registry';
 import { addMonths } from '../../common/time';
 
 /**
@@ -401,16 +406,21 @@ export class PlatformSubscriptionService implements OnModuleInit {
   }
 
   /**
-   * List all subscription plans with entitlements & subscriber counts
+   * List all subscription plans with entitlements & subscriber counts.
+   * Additive v3.14: each plan also carries `effectiveModules` — the full
+   * canonical registry resolved for that plan (stored rows merged with
+   * tier defaults) so admin UIs can render the complete matrix with
+   * details for keys that have no stored row yet.
    */
   async getAllPlans() {
-    return this.prisma.platformPlan.findMany({
+    const plans = await this.prisma.platformPlan.findMany({
       orderBy: { monthlyPrice: 'asc' },
       include: {
         entitlements: true,
         _count: { select: { subscriptions: true } },
       },
     });
+    return plans.map((plan) => this.withEffectiveModules(plan));
   }
 
   /**
@@ -425,7 +435,38 @@ export class PlatformSubscriptionService implements OnModuleInit {
       },
     });
     if (!plan) throw new NotFoundException('Subscription plan not found');
-    return plan;
+    return this.withEffectiveModules(plan);
+  }
+
+  /**
+   * Additive helper: attach the effective (registry-complete) module matrix
+   * to a plan row without changing any existing field.
+   */
+  private withEffectiveModules<
+    T extends {
+      code: string;
+      monthlyPrice: any;
+      entitlements?: Array<{ moduleKey: string; isEnabled: boolean }>;
+    },
+  >(plan: T): T & {
+    effectiveModules: Array<{ key: string; enabled: boolean }>;
+  } {
+    const entitlementMap = new Map<string, boolean>();
+    for (const e of plan.entitlements ?? []) {
+      entitlementMap.set(e.moduleKey.toLowerCase(), e.isEnabled);
+    }
+    const resolved = resolveEffectiveModules({
+      overrideMap: new Map(),
+      entitlementMap,
+      planCode: plan.code,
+      isPaidPlan: Number(plan.monthlyPrice) > 0,
+    });
+    return {
+      ...plan,
+      effectiveModules: [...resolved.keys()]
+        .sort()
+        .map((key) => ({ key, enabled: resolved.get(key)! })),
+    };
   }
 
   /**
@@ -549,7 +590,12 @@ export class PlatformSubscriptionService implements OnModuleInit {
   }
 
   /**
-   * Update the module entitlement matrix for a plan
+   * Update the module entitlement matrix for a plan.
+   *
+   * v3.14: accepts ANY canonical registry key (MODULE_REGISTRY — the 38
+   * workspace sidebar modules) plus every legacy module key ever shipped;
+   * unknown keys are rejected with 400 so typos can never silently create
+   * dead entitlement rows.
    */
   async updateEntitlements(
     planId: string,
@@ -561,6 +607,19 @@ export class PlatformSubscriptionService implements OnModuleInit {
       where: { id: planId },
     });
     if (!plan) throw new NotFoundException('Subscription plan not found');
+
+    const unknownKeys = [
+      ...new Set(
+        dto.entitlements
+          .map((e) => (e.moduleKey ?? '').trim().toLowerCase())
+          .filter((k) => k.length > 0 && !KNOWN_PLAN_MODULE_KEYS.has(k)),
+      ),
+    ];
+    if (unknownKeys.length > 0) {
+      throw new BadRequestException(
+        `Unknown module key(s): ${unknownKeys.join(', ')}. Valid keys are the canonical module registry (GET /platform/subscriptions/modules/registry) plus legacy module keys.`,
+      );
+    }
 
     for (const ent of dto.entitlements) {
       await this.prisma.planEntitlement.upsert({

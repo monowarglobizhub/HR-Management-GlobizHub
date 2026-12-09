@@ -11,7 +11,7 @@ import { Reflector } from '@nestjs/core';
 import { JwtService } from '@nestjs/jwt';
 import { PrismaService } from '../../../prisma/prisma.service';
 import {
-  FREEMIUM_CORE_MODULES,
+  resolveEffectiveModules,
   resolveModuleKey,
   UNGATED_PREFIXES,
 } from '../module-registry';
@@ -157,33 +157,19 @@ export class ModuleEntitlementGuard implements CanActivate {
       entitlementMap.set(e.moduleKey.toLowerCase(), e.isEnabled);
     }
 
-    // Plans with zero entitlement rows (legacy data): keep everything open
-    const planHasMatrix = entitlementMap.size > 0;
     const isPaidPlan = Number(subscription.plan.monthlyPrice) > 0;
 
-    const modules = new Map<string, boolean>();
-    for (const key of new Set([
-      ...overrideMap.keys(),
-      ...entitlementMap.keys(),
-      ...FREEMIUM_CORE_MODULES,
-    ])) {
-      if (overrideMap.has(key)) {
-        modules.set(key, overrideMap.get(key)!);
-        continue;
-      }
-      if (entitlementMap.has(key)) {
-        modules.set(key, entitlementMap.get(key)!);
-        continue;
-      }
-      // No explicit row: paid plans unlock everything, freemium only core
-      modules.set(
-        key,
-        planHasMatrix ? false : isPaidPlan || FREEMIUM_CORE_MODULES.has(key),
-      );
-    }
+    // Shared resolver (same logic as the tenant effective-matrix endpoint):
+    // overrides > plan entitlement rows (canonical or legacy spelling) >
+    // plan-tier defaults for registry keys without rows. alwaysOn registry
+    // modules (dashboard/my_profile/billing/settings) are never gated.
+    const modules = resolveEffectiveModules({
+      overrideMap,
+      entitlementMap,
+      planCode: subscription.plan.code,
+      isPaidPlan,
+    });
 
-    // Modules the plan matrix or defaults do not know about stay open for
-    // paid plans and core-listed ones for freemium (safe default).
     const entry: PlanModuleCacheEntry = {
       modules,
       planName: subscription.plan.name,

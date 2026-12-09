@@ -279,3 +279,75 @@ export function calculateTds(input: TdsCalculationInput): TdsCalculationResult {
     };
   }
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Slab tables + per-slab breakdown (v3.18, additive — used by
+// MonthlyTdsService to report the slab-wise split of the annual tax).
+// ─────────────────────────────────────────────────────────────────────────────
+
+export interface TaxSlabBand {
+  /** Inclusive lower bound of the band (annual ₹). */
+  from: number;
+  /** Exclusive upper bound, or null for the top (open-ended) band. */
+  to: number | null;
+  /** Fractional rate, e.g. 0.05 for 5%. */
+  rate: number;
+}
+
+/**
+ * NEW regime slabs — FY 2025-26 / FY 2026-27 (Budget 2025 slabs, confirmed
+ * unchanged by Union Budget 2026). Mirrors the NEW branch of calculateTds().
+ */
+export const NEW_REGIME_SLABS: TaxSlabBand[] = [
+  { from: 0, to: 400000, rate: 0 },
+  { from: 400000, to: 800000, rate: 0.05 },
+  { from: 800000, to: 1200000, rate: 0.1 },
+  { from: 1200000, to: 1600000, rate: 0.15 },
+  { from: 1600000, to: 2000000, rate: 0.2 },
+  { from: 2000000, to: 2400000, rate: 0.25 },
+  { from: 2400000, to: null, rate: 0.3 },
+];
+
+/** OLD regime slabs — unchanged. Mirrors the OLD branch of calculateTds(). */
+export const OLD_REGIME_SLABS: TaxSlabBand[] = [
+  { from: 0, to: 250000, rate: 0 },
+  { from: 250000, to: 500000, rate: 0.05 },
+  { from: 500000, to: 1000000, rate: 0.2 },
+  { from: 1000000, to: null, rate: 0.3 },
+];
+
+export interface SlabTaxRow {
+  from: number;
+  to: number;
+  rate: number;
+  tax: number;
+}
+
+/**
+ * Split `taxableIncome` across the given slab bands. Every row's `to` is
+ * clamped to the income actually taxed in that band, so the last row ends at
+ * exactly `taxableIncome` when the income stops mid-band.
+ */
+export function buildSlabBreakdown(
+  taxableIncome: number,
+  slabs: TaxSlabBand[],
+): SlabTaxRow[] {
+  const income = Math.max(0, taxableIncome);
+  const rows: SlabTaxRow[] = [];
+  let remaining = income;
+
+  for (const band of slabs) {
+    const bandWidth = band.to === null ? Infinity : band.to - band.from;
+    const taxedAmount = Math.min(remaining, bandWidth);
+    rows.push({
+      from: band.from,
+      to: band.from + taxedAmount,
+      rate: band.rate,
+      tax: Math.round(taxedAmount * band.rate * 100) / 100,
+    });
+    remaining -= taxedAmount;
+    if (remaining <= 0) break;
+  }
+
+  return rows;
+}

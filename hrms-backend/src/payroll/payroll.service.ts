@@ -4,8 +4,10 @@ import {
   BadRequestException,
   ForbiddenException,
   Inject,
+  Optional,
   forwardRef,
 } from '@nestjs/common';
+import { ModuleRef } from '@nestjs/core';
 import { PrismaService } from '../prisma/prisma.service';
 import { S3Service } from '../s3/s3.service';
 import { AuditService } from '../audit/audit.service';
@@ -16,6 +18,13 @@ import {
   CtcCalculationInput,
 } from './payroll-calculator.util';
 import { calculateStateProfessionalTax } from './statutory-compliance/common/state-statutory.util';
+import {
+  computeEpfoShares,
+  computeEsicShares,
+  EPF_WAGE_CEILING,
+  EPS_MAX_SHARE,
+  ESI_WAGE_CEILING,
+} from './statutory-compliance/common/statutory-wage.engine';
 import { calculateTds } from './tax/tds-calculator.util';
 import { Form16GeneratorService } from './tax/form16-generator.service';
 import { PayrollJvService } from './journal/payroll-jv.service';
@@ -26,6 +35,9 @@ import {
   VerifyTaxDeclarationDto,
 } from './dto/tax-declaration.dto';
 import { CreateLoanDto, UpdateLoanStatusDto } from './dto/employee-loan.dto';
+import {
+  BulkAssignTemplateDto,
+} from './dto/bulk-assign-template.dto';
 
 @Injectable()
 export class PayrollService {
@@ -39,7 +51,91 @@ export class PayrollService {
     private readonly statutoryCalculator: StatutoryCalculatorService,
     @Inject(forwardRef(() => PayrollBatchQueueService))
     private readonly batchQueue: PayrollBatchQueueService,
+    private readonly moduleRef: ModuleRef,
+    // Parallel workstreams (insurance schemes + monthly TDS) may not be
+    // registered yet — optional DI + runtime resolution keep payroll buildable
+    // and runnable either way. Every call site is try/catch-guarded: if the
+    // service is missing mid-flight, the deduction falls back to 0 and is
+    // logged; payroll must never crash.
+    @Optional() @Inject('InsuranceService')
+    private readonly insuranceService?: any,
+    @Optional() @Inject('MonthlyTdsService')
+    private readonly monthlyTdsService?: any,
   ) {}
+
+  /**
+   * Resolves the InsuranceService from the parallel workstream at runtime
+   * (string DI token first, then a whole-app class lookup). Returns null when
+   * the module has not landed yet — callers treat that as "no premiums".
+   * Contract: getEmployeeMonthlyPremiums(companyId, employeeId, month, year)
+   *   → { total, items: [{ schemeName, schemeType, policyNumber,
+   *        monthlyPremium, taxSection: '80C'|'80D'|null }] }
+   */
+  private resolveInsuranceService(): any | null {
+    if (this.insuranceService) return this.insuranceService;
+    try {
+      const mod: any = require('../insurance/insurance.service');
+      const cls = mod?.InsuranceService;
+      if (cls && this.moduleRef) {
+        return this.moduleRef.get(cls, { strict: false });
+      }
+    } catch {
+      /* insurance module not built/registered yet — parallel dev */
+    }
+    return null;
+  }
+
+  /**
+   * Resolves the MonthlyTdsService at runtime. Returns null when missing.
+   * Contract: computeMonthlyTds(input) → { monthlyTds, annualTaxable,
+   *   annualTax, slabs, regime, standardDeduction, rebateApplied }
+   */
+  private resolveMonthlyTdsService(): any | null {
+    if (this.monthlyTdsService) return this.monthlyTdsService;
+    try {
+      const mod: any = require('./tax/monthly-tds.service');
+      const cls = mod?.MonthlyTdsService;
+      if (cls && this.moduleRef) {
+        return this.moduleRef.get(cls, { strict: false });
+      }
+    } catch {
+      /* monthly TDS service not built/registered yet — parallel dev */
+    }
+    return null;
+  }
+
+  /**
+   * Insurance / scheme premiums for one employee+month. Defensive: any failure
+   * (service missing, runtime error, malformed payload) yields a zero total.
+   */
+  private async getInsuranceDeduction(
+    companyId: string,
+    employeeId: string,
+    month: number,
+    year: number,
+  ): Promise<{ total: number; items: any[] }> {
+    const service = this.resolveInsuranceService();
+    if (!service?.getEmployeeMonthlyPremiums) return { total: 0, items: [] };
+    try {
+      const res = await service.getEmployeeMonthlyPremiums(
+        companyId,
+        employeeId,
+        month,
+        year,
+      );
+      const total = Number(res?.total);
+      const items = Array.isArray(res?.items) ? res.items : [];
+      return {
+        total: Number.isFinite(total) && total > 0 ? total : 0,
+        items,
+      };
+    } catch (err: any) {
+      console.warn(
+        `[payroll] InsuranceService.getEmployeeMonthlyPremiums unavailable, insurance deduction = 0: ${err?.message || err}`,
+      );
+      return { total: 0, items: [] };
+    }
+  }
 
   /**
    * Letterheads are stored as private S3 objects. Convert the stored URL to a
@@ -559,8 +655,27 @@ export class PayrollService {
     // 6. FINANCIAL MATH
     const workingDaysDivisor =
       totalScheduledWorkingDays > 0 ? totalScheduledWorkingDays : daysInPeriod;
-    const dailyRate = structure.basicSalary / workingDaysDivisor;
-    const lopDeduction = parseFloat((totalUnpaidDays * dailyRate).toFixed(2));
+
+    // ================================================================
+    // EARNED-WAGE PRORATION — customer Register of Wages methodology
+    // (Form No. XXVII [Rule 78(1)(a)]): every fixed component is paid at
+    // actual × daysWorked/totalDays (e.g. basic 12,500 at 26/30 → 10,833),
+    // so gross EARNED wages (and the statutory wages derived from them)
+    // reflect LOP. Attendance-driven pay (overtime, night-shift allowance)
+    // and arrears are earned as worked and are NOT prorated again.
+    // ================================================================
+    const paidRatio =
+      workingDaysDivisor > 0
+        ? Math.max(
+            0,
+            Math.min(
+              1,
+              (workingDaysDivisor - totalUnpaidDays) / workingDaysDivisor,
+            ),
+          )
+        : 1;
+    const prorate = (component: number): number =>
+      Math.round((component || 0) * paidRatio);
 
     // P-01: Calculate hourly rate and overtime pay (standard 8-hour shift)
     const hourlyRate =
@@ -571,7 +686,8 @@ export class PayrollService {
       (totalOvertimeHours * hourlyRate).toFixed(2),
     );
 
-    // P-06: Include otherAllowances & overtimePay in earnings
+    // P-06: Include dearnessAllowance & otherAllowances in earnings
+    const dearnessAllowance = (structure as any).dearnessAllowance || 0;
     const otherAllowances = structure.otherAllowances || 0;
 
     // Handle dynamic custom components (custom allowances & custom deductions)
@@ -596,6 +712,7 @@ export class PayrollService {
     }
 
     const allowances =
+      dearnessAllowance +
       structure.hra +
       structure.conveyanceAllowance +
       structure.medicalAllowance +
@@ -682,36 +799,86 @@ export class PayrollService {
 
     const grossEarnings = structure.basicSalary + allowances + totalArrearsPay;
 
-    // Wages actually payable after loss-of-pay — statutory PT is levied on
-    // the month's payable salary, not the contracted gross.
-    const payableGross = Math.max(0, grossEarnings - lopDeduction);
+    // Earned (LOP-prorated) wages — fixed components prorate, attendance-driven
+    // earnings (overtime / night shift) and arrears do not.
+    const earnedBasic = prorate(structure.basicSalary);
+    const earnedDa = prorate(dearnessAllowance);
+    const earnedFixed =
+      earnedBasic +
+      earnedDa +
+      prorate(structure.hra) +
+      prorate(structure.conveyanceAllowance) +
+      prorate(structure.medicalAllowance) +
+      prorate(structure.specialAllowance) +
+      prorate(otherAllowances) +
+      prorate(customEarningsTotal);
+    const grossEarned = parseFloat(
+      (earnedFixed + overtimePay + totalNightShiftAllowance + totalArrearsPay).toFixed(2),
+    );
 
-    // Professional Tax: Dynamic State PT or configured value
+    // Wages actually payable after loss-of-pay — statutory wages (EPF/ESI/PT)
+    // are levied on the month's EARNED salary, not the contracted gross.
+    const lopDeduction = parseFloat(
+      Math.max(0, grossEarnings - grossEarned).toFixed(2),
+    );
+    const payableGross = grossEarned;
+
+    // ================================================================
+    // STATUTORY WAGES — ONE shared engine (statutory-wage.engine.ts),
+    // methodology of the customer's Register of Wages (Form XXVII):
+    //   EPF wages = min(basic + DA earned, ₹15,000);
+    //   EE/ER PF = round(12% of EPF wages); EPS 8.33% capped ₹1,250;
+    //   ESI (gross earned ≤ ₹21,000) EE = ceil(0.75%), ER = ceil(3.25%).
+    // ================================================================
+    const pfEnrolled = (structure.pfContribution || 0) > 0;
+    const pfShares = computeEpfoShares({
+      earnedBasic,
+      earnedDa,
+    });
+    const pfWages = pfEnrolled ? pfShares.pfWages : 0;
+    const employeePf = pfEnrolled ? pfShares.employeePf : 0;
+    const employerPf = pfEnrolled ? pfShares.employerPf : 0;
+    const employerEps = pfEnrolled ? pfShares.eps : 0;
+    const employerEpfDiff = pfEnrolled ? pfShares.epfDiff : 0;
+
+    const esiShares = computeEsicShares({
+      earnedGross: payableGross,
+      presentDays: Math.max(0, totalScheduledWorkingDays - totalUnpaidDays),
+    });
+    const employeeEsi = esiShares ? esiShares.employeeEsi : 0;
+    const employerEsi = esiShares ? esiShares.employerEsi : 0;
+    const esiWages = esiShares ? esiShares.esiWages : 0;
+
+    // Professional Tax: Dynamic State PT or configured value. The tenant
+    // default state is Tamil Nadu — the customer register deducts a flat
+    // ₹208/month for earned gross > ₹12,500 (₹115 for ₹7,501–₹12,500).
     const statePt = calculateStateProfessionalTax({
-      state: (company?.settings as any)?.state || 'MAHARASHTRA',
+      state: (company?.settings as any)?.state || 'TAMIL NADU',
       grossSalary: payableGross,
       month,
     });
     const professionalTax =
       structure.professionalTax > 0 ? structure.professionalTax : statePt;
 
-    // EPF is 12% of the PF wages actually PAID this month (after LOP),
-    // capped at the statutory wage ceiling — so the configured full-month
-    // contribution is pro-rated by the paid-day ratio. With full attendance
-    // this equals the configured amount exactly.
-    const paidRatio =
-      workingDaysDivisor > 0
-        ? Math.max(
-            0,
-            Math.min(
-              1,
-              (workingDaysDivisor - totalUnpaidDays) / workingDaysDivisor,
-            ),
-          )
-        : 1;
-    const pfDeduction = Math.round(structure.pfContribution * paidRatio);
+    // ---- Insurance / scheme premiums (parallel workstream, defensive) ----
+    // Called FIRST: its 80C/80D totals feed the monthly TDS projection.
+    const insurance = await this.getInsuranceDeduction(
+      companyId,
+      employeeId,
+      month,
+      year,
+    );
+    const insuranceDeduction = insurance.total;
+    const insurance80c = insurance.items
+      .filter((i) => i?.taxSection === '80C')
+      .reduce((s, i) => s + (Number(i?.monthlyPremium) || 0), 0);
+    const insurance80d = insurance.items
+      .filter((i) => i?.taxSection === '80D')
+      .reduce((s, i) => s + (Number(i?.monthlyPremium) || 0), 0);
 
-    // TDS: Use approved IT Declaration if present, else configured tax deduction
+    // ---- Monthly TDS (parallel workstream, defensive) ----
+    // Projects the month's gross over 12 months, adds the insurance 80C/80D
+    // totals and follows the employee's tax regime.
     const currentFinancialYear =
       month >= 4 ? `${year}-${year + 1}` : `${year - 1}-${year}`;
     const approvedTaxDeclaration =
@@ -723,8 +890,45 @@ export class PayrollService {
         },
       });
 
+    const regime =
+      ((employee as any).taxRegime as string) ||
+      (approvedTaxDeclaration?.regime as string) ||
+      'NEW';
+
     let calculatedTds = structure.taxDeduction || 0;
-    if (approvedTaxDeclaration) {
+    let tdsSource = 'STRUCTURE';
+    const monthlyTdsService = this.resolveMonthlyTdsService();
+    if (monthlyTdsService?.computeMonthlyTds) {
+      try {
+        const tdsResult = await monthlyTdsService.computeMonthlyTds({
+          employeeId,
+          companyId,
+          month,
+          year,
+          regime,
+          monthlyGross: grossEarnings,
+          annualGross: grossEarnings * 12, // monthlyGross × 12 projection
+          insurance80c,
+          insurance80d,
+        });
+        const monthlyTds = Number(tdsResult?.monthlyTds);
+        if (Number.isFinite(monthlyTds) && monthlyTds >= 0) {
+          calculatedTds = monthlyTds;
+          tdsSource = 'MONTHLY_TDS_SERVICE';
+        } else {
+          console.warn(
+            '[payroll] MonthlyTdsService.computeMonthlyTds returned no usable monthlyTds — falling back to configured/declaration TDS',
+          );
+        }
+      } catch (err: any) {
+        console.warn(
+          `[payroll] MonthlyTdsService.computeMonthlyTds unavailable, falling back to configured/declaration TDS: ${err?.message || err}`,
+        );
+      }
+    }
+    if (tdsSource === 'STRUCTURE' && approvedTaxDeclaration) {
+      // Legacy path (declaration-driven) while the monthly TDS service is not
+      // registered — same engine as before this change.
       const tdsResult = calculateTds({
         annualGrossSalary: grossEarnings * 12,
         annualBasicSalary: structure.basicSalary * 12,
@@ -740,7 +944,9 @@ export class PayrollService {
         otherDeductions: approvedTaxDeclaration.otherExemptions,
       });
       calculatedTds = tdsResult.monthlyTds;
+      tdsSource = 'DECLARATION';
     }
+    const incomeTaxDeduction = calculatedTds;
 
     // Loans & Advances: Check for active loan and compute monthly deduction
     const activeLoan = await this.prisma.employeeLoan.findFirst({
@@ -760,9 +966,11 @@ export class PayrollService {
     }
 
     const standardDeductions =
-      pfDeduction +
-      calculatedTds +
+      employeePf +
+      employeeEsi +
+      incomeTaxDeduction +
       professionalTax +
+      insuranceDeduction +
       customDeductionsTotal +
       loanDeduction;
     const totalDeductions = standardDeductions + lopDeduction;
@@ -790,6 +998,15 @@ export class PayrollService {
         netSalary,
         loanDeductions: loanDeduction,
         tdsDeduction: calculatedTds,
+
+        // Statutory snapshot — Register of Wages methodology (see engine)
+        pfWages,
+        employeePf,
+        employerPf,
+        employeeEsi,
+        employerEsi,
+        insuranceDeduction,
+        incomeTaxDeduction,
 
         workerType: 'SALARIED',
         tdsSection: '192',
@@ -827,6 +1044,7 @@ export class PayrollService {
           },
           earnings: {
             basic: structure.basicSalary,
+            dearnessAllowance,
             hra: structure.hra,
             conveyance: structure.conveyanceAllowance,
             medical: structure.medicalAllowance,
@@ -838,16 +1056,44 @@ export class PayrollService {
             overtimeHours: totalOvertimeHours,
             arrearsPay: totalArrearsPay,
             total: grossEarnings,
+            // Earned (LOP-prorated) wages — Register of Wages U..AB columns
+            earnedBasic,
+            earnedDa,
+            earnedGross: grossEarned,
           },
           deductions: {
-            pf: pfDeduction,
+            pf: employeePf,
             tax: calculatedTds,
+            tdsSource,
             profTax: professionalTax,
+            insurance: {
+              total: insuranceDeduction,
+              items: insurance.items,
+            },
+            employeeEsi,
+            // Employer contributions are employer COSTS, not deductions
+            employerPf,
+            employerEsi,
             loanDeduction,
             customDeductions: customDeductionsTotal,
             lop: lopDeduction,
             lopDays: totalUnpaidDays,
             total: totalDeductions,
+          },
+          statutory: {
+            // Register of Wages / challan-ready summary — EPF wages =
+            // min(basic + DA earned, ₹15,000); EE = ER = round(12%); EPS
+            // 8.33% capped ₹1,250; ESI on gross earned ≤ ₹21,000.
+            method: 'REGISTER_OF_WAGES_V1',
+            pfWages,
+            employeePf,
+            employerPf,
+            employerEps,
+            employerEpfDiff,
+            esiWages,
+            employeeEsi,
+            employerEsi,
+            professionalTax,
           },
         },
       },
@@ -1189,9 +1435,11 @@ export class PayrollService {
       return `"${str}"`;
     };
 
-    const wageCeiling = 25000; // statutory ceiling w.e.f. 17 Sep 2026 (was 15,000)
-
-    const rows = records.map((r) => {
+    // Register-of-Wages methodology (Form XXVII): EPF wages =
+    // min(basic + DA earned, ₹15,000); EE = ER = round(12%); EPS 8.33% capped
+    // ₹1,250. Stored per-record columns are authoritative for new runs; the
+    // engine recomputes them for historical months.
+    const rows = records.map((r: any) => {
       const emp = r.employee;
       const cleanName = `${emp.firstName} ${emp.lastName}`
         .trim()
@@ -1204,15 +1452,27 @@ export class PayrollService {
       const grossWages = Math.round(
         r.basicPay + r.allowances + (r.arrearsPay || 0),
       );
-      const epfWage = Math.min(Math.round(r.basicPay), wageCeiling);
+      const breakdownDa = Number(r.breakdown?.earnings?.dearnessAllowance) || 0;
+      const stored = {
+        pfWages: Number(r.pfWages) || 0,
+        employeePf: Number(r.employeePf) || 0,
+        employerPf: Number(r.employerPf) || 0,
+      };
+      const computed = computeEpfoShares({
+        earnedBasic: Math.round(r.basicPay),
+        earnedDa: Math.round(breakdownDa),
+      });
+      const epfWage = stored.pfWages > 0 ? stored.pfWages : computed.pfWages;
+      const eeEpfShare =
+        stored.employeePf > 0 ? stored.employeePf : computed.employeePf;
+      const employerPf =
+        stored.employerPf > 0 ? stored.employerPf : computed.employerPf;
       const epsWage = epfWage;
       const edliWage = epfWage;
-
-      // EE 12% contribution
-      const eeEpfShare = Math.round(epfWage * 0.12);
-      // ER EPS 8.33% capped at ₹2,083 (8.33% of ₹25,000)
-      const erEpsShare = Math.min(Math.round(epsWage * 0.0833), 2083);
-      // ER EPF diff (3.67%)
+      const erEpsShare = Math.min(
+        Math.round(epsWage * 0.0833),
+        EPS_MAX_SHARE,
+      );
       const erEpfDiff = Math.max(0, eeEpfShare - erEpsShare);
 
       const ncpDays = r.unpaidLeaves || 0;
@@ -1322,6 +1582,68 @@ export class PayrollService {
       message: sent
         ? `Payslip email dispatched to ${record.employee.email}`
         : 'Failed to dispatch email via provider',
+    };
+  }
+
+  // ==========================================
+  // v3.13.0: PAYROLL INSIGHTS — graphical console data
+  // 12-month net payout trend, department-wise split, YTD totals
+  // ==========================================
+
+  async getPayrollInsights(companyId: string, year: number) {
+    const records = await this.prisma.payrollRecord.findMany({
+      where: { companyId, year },
+      select: {
+        month: true,
+        netSalary: true,
+        basicPay: true,
+        allowances: true,
+        employee: { select: { department: { select: { name: true } } } },
+      },
+    });
+
+    const monthNames = [
+      'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+    ];
+    const monthly = monthNames.map((label, i) => ({
+      label,
+      month: i + 1,
+      net: 0,
+      gross: 0,
+      headcount: 0,
+    }));
+    const deptMap = new Map<string, number>();
+    let ytdNet = 0;
+    let ytdGross = 0;
+
+    for (const r of records) {
+      const m = monthly[(r.month || 1) - 1];
+      if (m) {
+        m.net += Number(r.netSalary || 0);
+        m.gross += Number(r.basicPay || 0) + Number(r.allowances || 0);
+        m.headcount += 1;
+      }
+      ytdNet += Number(r.netSalary || 0);
+      ytdGross += Number(r.basicPay || 0) + Number(r.allowances || 0);
+      const dept = r.employee?.department?.name || 'Unassigned';
+      deptMap.set(dept, (deptMap.get(dept) || 0) + Number(r.netSalary || 0));
+    }
+
+    return {
+      year,
+      monthly,
+      byDepartment: [...deptMap.entries()]
+        .map(([name, total]) => ({ name, total: Math.round(total) }))
+        .sort((a, b) => b.total - a.total)
+        .slice(0, 8),
+      totals: {
+        ytdNet: Math.round(ytdNet),
+        ytdGross: Math.round(ytdGross),
+        records: records.length,
+        avgMonthlyNet: Math.round(ytdNet / 12),
+        peakMonth: monthly.reduce((best, m) => (m.net > best.net ? m : best), monthly[0]).month,
+      },
     };
   }
 
@@ -1473,6 +1795,357 @@ export class PayrollService {
   }
 
   // ==========================================
+  // BULK SALARY-TEMPLATE ASSIGNMENT (CEO req, Dec 2026)
+  // Assign ONE template to MANY employees with a COMMON CTC or INDIVIDUAL
+  // CTCs. Uses the same CTC → component computation as the existing
+  // single-assign flow so results are identical either way.
+  // ==========================================
+
+  /**
+   * CTC → SalaryStructure component builder.
+   *
+   * Mirrors the existing single-assign computation on the Payroll Admin
+   * screen (frontend `workspace/payroll/admin/page.tsx`): Basic and HRA as
+   * % of monthly CTC, PF as % of Basic, fixed-or-percent Conveyance /
+   * Medical / Prof. Tax, custom components resolved per their calculation
+   * type, and Special Allowance as the balancing figure so the components
+   * add up to the exact CTC. `annualCtc` is ANNUAL (divided by 12 here),
+   * matching the single-assign input.
+   *
+   * Dearness Allowance is derived from `dearnessPercentOfCtc` when the
+   * template record carries that percent (optional template field) and then
+   * joins the fixed components, reducing the Special Allowance balance.
+   */
+  private buildStructureFromSalaryTemplate(template: any, annualCtc: number) {
+    const monthlyCtc = annualCtc / 12;
+
+    const basic = monthlyCtc * ((Number(template.basicPercentOfCtc) || 0) / 100);
+    const hra = monthlyCtc * ((Number(template.hraPercentOfCtc) || 0) / 100);
+    const pf = basic * ((Number(template.pfPercentOfBasic) || 0) / 100);
+
+    const conveyance = template.isConveyancePercent
+      ? monthlyCtc * ((Number(template.conveyanceFixed) || 0) / 100)
+      : Number(template.conveyanceFixed) || 0;
+
+    const medical = template.isMedicalPercent
+      ? monthlyCtc * ((Number(template.medicalFixed) || 0) / 100)
+      : Number(template.medicalFixed) || 0;
+
+    const profTax = template.isProfTaxPercent
+      ? monthlyCtc * ((Number(template.profTaxFixed) || 0) / 100)
+      : Number(template.profTaxFixed) || 0;
+
+    const daPercent = Number((template as any).dearnessPercentOfCtc) || 0;
+    const dearnessAllowance = daPercent > 0 ? monthlyCtc * (daPercent / 100) : 0;
+
+    let customEarningsTotal = 0;
+    const calculatedCustom = (
+      Array.isArray(template.customComponents) ? template.customComponents : []
+    ).map((comp: any) => {
+      let calculatedValue = Number(comp.value) || 0;
+      if (comp.calculationType === 'PERCENT_OF_CTC') {
+        calculatedValue = monthlyCtc * (Number(comp.value) / 100);
+      } else if (comp.calculationType === 'PERCENT_OF_BASIC') {
+        calculatedValue = basic * (Number(comp.value) / 100);
+      }
+      calculatedValue = Math.round(calculatedValue);
+      if (comp.type === 'EARNING') {
+        customEarningsTotal += calculatedValue;
+      }
+      return { ...comp, value: calculatedValue };
+    });
+
+    const fixedComponents =
+      basic +
+      hra +
+      dearnessAllowance +
+      conveyance +
+      medical +
+      pf +
+      customEarningsTotal;
+    const special = monthlyCtc - fixedComponents;
+
+    return {
+      basicSalary: Math.round(basic),
+      dearnessAllowance: Math.round(dearnessAllowance),
+      hra: Math.round(hra),
+      conveyanceAllowance: Math.round(conveyance),
+      medicalAllowance: Math.round(medical),
+      specialAllowance: Math.round(special > 0 ? special : 0),
+      pfContribution: Math.round(pf),
+      taxDeduction: 0, // Defaults to 0, same as the single-assign flow
+      professionalTax: Math.round(profTax),
+      customComponents: calculatedCustom,
+    };
+  }
+
+  async bulkAssignSalaryTemplate(
+    companyId: string,
+    dto: BulkAssignTemplateDto,
+    actorId?: string,
+  ) {
+    const template = await this.prisma.salaryTemplate.findFirst({
+      where: { id: dto.templateId, companyId },
+    });
+    if (!template) {
+      throw new NotFoundException('Salary template not found.');
+    }
+
+    const employeeIds = Array.from(
+      new Set(dto.employeeIds.map((id) => String(id).trim()).filter(Boolean)),
+    );
+    if (employeeIds.length === 0) {
+      throw new BadRequestException(
+        'Select at least one employee to assign the template to.',
+      );
+    }
+
+    // Company membership check: employees outside the caller's company are
+    // reported per-employee instead of failing the whole batch.
+    const employees = await this.prisma.employee.findMany({
+      where: { id: { in: employeeIds }, companyId },
+      select: {
+        id: true,
+        firstName: true,
+        lastName: true,
+        employeeCode: true,
+        employmentStatus: true,
+      },
+    });
+    const employeeById = new Map(employees.map((e) => [e.id, e]));
+    const failed: Array<{ employeeId: string; reason: string }> = [];
+    for (const id of employeeIds) {
+      if (!employeeById.has(id)) {
+        failed.push({
+          employeeId: id,
+          reason: 'Employee not found in your company.',
+        });
+      }
+    }
+    const validEmployees = employees.filter(
+      (e) => e.employmentStatus !== 'RESIGNED' && e.employmentStatus !== 'TERMINATED',
+    );
+    for (const e of employees) {
+      if (
+        e.employmentStatus === 'RESIGNED' ||
+        e.employmentStatus === 'TERMINATED'
+      ) {
+        failed.push({
+          employeeId: e.id,
+          reason: 'Employee is offboarded (resigned/terminated).',
+        });
+      }
+    }
+    if (validEmployees.length === 0) {
+      return { assigned: 0, failed };
+    }
+
+    // CTC resolution: COMMON applies one annual CTC to everyone, INDIVIDUAL
+    // requires an entry (> 0) for every valid selected employee.
+    const ctcByEmployee = new Map<string, number>();
+    if (dto.ctcMode === 'COMMON') {
+      const commonCtc = Number(dto.commonCtc);
+      if (!commonCtc || commonCtc <= 0) {
+        throw new BadRequestException(
+          'Provide a Common CTC greater than 0 for the selected employees.',
+        );
+      }
+      for (const e of validEmployees) {
+        ctcByEmployee.set(e.id, commonCtc);
+      }
+    } else {
+      const entries = new Map(
+        (dto.individualCtcs || []).map((entry) => [entry.employeeId, entry]),
+      );
+      const missing: string[] = [];
+      for (const e of validEmployees) {
+        const ctc = Number(entries.get(e.id)?.ctc);
+        if (!ctc || ctc <= 0) {
+          missing.push(
+            `${e.firstName} ${e.lastName}${e.employeeCode ? ` (${e.employeeCode})` : ''}`,
+          );
+          continue;
+        }
+        ctcByEmployee.set(e.id, ctc);
+      }
+      if (missing.length > 0) {
+        throw new BadRequestException(
+          `Individual CTC is missing or invalid for: ${missing.join(', ')}.`,
+        );
+      }
+    }
+
+    const assignments = validEmployees.map((e) => ({
+      employeeId: e.id,
+      annualCtc: ctcByEmployee.get(e.id)!,
+      components: this.buildStructureFromSalaryTemplate(
+        template,
+        ctcByEmployee.get(e.id)!,
+      ),
+    }));
+
+    // One atomic transaction: upsert on the employeeId unique keeps each
+    // employee's existing structure id (re-assignment replaces the values).
+    await this.prisma.$transaction(async (tx) => {
+      for (const a of assignments) {
+        await tx.salaryStructure.upsert({
+          where: { employeeId: a.employeeId },
+          update: { ...a.components },
+          create: { ...a.components, employeeId: a.employeeId },
+        });
+      }
+    });
+
+    for (const a of assignments) {
+      await this.auditService.logAction(
+        companyId,
+        actorId || null,
+        'UPDATE',
+        'SalaryStructure',
+        a.employeeId,
+        null,
+        {
+          source: 'BULK_TEMPLATE_ASSIGN',
+          templateId: template.id,
+          templateName: template.name,
+          ctcMode: dto.ctcMode,
+          annualCtc: a.annualCtc,
+          ...a.components,
+        },
+      );
+    }
+
+    return { assigned: assignments.length, failed };
+  }
+
+  /**
+   * Map of employeeId → assigned salary-structure summary for the company.
+   *
+   * SalaryStructure stores raw component values only (no templateId), so the
+   * exact template name is not persisted. As a best-effort hint we
+   * reverse-match each structure against the company's templates: a template
+   * "matches" when re-computing its components at the structure's implied
+   * CTC reproduces the stored values (±₹1 rounding). The match is returned
+   * only when exactly one template reproduces the values — otherwise the
+   * frontend shows the structure as custom/assigned values.
+   */
+  async getSalaryTemplateAssignments(companyId: string) {
+    const [structures, templates] = await Promise.all([
+      this.prisma.salaryStructure.findMany({
+        where: { employee: { companyId } },
+        select: {
+          employeeId: true,
+          basicSalary: true,
+          dearnessAllowance: true,
+          hra: true,
+          otherAllowances: true,
+          conveyanceAllowance: true,
+          medicalAllowance: true,
+          specialAllowance: true,
+          pfContribution: true,
+          professionalTax: true,
+          customComponents: true,
+          updatedAt: true,
+        },
+      }),
+      this.prisma.salaryTemplate.findMany({ where: { companyId } }),
+    ]);
+
+    const result: Record<
+      string,
+      {
+        basicSalary: number;
+        gross: number;
+        updatedAt: Date;
+        matchedTemplateId?: string;
+        matchedTemplateName?: string;
+      }
+    > = {};
+
+    for (const s of structures) {
+      const storedCustom = Array.isArray(s.customComponents)
+        ? (s.customComponents as any[])
+        : [];
+      // Manual "other allowances" mean the values no longer follow a template
+      // split — skip reverse-matching for those employees.
+      const isCustomizable = !s.otherAllowances;
+      const customEarningsSum = storedCustom
+        .filter((c) => c.type === 'EARNING')
+        .reduce((sum, c) => sum + (Number(c.value) || 0), 0);
+      const gross =
+        s.basicSalary +
+        s.dearnessAllowance +
+        s.hra +
+        s.otherAllowances +
+        s.conveyanceAllowance +
+        s.medicalAllowance +
+        s.specialAllowance +
+        customEarningsSum;
+
+      let match: { matchedTemplateId?: string; matchedTemplateName?: string } = {};
+      if (isCustomizable && templates.length > 0) {
+        // In the single-assign split the employer PF is part of CTC but not
+        // an earning, so monthly CTC = earnings + PF.
+        const impliedAnnualCtc = (gross + s.pfContribution) * 12;
+        const close = (a: number, b: number) => Math.abs(a - b) <= 1;
+        const matches = templates.filter((t: any) => {
+          const expected = this.buildStructureFromSalaryTemplate(
+            t,
+            impliedAnnualCtc,
+          );
+          if (!close(expected.basicSalary, s.basicSalary)) return false;
+          if (!close(expected.dearnessAllowance, s.dearnessAllowance))
+            return false;
+          if (!close(expected.hra, s.hra)) return false;
+          if (!close(expected.conveyanceAllowance, s.conveyanceAllowance))
+            return false;
+          if (!close(expected.medicalAllowance, s.medicalAllowance))
+            return false;
+          if (!close(expected.professionalTax, s.professionalTax)) return false;
+          if (!close(expected.pfContribution, s.pfContribution)) return false;
+          // Special allowance is the balancing figure — when the computed
+          // balance was clamped to 0 the implied CTC is unreliable, so only
+          // compare it when the expected balance is positive.
+          if (
+            expected.specialAllowance > 0 &&
+            !close(expected.specialAllowance, s.specialAllowance)
+          ) {
+            return false;
+          }
+          const expectedCustom = expected.customComponents;
+          if (expectedCustom.length !== storedCustom.length) return false;
+          const storedByKey = new Map(
+            storedCustom.map((c) => [`${c.name}|${c.type}`, c]),
+          );
+          for (const exp of expectedCustom) {
+            const stored = storedByKey.get(`${exp.name}|${exp.type}`);
+            if (!stored) return false;
+            if (!close(Number(stored.value) || 0, Number(exp.value) || 0)) {
+              return false;
+            }
+          }
+          return true;
+        });
+        if (matches.length === 1) {
+          match = {
+            matchedTemplateId: matches[0].id,
+            matchedTemplateName: matches[0].name,
+          };
+        }
+      }
+
+      result[s.employeeId] = {
+        basicSalary: s.basicSalary,
+        gross,
+        updatedAt: s.updatedAt,
+        ...match,
+      };
+    }
+
+    return result;
+  }
+
+  // ==========================================
   // EMPLOYEE: GET MY PAYSLIPS
   // ==========================================
   async getMyPayslips(employeeId: string) {
@@ -1574,6 +2247,117 @@ export class PayrollService {
     );
 
     return updated;
+  }
+
+  // ==========================================
+  // BULK STATUS TRANSITION (CEO req, Dec 2026)
+  // POST /payroll/bulk-status { ids, status }
+  // Every record runs through the SAME validation as updatePayrollStatus
+  // (exists + tenant scoping, PAID is final, PAID requires APPROVED,
+  // maker-checker for self-approval). Invalid transitions are SKIPPED with a
+  // per-record reason instead of failing the whole call; all valid updates
+  // commit inside ONE transaction, then a single audit entry per updated
+  // record is written.
+  // ==========================================
+  async bulkUpdatePayrollStatus(
+    companyId: string,
+    ids: string[],
+    status: string,
+    role: string,
+    actorId?: string,
+  ): Promise<{
+    updated: number;
+    status: string;
+    skipped: { id: string; reason: string }[];
+  }> {
+    if (!['SUPER_ADMIN', 'HR_HEAD', 'MANAGER', 'OWNER'].includes(role)) {
+      throw new ForbiddenException(
+        'You do not have permission to approve payroll.',
+      );
+    }
+
+    const ALLOWED_STATUSES = ['DRAFT', 'APPROVED', 'PAID', 'CANCELLED'];
+    if (!ALLOWED_STATUSES.includes(status)) {
+      throw new BadRequestException(
+        `Invalid status '${status}'. Allowed statuses are: ${ALLOWED_STATUSES.join(', ')}`,
+      );
+    }
+
+    const uniqueIds = Array.from(new Set(ids.filter((id) => !!id)));
+    if (uniqueIds.length === 0) {
+      throw new BadRequestException('Provide at least one payroll record id.');
+    }
+
+    const skipped: { id: string; reason: string }[] = [];
+
+    await this.prisma.$transaction(async (tx) => {
+      const records = await tx.payrollRecord.findMany({
+        where: { id: { in: uniqueIds } },
+      });
+      const byId = new Map(records.map((r) => [r.id, r]));
+
+      for (const id of uniqueIds) {
+        const record = byId.get(id);
+        if (!record || record.companyId !== companyId) {
+          skipped.push({ id, reason: 'Payroll record not found.' });
+          continue;
+        }
+        // P-09: PAID status cannot be reverted
+        if (record.status === 'PAID') {
+          skipped.push({
+            id,
+            reason: 'A PAID payroll record cannot be modified or reverted.',
+          });
+          continue;
+        }
+        // P-09: Must be APPROVED before PAID
+        if (status === 'PAID' && record.status !== 'APPROVED') {
+          skipped.push({
+            id,
+            reason: 'Payroll record must be APPROVED before it can be marked as PAID.',
+          });
+          continue;
+        }
+        // P-10: Maker-checker: Generator cannot self-approve payroll
+        if (
+          status === 'APPROVED' &&
+          record.processedById &&
+          actorId &&
+          record.processedById === actorId
+        ) {
+          if (role !== 'SUPER_ADMIN' && role !== 'OWNER') {
+            skipped.push({
+              id,
+              reason:
+                'Maker-checker policy: You cannot approve a payroll record you generated. An independent approver is required.',
+            });
+            continue;
+          }
+        }
+        await tx.payrollRecord.update({
+          where: { id },
+          data: { status },
+        });
+      }
+    });
+
+    // S-18 / P-12: one audit entry per actually-updated record
+    const updatedCount = uniqueIds.length - skipped.length;
+    for (const id of uniqueIds.filter(
+      (id) => !skipped.some((s) => s.id === id),
+    )) {
+      await this.auditService.logAction(
+        companyId,
+        actorId || null,
+        'UPDATE',
+        'PayrollRecord',
+        id,
+        null,
+        { status, bulk: true },
+      );
+    }
+
+    return { updated: updatedCount, status, skipped };
   }
 
   // ==========================================

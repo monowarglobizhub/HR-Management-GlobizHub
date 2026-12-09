@@ -7,7 +7,15 @@
 // enforcement layer (PermissionsGuard / ModuleEntitlementGuard);
 // this map only shapes the UI so users never land on pages
 // they cannot use.
+//
+// v3.14.0 — CEO requirement: EVERY page is plan-selectable. Each
+// rule now carries the canonical planModuleKey (keys match
+// src/lib/plan-modules.ts / the backend module registry exactly).
+// Always-on modules (dashboard, my_profile, billing, settings)
+// intentionally have no planModuleKey.
 // ============================================================
+
+import { MODULE_REGISTRY } from "@/lib/plan-modules";
 
 export interface RouteRule {
   /** Pathname prefix, e.g. "/workspace/leave/admin" (longest prefix wins) */
@@ -27,51 +35,71 @@ export interface RouteRule {
 export const WORKSPACE_ROUTE_RULES: RouteRule[] = [
   // ----- Settings (most specific first conceptually; matching is longest-prefix) -----
   { prefix: "/workspace/settings/billing", adminOnly: true },
-  { prefix: "/workspace/settings/designations", adminOnly: true },
-  { prefix: "/workspace/settings/user-access", adminOnly: true },
+  { prefix: "/workspace/settings/designations", adminOnly: true, planModuleKey: "designations" },
+  { prefix: "/workspace/settings/user-access", adminOnly: true, planModuleKey: "user_access" },
+  { prefix: "/workspace/settings/payroll", adminOnly: true, planModuleKey: "salary_templates" },
   { prefix: "/workspace/settings", moduleKey: "settings" },
 
   // ----- Workspace console pages -----
   { prefix: "/workspace/reports", adminOnly: true, moduleKey: "reports", planModuleKey: "reports" },
-  { prefix: "/workspace/onboarding", moduleKey: "onboarding" },
+  { prefix: "/workspace/surveys", planModuleKey: "surveys" },
+  { prefix: "/workspace/onboarding", moduleKey: "onboarding", planModuleKey: "onboarding" },
   { prefix: "/workspace/recruitment", moduleKey: "recruitment", planModuleKey: "recruitment" },
   { prefix: "/workspace/training", adminOnly: true, moduleKey: "training", planModuleKey: "training" },
-  { prefix: "/workspace/employees", moduleKey: "employees" },
-  { prefix: "/workspace/resignation", moduleKey: "resignation" },
-  { prefix: "/workspace/outsource", adminOnly: true, moduleKey: "outsource" },
-  { prefix: "/workspace/performance-monthly", moduleKey: "performance_monthly", planModuleKey: "appraisal" },
+  // Org Chart is a sub-page of employees — the longer prefix keeps it separate
+  { prefix: "/workspace/employees/org-chart", adminOnly: true, moduleKey: "employees", planModuleKey: "org_chart" },
+  { prefix: "/workspace/employees", moduleKey: "employees", planModuleKey: "employees" },
+  { prefix: "/workspace/resignation", moduleKey: "resignation", planModuleKey: "resignation" },
+  { prefix: "/workspace/outsource", adminOnly: true, moduleKey: "outsource", planModuleKey: "outsource" },
+  // v3.14: gated on its own key, not "appraisal" — plans can pick it separately
+  { prefix: "/workspace/performance-monthly", moduleKey: "performance_monthly", planModuleKey: "performance_monthly" },
   { prefix: "/workspace/appraisal", moduleKey: "appraisal", planModuleKey: "appraisal" },
   { prefix: "/workspace/assets", moduleKey: "assets", planModuleKey: "assets" },
-  { prefix: "/workspace/messages", moduleKey: "messages", planModuleKey: "messaging" },
+  // Peer Talk is available to ALL employee roles (CEO requirement, Dec 2026):
+  // no sidebar-module requirement — only the tenant plan gate applies. The
+  // sidebar entry is likewise shown to every signed-in role.
+  // v3.14: canonical key "messages" (was the legacy "messaging")
+  { prefix: "/workspace/messages", planModuleKey: "messages" },
+  // AI Studio / OCR Assistant add-ons are plan-selectable
+  { prefix: "/workspace/ai", planModuleKey: "ai_studio" },
+  { prefix: "/workspace/ocr", planModuleKey: "ocr_assistant" },
   { prefix: "/workspace/billing", adminOnly: true },
-  { prefix: "/workspace/attendance/approvals", adminOnly: true },
-  { prefix: "/workspace/attendance", moduleKey: "attendance" },
+  { prefix: "/workspace/attendance/approvals", adminOnly: true, planModuleKey: "attendance" },
+  { prefix: "/workspace/attendance", moduleKey: "attendance", planModuleKey: "attendance" },
 
   // ----- Leave -----
-  { prefix: "/workspace/leave/admin/settings", adminOnly: true },
-  { prefix: "/workspace/leave/admin", moduleKey: "leave_approvals" },
-  { prefix: "/workspace/leave", moduleKey: "leave" },
+  // v3.14: leave policies / approvals / self-service are separately selectable
+  { prefix: "/workspace/leave/admin/settings", adminOnly: true, planModuleKey: "leave_policies" },
+  { prefix: "/workspace/leave/admin", moduleKey: "leave_approvals", planModuleKey: "leave_approvals" },
+  { prefix: "/workspace/leave", moduleKey: "leave", planModuleKey: "leave" },
 
   // ----- Schedules / shifts -----
-  { prefix: "/workspace/schedules/admin", moduleKey: "manage_schedules" },
-  { prefix: "/workspace/schedules/shift-swaps", moduleKey: "shifts", planModuleKey: "shift-swaps" },
-  { prefix: "/workspace/schedules", moduleKey: "schedules" },
-  { prefix: "/workspace/shifts", moduleKey: "shifts", planModuleKey: "shift-swaps" },
+  // v3.14: canonical keys per page (was the shared legacy "shift-swaps")
+  { prefix: "/workspace/schedules/admin", moduleKey: "manage_schedules", planModuleKey: "manage_schedules" },
+  { prefix: "/workspace/schedules/shift-swaps", moduleKey: "shifts", planModuleKey: "shift_swaps_request" },
+  { prefix: "/workspace/schedules", moduleKey: "schedules", planModuleKey: "schedules" },
+  { prefix: "/workspace/shifts", moduleKey: "shifts", planModuleKey: "shift_swaps" },
 
   // ----- Payroll & money -----
   { prefix: "/workspace/payroll/admin", adminOnly: true, planModuleKey: "payroll" },
-  { prefix: "/workspace/payroll", adminOnly: true, planModuleKey: "payroll" },
-  { prefix: "/workspace/my-payslips", moduleKey: "payslips", planModuleKey: "payroll" },
+  // v3.15.0: Gratuity (India) estimator — own page, rides on the payroll module
+  // (same rule pattern as the payroll admin page)
+  { prefix: "/workspace/payroll/gratuity", adminOnly: true, planModuleKey: "payroll" },
+  // v3.14: the console page carries its own key (was "payroll")
+  { prefix: "/workspace/payroll", adminOnly: true, planModuleKey: "payroll_console" },
+  // v3.14: payslips carry their own key (was "payroll")
+  { prefix: "/workspace/my-payslips", moduleKey: "payslips", planModuleKey: "payslips" },
   // Loans page self-selects the admin console vs employee self-service view
   { prefix: "/workspace/loans", planModuleKey: "loans" },
   // Expenses page self-selects: claim form + history for employees,
   // approvals & reimbursement console for HR / managers / owner
-  { prefix: "/workspace/expenses" },
+  { prefix: "/workspace/expenses", planModuleKey: "expenses" },
 
   // ----- Documents / tasks -----
-  { prefix: "/workspace/documents/admin", adminOnly: true },
-  { prefix: "/workspace/documents", moduleKey: "documents" },
-  { prefix: "/workspace/tasks", moduleKey: "tasks" },
+  // v3.14: admin hub and employee vault are separately selectable
+  { prefix: "/workspace/documents/admin", adminOnly: true, planModuleKey: "documents_admin" },
+  { prefix: "/workspace/documents", moduleKey: "documents", planModuleKey: "documents" },
+  { prefix: "/workspace/tasks", moduleKey: "tasks", planModuleKey: "tasks" },
 
   // NOTE: /workspace/dashboard, /workspace/profile, /workspace/support and
   // any future self-service page intentionally have NO rule — they are
@@ -91,54 +119,18 @@ export interface RouteAccessContext {
   planEnabled: (moduleKey: string) => boolean;
 }
 
-/** Human labels for plan modules on the blocked screen */
-const PLAN_MODULE_LABELS: Record<string, string> = {
-  payroll: "Payroll & statutory compliance",
-  recruitment: "Recruitment ATS",
-  training: "Training & competency",
-  credentials: "Professional credentials",
-  india: "India statutory (EPF/ESI/PT)",
-  loans: "Loans & advances",
-  reports: "Reports & exports",
-  "shift-swaps": "Shift swaps",
-  appraisal: "Performance & appraisals",
-  messaging: "Messages",
-  assets: "Assets",
-};
-
+// v3.14: module labels come from the canonical registry so the blocked
+// screen, sidebar and plan matrix always agree on names.
 const MODULE_LABELS: Record<string, string> = {
-  dashboard: "Dashboard",
-  onboarding: "Onboarding",
-  recruitment: "Recruitment",
-  training: "Training & Development",
-  employees: "Employees",
-  attendance: "Attendance",
-  schedules: "Schedules",
-  leave: "Leave",
-  leave_approvals: "Leave Approvals",
-  leave_policies: "Leave Policies",
-  payslips: "My Payslips",
-  payroll: "Payroll Processing",
-  expenses: "Expenses",
-  shifts: "Shifts",
-  tasks: "Tasks",
-  documents: "Documents",
-  documents_admin: "Documents (Admin)",
-  manage_schedules: "Manage Schedules",
-  resignation: "Resignations",
+  ...Object.fromEntries(MODULE_REGISTRY.map((m) => [m.key, m.name])),
+  // Keys that predate the registry but can still surface on the block screen
+  shifts: "My Shifts",
   settings: "Settings",
-  reports: "Reports",
-  outsource: "Outsourced Staffing",
-  appraisal: "Performance Appraisals",
-  performance_monthly: "Monthly Performance Targets",
-  messages: "Messages",
-  assets: "Assets",
-  loans: "Loans & Advances",
 };
 
 export function moduleLabel(key?: string): string | undefined {
   if (!key) return undefined;
-  return MODULE_LABELS[key] ?? PLAN_MODULE_LABELS[key] ?? key;
+  return MODULE_LABELS[key] ?? key;
 }
 
 /**

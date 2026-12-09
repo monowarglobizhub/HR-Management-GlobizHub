@@ -196,6 +196,14 @@ model Company {
   performanceApprovalSteps     PerformanceApprovalStep[]     @relation("PerformanceApprovalSteps")
   performanceQueries           PerformanceQuery[]            @relation("PerformanceQueries")
 
+  // Employee Surveys + Marquee (ticker) modules
+  surveys  Survey[]
+  marquees Marquee[]
+
+  // Insurance & Schemes module
+  insuranceSchemes     InsuranceScheme[]
+  insuranceEnrollments EmployeeInsurance[]
+
   @@index([status, createdAt])
   @@index([subscription, status])
 }
@@ -286,6 +294,12 @@ model Employee {
   tdsSection             String?    @default("192") // "192" for Salaried, "194J" for Consultants
   tdsRate                Float?     @default(10) // 10% for 194J professional fees
 
+  // Insurance & Schemes / monthly TDS: the employee's income-tax regime
+  // choice (drives MonthlyTdsService) and optional age so senior-citizen
+  // deduction limits (e.g. 80D ₹50k) apply. taxAge null = treated as <60.
+  taxRegime String @default("NEW") // "OLD" | "NEW"
+  taxAge    Int?
+
   // Shift-start reminder lead time in minutes (how long before the assigned
   // shift starts the employee wants an in-app reminder). 5..120, default 15.
   shiftReminderMinutes Int     @default(15)
@@ -328,6 +342,19 @@ model Employee {
 
   pfAccountNumber String?  // e.g., AA/AAA/0000000/000/0000000
   uanNumber       String?  // e.g., 101010101010
+
+  // ---- Employment profile (CEO requirement list, Dec 2026) ----
+  // All optional; synced to Prisma via `prisma db push` in start.sh.
+  dateOfBirth             DateTime? // Item: Date of Birth
+  pastExperience          String?   // Item: Past Experience (free text, e.g. "5 years at ABC Corp as Site Supervisor")
+  qualification           String?   // Item: Qualification (highest academic, e.g. "B.Com, Bangalore University 2019")
+  technicalQualifications String?   // Item: Skills / Technical Qualifications (certifications)
+  areaOfExpertise         String?   // Item: Area of Operation / Work / Expertise
+  dateOfMarriage          DateTime? // Item: Date of Marriage
+  promotionDate           DateTime? // Item: Promotion date (most recent)
+  lastAppraisalDate       DateTime? // Item: Last appraisal on date
+  lastIncrementDate       DateTime? // Item: Salary increment date
+  skillUpgradeRequestDate DateTime? // Item: Skill upgradation request date
 
   reportingManagerId String?
   reportingManager   Employee?  @relation("ReportingManager", fields: [reportingManagerId], references: [id], onDelete: SetNull)
@@ -381,6 +408,12 @@ model Employee {
   appliedPositionChanges     EmployeePositionChange[] @relation("PositionChangeApplier")
   performedPositionApprovals PositionChangeApproval[] @relation("PositionChangeApprovalPerformer")
   trainingExpenses           TrainingExpense[]        @relation("TrainingExpenseEmployee")
+
+  // Employee Surveys module
+  surveyResponses SurveyResponse[]
+
+  // Insurance & Schemes module
+  insuranceEnrollments EmployeeInsurance[]
 
   // Platform Support
   createdSupportTickets      SupportTicket[]          @relation("TicketCreator")
@@ -505,6 +538,8 @@ model CompanySettings {
   timeZone      String   @default("UTC")
   // Company-wide currency for payroll/payslips/billing display (ISO 4217)
   currency      String   @default("INR")
+  // v3.12.0: payroll legislation country — "IN" (India) today; more countries planned
+  payrollCountry String  @default("IN")
   // Company-wide clock display format — auto-detected from the registered
   // state/city ("12h" for India / US, "24h" for most others)
   timeFormat    String   @default("12h")
@@ -634,6 +669,23 @@ model Attendance {
   checkOutLatitude  Float?
   checkOutLongitude Float?
 
+  // --- FIELD / DEPUTATION ATTENDANCE (v3.10.0) ---
+  // When a field-staff employee (isFieldStaff) or an employee on an active
+  // outsource/deputation placement clocks in from the field, the punch is
+  // recorded with fieldApprovalStatus = PENDING and does NOT count as present
+  // until an HR Head / Department Head approves it. Normal office clock-ins
+  // keep fieldApprovalStatus = NOT_REQUIRED and behave exactly as before.
+  clockInLatitude      Float? // GPS latitude captured at clock-in (field punches)
+  clockInLongitude     Float? // GPS longitude captured at clock-in (field punches)
+  clockInAccuracy      Float? // GPS accuracy in meters as reported by the device
+  clockInAddress       String? // reverse-geocoded or raw address text sent by the client
+  deputationPoint      String? // label of the marked deputation point / outsource client location
+  distanceFromExpected Float? // meters from the expected point (branch/office); null when no reference point exists
+  fieldApprovalStatus  String   @default("NOT_REQUIRED") // NOT_REQUIRED | PENDING | APPROVED | REJECTED
+  fieldApprovedById    String? // employee id of the HR Head / Dept Head who approved
+  fieldApprovedAt      DateTime?
+  fieldApprovalNotes   String?
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
@@ -659,6 +711,7 @@ model Attendance {
 
   @@index([employeeId, companyId, date])
   @@index([companyId, date])
+  @@index([companyId, fieldApprovalStatus])
 }
 
 model LeaveBalance {
@@ -1063,6 +1116,7 @@ model SalaryStructure {
 
   // Earnings
   basicSalary     Float // Base pay
+  dearnessAllowance Float @default(0) // DA — first-class component (CEO req, Dec 2026)
   hra             Float @default(0) // House Rent Allowance
   otherAllowances Float @default(0) // Fixed monthly allowances
   conveyanceAllowance Float    @default(0) // NEW
@@ -1124,6 +1178,18 @@ model PayrollRecord {
   releasedById String?
   loanDeductions Float @default(0)
   tdsDeduction Float @default(0)
+
+  // Statutory snapshot (customer Register of Wages / Form XXVII methodology):
+  // EPF wages = min(basic + DA earned, ₹15,000); EE/ER PF = round(12% of EPF
+  // wages); ESI (gross earned ≤ ₹21,000) EE = ceil(0.75%), ER = ceil(3.25%).
+  // Employer PF/ESI are employer COSTS, not employee deductions.
+  pfWages            Float @default(0)
+  employeePf         Float @default(0)
+  employerPf         Float @default(0)
+  employeeEsi        Float @default(0)
+  employerEsi        Float @default(0)
+  insuranceDeduction Float @default(0) // group insurance / scheme premiums (InsuranceService)
+  incomeTaxDeduction Float @default(0) // monthly TDS (MonthlyTdsService / declaration)
 
   // Doctor / Consultant Section 194J Support
   workerType       WorkerType @default(SALARIED)
@@ -1413,7 +1479,8 @@ model SalaryTemplate {
   // Rules (Percentages of CTC)
   basicPercentOfCtc   Float    @default(40)
   hraPercentOfCtc     Float    @default(20)
-  
+  dearnessPercentOfCtc Float   @default(20) // v3.12.0: DA as a first-class template component
+
   // Formulas
   pfPercentOfBasic    Float    @default(12) // Standard Employer PF is 12% of Basic
 
@@ -4251,4 +4318,197 @@ model ExpenseClaim {
   @@index([companyId, status])
   @@index([employeeId])
   @@index([branchId])
+}
+
+// ==========================================
+// --- EMPLOYEE SURVEYS MODULE ---
+// ==========================================
+
+enum SurveyStatus {
+  DRAFT
+  PUBLISHED
+  CLOSED
+}
+
+enum SurveyQuestionType {
+  SINGLE
+  MULTI
+  RATING
+  TEXT
+  YESNO
+}
+
+model Survey {
+  id          String       @id @default(uuid())
+  companyId   String
+  company     Company      @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  title       String
+  description String?
+  status      SurveyStatus @default(DRAFT)
+  anonymous   Boolean      @default(true)
+  dueDate     DateTime?
+  // Audience targeting. Prisma scalar lists cannot be nullable, so the
+  // "null = everyone" case is represented by an EMPTY array everywhere:
+  // branchIds [] = all branches, departmentIds [] = all departments,
+  // roleNames [] = all roles.
+  branchIds     String[] @default([])
+  departmentIds String[] @default([])
+  roleNames     String[] @default([])
+  createdBy     String?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  questions SurveyQuestion[]
+  responses SurveyResponse[]
+
+  @@index([companyId, status])
+  @@index([companyId, createdAt])
+}
+
+model SurveyQuestion {
+  id       String             @id @default(uuid())
+  surveyId String
+  survey   Survey             @relation(fields: [surveyId], references: [id], onDelete: Cascade)
+  order    Int
+  text     String
+  type     SurveyQuestionType @default(TEXT)
+  // Option texts for SINGLE / MULTI (and the implicit "Yes"/"No" labels for YESNO)
+  options  String[] @default([])
+  required Boolean  @default(true)
+
+  answers SurveyAnswer[]
+
+  @@index([surveyId, order])
+}
+
+model SurveyResponse {
+  id          String   @id @default(uuid())
+  surveyId    String
+  survey      Survey   @relation(fields: [surveyId], references: [id], onDelete: Cascade)
+  employeeId  String
+  employee    Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  submittedAt DateTime @default(now())
+
+  answers SurveyAnswer[]
+
+  // One submission per employee per survey
+  @@unique([surveyId, employeeId])
+  @@index([surveyId])
+  @@index([employeeId])
+}
+
+model SurveyAnswer {
+  id         String         @id @default(uuid())
+  responseId String
+  response   SurveyResponse @relation(fields: [responseId], references: [id], onDelete: Cascade)
+  questionId String
+  question   SurveyQuestion @relation(fields: [questionId], references: [id], onDelete: Cascade)
+  // Stores the option text (SINGLE / MULTI joined ", "), the rating "1".."5",
+  // "Yes"/"No" for YESNO, or the free text for TEXT questions.
+  value String
+
+  // One answer per question per response
+  @@unique([responseId, questionId])
+  @@index([questionId])
+}
+
+// ==========================================
+// --- MARQUEE (SCROLLING TICKER) MODULE ---
+// ==========================================
+
+enum MarqueeScope {
+  ORG
+  PLATFORM
+}
+
+model Marquee {
+  id        String       @id @default(uuid())
+  // null companyId = platform-wide ticker pushed by the super-admin to ALL orgs
+  companyId String?
+  company   Company?     @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  text      String
+  tone      String? // "info" | "success" | "warning"
+  url       String?
+  enabled   Boolean      @default(true)
+  startsAt  DateTime?
+  endsAt    DateTime?
+  // Audience targeting for ORG rows; empty array = everyone in the org.
+  // PLATFORM rows ignore these (they target every organization).
+  branchIds     String[]     @default([])
+  departmentIds String[]     @default([])
+  roleNames     String[]     @default([])
+  scope         MarqueeScope @default(ORG)
+  createdAt     DateTime     @default(now())
+  updatedAt     DateTime     @updatedAt
+
+  @@index([companyId, enabled])
+  @@index([scope, enabled])
+}
+
+// ==========================================
+// --- INSURANCE & SCHEMES MODULE ---
+// ==========================================
+// Admin-defined catalog of insurance schemes (LIC, health, NPS, other) that
+// employees can enrol into. Premiums are paid purely by the EMPLOYEE (salary
+// deduction) and may qualify for OLD-regime tax benefits under 80C / 80D.
+
+enum InsuranceSchemeType {
+  LIC
+  HEALTH
+  NPS
+  OTHER
+}
+
+enum InsuranceEnrollmentStatus {
+  // Employee self-request awaiting admin approval (admin-added enrollments
+  // are created directly as ACTIVE)
+  REQUESTED
+  ACTIVE
+  CANCELLED
+}
+
+model InsuranceScheme {
+  id        String              @id @default(uuid())
+  companyId String
+  company   Company             @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  name      String
+  // LIC | HEALTH | NPS | OTHER
+  schemeType InsuranceSchemeType @default(OTHER)
+  provider  String?
+  // OLD-regime tax section the premium qualifies under: "80C" | "80D" | null
+  taxSection String?
+  // Suggested monthly premium pre-filled on employee self-requests
+  defaultPremium Float?
+  description String?
+  // Soft delete: schemes with enrollments are deactivated instead of removed
+  active    Boolean             @default(true)
+  createdAt DateTime            @default(now())
+
+  enrollments EmployeeInsurance[]
+
+  @@index([companyId, active])
+  @@index([companyId, schemeType])
+}
+
+model EmployeeInsurance {
+  id        String                    @id @default(uuid())
+  companyId String
+  company   Company                   @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  employeeId String
+  employee  Employee                  @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  schemeId  String
+  scheme    InsuranceScheme           @relation(fields: [schemeId], references: [id], onDelete: Restrict)
+  policyNumber String?
+  // Employee-paid monthly premium (deducted from salary by payroll)
+  monthlyPremium Float
+  startDate DateTime
+  endDate   DateTime?
+  status    InsuranceEnrollmentStatus @default(REQUESTED)
+  createdAt DateTime                  @default(now())
+
+  // One enrollment per employee per scheme per policy number
+  @@unique([employeeId, schemeId, policyNumber])
+  @@index([companyId, status])
+  @@index([employeeId, status])
+  @@index([schemeId])
 }

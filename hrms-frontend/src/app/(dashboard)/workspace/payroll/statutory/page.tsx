@@ -22,6 +22,9 @@ import {
   Settings,
   Scale,
   RefreshCw,
+  Printer,
+  ReceiptText,
+  ChevronDown,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -49,23 +52,52 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { SectionCard, btn, twoCol } from "@/components/ui/kit";
+import { useToast } from "@/components/ToastProvider";
 
 function getDefaultDueDate(): string {
   return new Date(Date.now() + 15 * 86400000).toISOString().split("T")[0];
 }
 
+// Month names for the statutory Register of Wages (Excel) download filename
+const MONTH_LABELS = [
+  "January", "February", "March", "April", "May", "June",
+  "July", "August", "September", "October", "November", "December",
+];
+
 function getDefaultPaymentDate(): string {
   return new Date().toISOString().split("T")[0];
 }
 
+// v3.10.0 — RFC4180-safe CSV download used by the challan & calculation exports
+function downloadCsv(filename: string, rows: (string | number | null | undefined)[][]) {
+  const csv = rows
+    .map((row) =>
+      row
+        .map((cell) => `"${String(cell ?? "").replace(/"/g, '""')}"`)
+        .join(","),
+    )
+    .join("\r\n");
+  const blob = new Blob(["\uFEFF" + csv], { type: "text/csv;charset=utf-8;" });
+  const url = window.URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.setAttribute("download", filename);
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.URL.revokeObjectURL(url);
+}
+
 export default function StatutoryCompliancePage() {
   const queryClient = useQueryClient();
+  const { toast } = useToast();
 
   const currentDate = new Date();
   const [selectedMonth, setSelectedMonth] = useState((currentDate.getMonth() + 1).toString());
   const [selectedYear, setSelectedYear] = useState(currentDate.getFullYear().toString());
   const [selectedEstId, setSelectedEstId] = useState<string>("");
-  const [activeTab, setActiveTab] = useState<"overview" | "reconciliation" | "establishments" | "rules">("overview");
+  const [activeTab, setActiveTab] = useState<"overview" | "challans" | "reports" | "reconciliation" | "establishments" | "rules">("overview");
 
   // Modals state
   const [isEstModalOpen, setIsEstModalOpen] = useState(false);
@@ -76,6 +108,14 @@ export default function StatutoryCompliancePage() {
   const [selectedReturn, setSelectedReturn] = useState<any>(null);
   const [selectedChallan, setSelectedChallan] = useState<any>(null);
   const [reconcileNotes, setReconcileNotes] = useState("");
+
+  // v3.18.0 — employer challan workbook downloads (Challans & Calc tab)
+  const [challanDownloading, setChallanDownloading] = useState<"pf" | "esi" | null>(null);
+
+  // Guided Setup accordion — which step is expanded (one at a time).
+  // null = "auto": every step collapsed, except when NO step is completed yet
+  // (fresh organisation) where the first step opens by default as an invite.
+  const [guideOpenStep, setGuideOpenStep] = useState<number | null>(null);
 
   // Form states
   const [estForm, setEstForm] = useState({
@@ -186,6 +226,17 @@ export default function StatutoryCompliancePage() {
     onError: (err: any) => alert(err.response?.data?.message || "Calculation failed"),
   });
 
+  // v3.10.0 — challan preview (A/c-wise EPFO + ESIC breakdown, filing-ready)
+  const challanPreviewMutation = useMutation({
+    mutationFn: () =>
+      payrollApi.challanPreview({
+        establishmentId: selectedEstId,
+        month: parseInt(selectedMonth),
+        year: parseInt(selectedYear),
+      }),
+    onError: (err: any) => alert(err.response?.data?.message || "Challan preview failed"),
+  });
+
   const submitMutation = useMutation({
     mutationFn: (data: any) => payrollApi.submitReturn(data),
     onSuccess: () => {
@@ -260,6 +311,54 @@ export default function StatutoryCompliancePage() {
     }
   };
 
+  // v3.18.0 — Employer challan workbooks (Excel). GET /payroll/pf-challan-xlsx
+  // & /payroll/esic-challan-xlsx → blob, same flow as the console's Detailed
+  // Payroll download. establishmentId rides along when one is selected above.
+  const downloadChallanWorkbook = async (kind: "pf" | "esi") => {
+    setChallanDownloading(kind);
+    try {
+      const monthNum = parseInt(selectedMonth);
+      const yearNum = parseInt(selectedYear);
+      const res =
+        kind === "pf"
+          ? await payrollApi.getPfChallanXlsx(monthNum, yearNum, selectedEstId || undefined)
+          : await payrollApi.getEsicChallanXlsx(monthNum, yearNum);
+      const url = window.URL.createObjectURL(
+        new Blob([res.data], {
+          type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        })
+      );
+      const link = document.createElement("a");
+      link.href = url;
+      link.setAttribute(
+        "download",
+        kind === "pf"
+          ? `PF-Challan-${MONTH_LABELS[monthNum - 1]}-${yearNum}.xlsx`
+          : `ESIC-Challan-${MONTH_LABELS[monthNum - 1]}-${yearNum}.xlsx`
+      );
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.URL.revokeObjectURL(url);
+    } catch (err: any) {
+      let msg =
+        kind === "pf"
+          ? "Could not generate the PF challan workbook for this period."
+          : "Could not generate the ESIC challan workbook for this period.";
+      if (err.response?.data instanceof Blob) {
+        try {
+          const parsed = JSON.parse(await err.response.data.text());
+          if (parsed.message) msg = parsed.message;
+        } catch {}
+      } else if (err.response?.data?.message) {
+        msg = err.response.data.message;
+      }
+      toast(msg, "error");
+    } finally {
+      setChallanDownloading(null);
+    }
+  };
+
   const getStatusBadge = (status: string) => {
     switch (status) {
       case "PAID":
@@ -293,73 +392,196 @@ export default function StatutoryCompliancePage() {
     }
   };
 
+  // Name of the establishment selected in the shared selector above (used for
+  // the challan workbook cards' month/establishment context line).
+  const selectedEstName = (establishments || []).find(
+    (e: any) => e.id === selectedEstId
+  )?.name || "";
+
   return (
     <div className="max-w-[1240px] mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 space-y-8">
-      {/* HEADER */}
-      <div className="flex flex-col md:flex-row justify-between items-start md:items-end gap-4">
+      {/* HEADER — title block left; Guided Setup + floating period pill right */}
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)] lg:items-end">
+        {/* LEFT: back link, big title with shield tile + India badge, description */}
         <div>
-          <div className="flex items-center gap-2 mb-2">
-            <Link
-              href="/workspace/payroll/admin"
-              className="inline-flex items-center text-sm text-slate-500 hover:text-slate-800 transition"
-            >
-              <ArrowLeft className="w-4 h-4 mr-1" /> Back to Payroll Admin
-            </Link>
-          </div>
-          <div className="flex items-center gap-3">
-            <div className="p-2.5 rounded-xl bg-blue-50 text-blue-600 dark:bg-blue-900/30">
-              <ShieldCheck className="w-7 h-7" />
-            </div>
-            <div>
-              <h1 className="text-2xl sm:text-3xl font-bold text-foreground tracking-tight">
-                Statutory Compliance (PF & ESI)
+          <Link
+            href="/workspace/payroll/admin"
+            className="mb-3 inline-flex items-center text-sm text-slate-500 hover:text-slate-800 transition"
+          >
+            <ArrowLeft className="w-4 h-4 mr-1.5" /> Back to Payroll Admin
+          </Link>
+          <div className="flex items-center gap-4">
+            <span className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl bg-blue-50 text-blue-600 ring-1 ring-blue-100 dark:bg-blue-900/30">
+              <ShieldCheck className="h-7 w-7" />
+            </span>
+            <div className="min-w-0">
+              <h1 className="text-4xl sm:text-5xl font-extrabold leading-[1.08] tracking-tight text-foreground">
+                Statutory Compliance (PF &amp; ESI)
+                <span className="ml-3 inline-flex items-center whitespace-nowrap rounded-full bg-emerald-100 text-emerald-800 text-[11px] font-semibold px-2.5 py-1 border border-emerald-200 align-middle">
+                  🇮🇳 India
+                </span>
               </h1>
-              <p className="text-sm text-slate-500 mt-0.5">
+              <p className="mt-2.5 max-w-md text-sm text-slate-500">
                 Calculate statutory returns, generate official EPFO Revamped ECR and ESIC files, and track portal submissions.
               </p>
             </div>
           </div>
         </div>
 
-        {/* PERIOD SELECTOR */}
-        <div className="flex items-center gap-2 bg-card p-1.5 rounded-xl border border-slate-200 shadow-sm">
-          <CalendarIcon className="w-4 h-4 text-slate-400 ml-2" />
-          <Select value={selectedMonth} onValueChange={(val) => setSelectedMonth(val || "")}>
-            <SelectTrigger className="w-[130px] border-none shadow-none focus:ring-0">
-              <SelectValue placeholder="Month" />
-            </SelectTrigger>
-            <SelectContent>
-              {[
-                "January", "February", "March", "April", "May", "June",
-                "July", "August", "September", "October", "November", "December",
-              ].map((m, idx) => (
-                <SelectItem key={m} value={(idx + 1).toString()}>
-                  {m}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-          <div className="w-px h-5 bg-slate-200" />
-          <Select value={selectedYear} onValueChange={(val) => setSelectedYear(val || "")}>
-            <SelectTrigger className="w-[90px] border-none shadow-none focus:ring-0">
-              <SelectValue placeholder="Year" />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="2024">2024</SelectItem>
-              <SelectItem value="2025">2025</SelectItem>
-              <SelectItem value="2026">2026</SelectItem>
-            </SelectContent>
-          </Select>
+        {/* RIGHT: Guided Setup card + floating Month/Year pill (bottom-right) */}
+        <div className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-end">
+          {/* v3.16.0 — GUIDED SETUP: collapsed accordion. Each step is one row
+              (number circle + title + chevron + "Open …" action); clicking a
+              row expands ONLY that step's instructions, one open at a time. */}
+          {(() => {
+            const hasPf = (establishments || []).some((e: any) => !!e.epfoEstablishmentCode);
+            const hasEsic = (establishments || []).some((e: any) => !!e.esicEmployerCode);
+            const hasRates = (rules || []).length > 0;
+            const profileCount = (establishments || []).reduce((s: number, e: any) => s + (e._count?.employeeProfiles ?? 0), 0);
+            const steps = [
+              { done: hasPf, label: "Add your PF establishment with the EPFO establishment code", guide: "Where: Establishments tab → Add Establishment → enter the 7-char EPFO code (e.g. TB/BGD/1234567). UANs of employees map against this establishment.", action: () => setActiveTab("establishments"), actionLabel: "Open Establishments" },
+              { done: hasEsic, label: "Add your ESIC establishment with the employer code", guide: "Where: Establishments tab → Add Establishment → ESIC employer code (e.g. 31000123450000109). Employees earning ≤ ₹21,000/month gross must be ESIC-covered.", action: () => setActiveTab("establishments"), actionLabel: "Open Establishments" },
+              { done: hasRates, label: "Configure statutory contribution rates (EPF 12%, EPS 8.33%, ESIC 0.75%/3.25%)", guide: "Where: Rules tab → set each rate and its effective date. Changing a rate notifies the Finance Head & Management automatically.", action: () => setActiveTab("rules"), actionLabel: "Open Rules" },
+              { done: profileCount > 0, label: "Map employees' UAN / ESIC IP numbers", guide: "Where: Employees → open employee → Statutory Compliance section → enter UAN and ESIC IP. Without a UAN the ECR file skips the employee.", action: undefined, actionLabel: undefined },
+              { done: false, label: "Assign salary templates & run payroll to generate the ECR", guide: "Where: Settings → Payroll → 'Assign to Employees' (bulk, common or individual CTC), then Payroll Console → Run Payroll → EPFO ECR / ESIC file.", action: undefined, actionLabel: undefined },
+            ];
+            const doneCount = steps.filter((s) => s.done).length;
+            // One open at a time. -1 = "user collapsed everything"; null = auto.
+            const autoOpen = doneCount === 0 ? 0 : null;
+            const openIdx =
+              guideOpenStep === null
+                ? autoOpen
+                : guideOpenStep < 0
+                  ? null
+                  : guideOpenStep;
+            return (
+              <div className="w-full rounded-xl border border-indigo-200 bg-white p-4 shadow-sm lg:w-auto lg:flex-1">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-sm font-bold text-indigo-900 sm:text-base">
+                    Guided Setup — get PF &amp; ESIC filing-ready ({doneCount}/5)
+                  </h3>
+                  <span className="shrink-0 rounded-full bg-emerald-100 text-emerald-800 text-[11px] font-semibold px-2.5 py-1 border border-emerald-200">
+                    🇮🇳 India
+                  </span>
+                </div>
+                <ol className="mt-1 divide-y divide-slate-100">
+                  {steps.map((s, i) => {
+                    const isOpen = openIdx === i;
+                    return (
+                      <li key={i} className="py-1">
+                        <div className="flex items-center gap-2.5">
+                          {/* Row toggle: number circle + bold title + chevron */}
+                          <button
+                            type="button"
+                            onClick={() => setGuideOpenStep(isOpen ? -1 : i)}
+                            aria-expanded={isOpen}
+                            className="group flex min-w-0 flex-1 items-center gap-2.5 rounded-lg py-2 text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400"
+                          >
+                            <span
+                              className={`inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[11px] font-bold transition-colors ${
+                                s.done
+                                  ? "bg-emerald-500 text-white"
+                                  : isOpen
+                                    ? "bg-indigo-600 text-white border border-indigo-600"
+                                    : "bg-white text-slate-500 border border-slate-300 group-hover:border-indigo-300"
+                              }`}
+                            >
+                              {s.done ? "✓" : i + 1}
+                            </span>
+                            <span
+                              className={`min-w-0 flex-1 text-[13px] font-semibold leading-snug ${
+                                s.done ? "text-emerald-800" : "text-slate-800 group-hover:text-indigo-900"
+                              }`}
+                            >
+                              {s.label}
+                            </span>
+                            <ChevronDown
+                              className={`h-4 w-4 shrink-0 text-slate-400 transition-transform duration-200 group-hover:text-indigo-600 ${
+                                isOpen ? "rotate-180 text-indigo-600" : ""
+                              }`}
+                            />
+                          </button>
+                          {/* "Open …" action stays on the row, outside the toggle */}
+                          {s.action && !s.done && (
+                            <button
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                s.action?.();
+                              }}
+                              className="shrink-0 rounded-lg border border-indigo-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-50"
+                            >
+                              {s.actionLabel}
+                            </button>
+                          )}
+                        </div>
+                        {/* Expands ONLY this step's instructions (smooth height) */}
+                        <div
+                          className={`grid transition-all duration-300 ease-in-out ${
+                            isOpen ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0"
+                          }`}
+                        >
+                          <div className="overflow-hidden">
+                            <p
+                              className={`pb-2.5 pl-[34px] pr-1 text-xs leading-relaxed text-slate-500 ${
+                                s.done ? "hidden" : ""
+                              }`}
+                            >
+                              <span className="font-semibold text-slate-600">Where: </span>
+                              {s.guide.replace(/^Where: /, "")}
+                            </p>
+                          </div>
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ol>
+                <p className="mt-1 text-[11px] text-slate-400">
+                  Tap a step to expand its instructions — only one stays open.
+                </p>
+              </div>
+            );
+          })()}
+
+          {/* PERIOD SELECTOR — floating pill (calendar + December + 2026) */}
+          <div className="flex shrink-0 items-center gap-2 self-end rounded-2xl border border-slate-200 bg-card p-2 shadow-md">
+            <CalendarIcon className="ml-1 h-5 w-5 text-slate-400" />
+            <Select value={selectedMonth} onValueChange={(val) => setSelectedMonth(val || "")}>
+              <SelectTrigger className="w-[135px] border-none shadow-none focus:ring-0">
+                <SelectValue placeholder="Month" />
+              </SelectTrigger>
+              <SelectContent>
+                {[
+                  "January", "February", "March", "April", "May", "June",
+                  "July", "August", "September", "October", "November", "December",
+                ].map((m, idx) => (
+                  <SelectItem key={m} value={(idx + 1).toString()}>
+                    {m}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <div className="h-6 w-px bg-slate-200" />
+            <Select value={selectedYear} onValueChange={(val) => setSelectedYear(val || "")}>
+              <SelectTrigger className="w-[95px] border-none shadow-none focus:ring-0">
+                <SelectValue placeholder="Year" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="2024">2024</SelectItem>
+                <SelectItem value="2025">2025</SelectItem>
+                <SelectItem value="2026">2026</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
         </div>
       </div>
 
       {/* ESTABLISHMENT SELECTOR & TABS */}
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 border-b border-slate-200 pb-4">
-        <div className="flex items-center gap-2">
+      <div className="flex flex-col justify-between items-stretch gap-3 border-b border-slate-200 pb-4 lg:flex-row lg:items-center">
+        <div className="flex flex-wrap items-center gap-2">
           <Building2 className="w-4 h-4 text-slate-500" />
-          <span className="text-sm font-medium text-slate-700">Establishment:</span>
+          <span className="text-sm font-bold text-slate-800">Establishment:</span>
           <Select value={selectedEstId} onValueChange={(val) => setSelectedEstId(val || "")}>
-            <SelectTrigger className="w-[240px]">
+            <SelectTrigger className="w-[220px] sm:w-[240px]">
               <SelectValue placeholder="Select Establishment" />
             </SelectTrigger>
             <SelectContent>
@@ -375,40 +597,30 @@ export default function StatutoryCompliancePage() {
           </Button>
         </div>
 
-        {/* TAB BUTTONS */}
-        <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-lg">
-          <button
-            onClick={() => setActiveTab("overview")}
-            className={`px-3 py-1.5 text-xs font-semibold rounded-md transition ${
-              activeTab === "overview" ? "bg-white text-slate-900 shadow-sm" : "text-slate-600 hover:text-slate-900"
-            }`}
-          >
-            Returns & Submissions
-          </button>
-          <button
-            onClick={() => setActiveTab("establishments")}
-            className={`px-3 py-1.5 text-xs font-semibold rounded-md transition ${
-              activeTab === "establishments" ? "bg-white text-slate-900 shadow-sm" : "text-slate-600 hover:text-slate-900"
-            }`}
-          >
-            Establishments ({establishments?.length || 0})
-          </button>
-          <button
-            onClick={() => setActiveTab("rules")}
-            className={`px-3 py-1.5 text-xs font-semibold rounded-md transition ${
-              activeTab === "rules" ? "bg-white text-slate-900 shadow-sm" : "text-slate-600 hover:text-slate-900"
-            }`}
-          >
-            Rates & Rules
-          </button>
-          <button
-            onClick={() => setActiveTab("reconciliation")}
-            className={`px-3 py-1.5 text-xs font-semibold rounded-md transition ${
-              activeTab === "reconciliation" ? "bg-white text-slate-900 shadow-sm" : "text-slate-600 hover:text-slate-900"
-            }`}
-          >
-            Reconciliation & Audit
-          </button>
+        {/* TAB BUTTONS — active tab white-on-rounded; horizontal scroll on mobile */}
+        <div className="w-full overflow-x-auto lg:min-w-0 lg:flex-1">
+          <div className="flex min-w-max items-center gap-1 rounded-2xl bg-slate-100 p-1.5 lg:w-full lg:min-w-0">
+            {(
+              [
+                { key: "overview", label: "Returns & Submissions" },
+                { key: "challans", label: "Challans & Calc" },
+                { key: "reports", label: "Reports" },
+                { key: "establishments", label: `Establishments (${establishments?.length || 0})` },
+                { key: "rules", label: "Rates & Rules" },
+                { key: "reconciliation", label: "Reconciliation & Audit" },
+              ] as const
+            ).map((tab) => (
+              <button
+                key={tab.key}
+                onClick={() => setActiveTab(tab.key)}
+                className={`whitespace-normal rounded-xl px-3.5 py-2 text-xs font-semibold leading-tight transition sm:text-sm ${
+                  activeTab === tab.key ? "bg-white text-slate-900 shadow-sm" : "text-slate-600 hover:text-slate-900"
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
         </div>
       </div>
 
@@ -471,6 +683,41 @@ export default function StatutoryCompliancePage() {
               >
                 <FileSpreadsheet className="w-4 h-4 mr-2 text-primary" />
                 ECR Salary Sheet (.csv)
+              </Button>
+
+              {/* STATUTORY REGISTER OF WAGES (EXCEL) — mirrors the business payroll template */}
+              <Button
+                variant="outline"
+                className="border-slate-300 text-slate-700 hover:bg-slate-50 cursor-pointer"
+                onClick={async () => {
+                  try {
+                    const res = await payrollApi.getSalaryRegisterXlsx(Number(selectedMonth), Number(selectedYear));
+                    const url = window.URL.createObjectURL(new Blob([res.data], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }));
+                    const link = document.createElement("a");
+                    const monthName = MONTH_LABELS[Number(selectedMonth) - 1] || selectedMonth;
+                    link.href = url;
+                    link.setAttribute("download", `Payroll_Register_${monthName}_${selectedYear}.xlsx`);
+                    document.body.appendChild(link);
+                    link.click();
+                    link.remove();
+                    window.URL.revokeObjectURL(url);
+                  } catch (err: any) {
+                    let msg = "No payroll records found for this period. Please process payroll first.";
+                    if (err.response?.data instanceof Blob) {
+                      try {
+                        const text = await err.response.data.text();
+                        const parsed = JSON.parse(text);
+                        if (parsed.message) msg = parsed.message;
+                      } catch {}
+                    } else if (err.response?.data?.message) {
+                      msg = err.response.data.message;
+                    }
+                    alert(msg);
+                  }
+                }}
+              >
+                <FileSpreadsheet className="w-4 h-4 mr-2 text-primary" />
+                Register (Excel)
               </Button>
 
               <Button
@@ -642,6 +889,546 @@ export default function StatutoryCompliancePage() {
           </Card>
         </div>
       )}
+
+      {/* TAB 1.5: CHALLANS & CALCULATION (v3.10.0) */}
+      {activeTab === "challans" && (() => {
+        const preview = challanPreviewMutation.data as any;
+        const pf = preview?.pf;
+        const esic = preview?.esic;
+        const inr = (n: number | null | undefined) =>
+          n === null || n === undefined ? "—" : `₹${Number(n).toLocaleString("en-IN")}`;
+        const monthLabel = new Date(parseInt(selectedYear), parseInt(selectedMonth) - 1, 1).toLocaleDateString(
+          "en-IN",
+          { month: "long", year: "numeric" }
+        );
+
+        return (
+          <div className="space-y-6">
+            {/* v3.18.0 — EMPLOYER CHALLAN WORKBOOKS (Excel downloads) */}
+            <div className={twoCol}>
+              <SectionCard
+                title="PF Challan"
+                subtitle={`${monthLabel} · ${selectedEstName || "no establishment selected"}`}
+                icon={Building2}
+              >
+                <p className="text-xs leading-relaxed text-slate-500">
+                  EE 12% + ER 12% + EPS 8.33% + EDLI + admin — remittance summary + ECR rows, keyed to
+                  this month's payroll. Use the establishment selector above to scope the workbook.
+                </p>
+                <div className="mt-3 flex flex-wrap items-center gap-2">
+                  <button
+                    className={btn.outline}
+                    onClick={() => downloadChallanWorkbook("pf")}
+                    disabled={challanDownloading !== null}
+                  >
+                    {challanDownloading === "pf" ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <FileSpreadsheet className="h-4 w-4 text-indigo-600" />
+                    )}
+                    PF Challan (Excel)
+                  </button>
+                  <span className="text-[11px] text-slate-400">PF-Challan-{MONTH_LABELS[parseInt(selectedMonth) - 1]}-{selectedYear}.xlsx</span>
+                </div>
+              </SectionCard>
+
+              <SectionCard
+                title="ESIC Challan"
+                subtitle={`${monthLabel} · ${selectedEstName || "no establishment selected"}`}
+                icon={ShieldCheck}
+              >
+                <p className="text-xs leading-relaxed text-slate-500">
+                  EE 0.75% + ER 3.25% of gross ≤ ₹21,000 — contribution summary for every insured person
+                  on payroll this month.
+                </p>
+                <div className="mt-3 flex flex-wrap items-center gap-2">
+                  <button
+                    className={btn.outline}
+                    onClick={() => downloadChallanWorkbook("esi")}
+                    disabled={challanDownloading !== null}
+                  >
+                    {challanDownloading === "esi" ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <FileSpreadsheet className="h-4 w-4 text-emerald-600" />
+                    )}
+                    ESIC Challan (Excel)
+                  </button>
+                  <span className="text-[11px] text-slate-400">ESIC-Challan-{MONTH_LABELS[parseInt(selectedMonth) - 1]}-{selectedYear}.xlsx</span>
+                </div>
+              </SectionCard>
+            </div>
+
+            {/* GENERATE BAR */}
+            <div className="flex flex-wrap items-center justify-between gap-3 p-4 bg-slate-50 rounded-xl border border-slate-200">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-800">
+                  Filing-Ready Challans ({monthLabel})
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  A/c-wise EPFO challan and ESIC challan computed from this month's payroll — key these
+                  amounts straight into the EPFO / ESIC portal payment screens.
+                </p>
+              </div>
+              <Button
+                variant="default"
+                className="bg-indigo-600 hover:bg-indigo-700 text-white"
+                onClick={() => challanPreviewMutation.mutate()}
+                disabled={challanPreviewMutation.isPending || !selectedEstId}
+              >
+                {challanPreviewMutation.isPending ? (
+                  <Loader2 className="w-4 h-4 mr-2 animate-spin" />
+                ) : (
+                  <ReceiptText className="w-4 h-4 mr-2" />
+                )}
+                Generate Challan Preview
+              </Button>
+            </div>
+
+            {!preview ? (
+              <Card className="rounded-xl border border-slate-200 shadow-sm">
+                <CardContent className="py-14 text-center">
+                  <ReceiptText className="w-10 h-10 mx-auto text-slate-300 mb-3" />
+                  <p className="text-sm text-slate-500 font-medium">No challan generated yet</p>
+                  <p className="text-xs text-slate-400 mt-1 max-w-md mx-auto">
+                    Pick the month and establishment above, then click "Generate Challan Preview". The
+                    breakdown reuses the exact same calculators as the official ECR files, so the challan
+                    always matches what you upload.
+                  </p>
+                </CardContent>
+              </Card>
+            ) : (
+              <>
+                {/* PF CHALLAN */}
+                <Card className="rounded-xl border border-indigo-200 overflow-hidden shadow-sm">
+                  <CardHeader className="bg-indigo-50/60 border-b border-indigo-100 py-4 px-6 flex flex-row items-center justify-between">
+                    <div>
+                      <CardTitle className="text-base font-bold text-indigo-950 flex items-center gap-2">
+                        <Building2 className="w-4 h-4 text-indigo-600" /> EPFO Challan — A/c-wise Breakup
+                      </CardTitle>
+                      <p className="text-xs text-indigo-700/70 mt-0.5">
+                        {pf?.establishmentName} · Code {pf?.establishmentCode || "—"}
+                        {pf?.extensionCode ? ` · Ext ${pf.extensionCode}` : ""} · {pf?.memberCount} members
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <Badge className="bg-white text-indigo-800 border-indigo-200 border">
+                        <Clock className="w-3 h-3 mr-1" /> Due {pf?.dueDate ? new Date(pf.dueDate).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" }) : "—"}
+                      </Badge>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="bg-white text-indigo-700 border-indigo-200 hover:bg-indigo-50"
+                        onClick={() =>
+                          downloadCsv(`EPFO_challan_${selectedMonth}_${selectedYear}.csv`, [
+                            ["EPFO Challan (A/c-wise breakup)", pf?.establishmentName || ""],
+                            ["Establishment Code", pf?.establishmentCode || ""],
+                            ["Month", `${selectedMonth}/${selectedYear}`],
+                            ["Due Date", pf?.dueDate || ""],
+                            ["Members", pf?.memberCount ?? 0],
+                            [],
+                            ["A/c No", "Description", "Calculation Basis", "Amount (INR)"],
+                            ...(pf?.accounts || []).map((a: any) => [a.accountNo, a.label, a.basis, a.amount]),
+                            ["", "", "Total Remittance", pf?.grandTotal ?? 0],
+                          ])
+                        }
+                      >
+                        <Download className="w-3.5 h-3.5 mr-1" /> CSV
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="bg-white text-slate-600 border-slate-200 hover:bg-slate-50"
+                        onClick={() => window.print()}
+                      >
+                        <Printer className="w-3.5 h-3.5 mr-1" /> Print
+                      </Button>
+                    </div>
+                  </CardHeader>
+                  <CardContent className="p-0">
+                    <Table>
+                      <TableHeader>
+                        <TableRow className="bg-slate-50/60">
+                          <TableHead className="w-24">A/c No</TableHead>
+                          <TableHead>Description</TableHead>
+                          <TableHead>Calculation Basis</TableHead>
+                          <TableHead className="text-right">Amount</TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {(pf?.accounts || []).map((a: any) => (
+                          <TableRow key={a.accountNo}>
+                            <TableCell className="font-mono text-xs font-bold text-indigo-700">{a.accountNo}</TableCell>
+                            <TableCell className="font-medium text-slate-800">{a.label}</TableCell>
+                            <TableCell className="text-xs text-slate-500">{a.basis}</TableCell>
+                            <TableCell className="text-right font-mono font-semibold text-slate-900">{inr(a.amount)}</TableCell>
+                          </TableRow>
+                        ))}
+                        <TableRow className="bg-indigo-50/50 border-t-2 border-indigo-200">
+                          <TableCell colSpan={3} className="font-bold text-indigo-950">
+                            Total Remittance ({pf?.memberCount} members
+                            {pf?.excludedCount > 0 ? `, ${pf.excludedCount} excluded — see notes below` : ""})
+                          </TableCell>
+                          <TableCell className="text-right font-bold text-indigo-950 font-mono">{inr(pf?.grandTotal)}</TableCell>
+                        </TableRow>
+                      </TableBody>
+                    </Table>
+                    {pf?.excludedCount > 0 && (
+                      <div className="px-6 py-3 bg-amber-50 border-t border-amber-100 text-xs text-amber-800">
+                        <AlertCircle className="w-3.5 h-3.5 inline mr-1 -mt-0.5" />
+                        {pf.excludedCount} employee(s) are not in this challan — no UAN configured. Add UANs
+                        under Employees → Statutory Compliance, then regenerate.
+                      </div>
+                    )}
+                  </CardContent>
+                </Card>
+
+                {/* ESIC CHALLAN */}
+                <Card className="rounded-xl border border-emerald-200 overflow-hidden shadow-sm">
+                  <CardHeader className="bg-emerald-50/60 border-b border-emerald-100 py-4 px-6 flex flex-row items-center justify-between">
+                    <div>
+                      <CardTitle className="text-base font-bold text-emerald-950 flex items-center gap-2">
+                        <ShieldCheck className="w-4 h-4 text-emerald-600" /> ESIC Challan — Contribution Summary
+                      </CardTitle>
+                      <p className="text-xs text-emerald-700/70 mt-0.5">
+                        {esic?.establishmentName} · Employer Code {esic?.employerCode || "—"} · {esic?.ipCount} insured
+                        persons · Total wages {inr(esic?.totalWages)}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <Badge className="bg-white text-emerald-800 border border-emerald-200">
+                        <Clock className="w-3 h-3 mr-1" /> Due {esic?.dueDate ? new Date(esic.dueDate).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" }) : "—"}
+                      </Badge>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="bg-white text-emerald-700 border-emerald-200 hover:bg-emerald-50"
+                        onClick={() =>
+                          downloadCsv(`ESIC_challan_${selectedMonth}_${selectedYear}.csv`, [
+                            ["ESIC Challan (contribution summary)", esic?.establishmentName || ""],
+                            ["Employer Code", esic?.employerCode || ""],
+                            ["Month", `${selectedMonth}/${selectedYear}`],
+                            ["Due Date", esic?.dueDate || ""],
+                            ["Insured Persons", esic?.ipCount ?? 0],
+                            ["Total Monthly Wages", esic?.totalWages ?? 0],
+                            [],
+                            ["Component", "Amount (INR)"],
+                            ...(esic?.lines || []).map((l: any) => [l.label, l.amount]),
+                            ["Total Contribution", esic?.grandTotal ?? 0],
+                          ])
+                        }
+                      >
+                        <Download className="w-3.5 h-3.5 mr-1" /> CSV
+                      </Button>
+                    </div>
+                  </CardHeader>
+                  <CardContent className="p-0">
+                    <Table>
+                      <TableHeader>
+                        <TableRow className="bg-slate-50/60">
+                          <TableHead>Component</TableHead>
+                          <TableHead className="text-right">Amount</TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {(esic?.lines || []).map((l: any) => (
+                          <TableRow key={l.label}>
+                            <TableCell className="font-medium text-slate-800">{l.label}</TableCell>
+                            <TableCell className="text-right font-mono font-semibold text-slate-900">{inr(l.amount)}</TableCell>
+                          </TableRow>
+                        ))}
+                        <TableRow className="bg-emerald-50/50 border-t-2 border-emerald-200">
+                          <TableCell className="font-bold text-emerald-950">
+                            Total Contribution
+                            {esic?.excludedCount > 0 ? ` (${esic.excludedCount} excluded — gross above ₹21,000 ceiling or no IP number)` : ""}
+                          </TableCell>
+                          <TableCell className="text-right font-bold text-emerald-950 font-mono">{inr(esic?.grandTotal)}</TableCell>
+                        </TableRow>
+                      </TableBody>
+                    </Table>
+                  </CardContent>
+                </Card>
+
+                {/* PER-EMPLOYEE CALCULATION DETAILS */}
+                <Card className="rounded-xl border border-slate-200 overflow-hidden shadow-sm">
+                  <CardHeader className="bg-white border-b border-slate-100 py-4 px-6 flex flex-row items-center justify-between">
+                    <div>
+                      <CardTitle className="text-base font-semibold text-slate-800">
+                        Employee Calculation Details — how every rupee was computed
+                      </CardTitle>
+                      <p className="text-xs text-slate-500 mt-0.5">
+                        Same engine as the official ECR files. Wage heads, rates, caps and exemption notes for each employee.
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="text-indigo-700 border-indigo-200 hover:bg-indigo-50"
+                        onClick={() =>
+                          downloadCsv(`PF_calculation_details_${selectedMonth}_${selectedYear}.csv`, [
+                            ["Emp Code", "Name", "UAN", "Gross ₹", "Basic ₹", "EPF Wage ₹", "EPS Wage ₹", "EDLI Wage ₹", "EE 12% ₹", "EPS 8.33% ₹", "ER Diff ₹", "EDLI ₹", "Notes"],
+                            ...(pf?.members || [])
+                              .filter((m: any) => m.included)
+                              .map((m: any) => [
+                                m.employeeCode || "", m.name, m.uan || "", m.grossSalary, m.basicPay, m.epfWage, m.epsWage, m.edliWage,
+                                m.eeEpfShare, m.erEpsShare, m.erEpfDiff, m.edliCharge, (m.notes || []).join("; "),
+                              ]),
+                          ])
+                        }
+                      >
+                        <Download className="w-3.5 h-3.5 mr-1" /> PF CSV
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="text-emerald-700 border-emerald-200 hover:bg-emerald-50"
+                        onClick={() =>
+                          downloadCsv(`ESIC_calculation_details_${selectedMonth}_${selectedYear}.csv`, [
+                            ["Emp Code", "Name", "IP Number", "Gross ₹", "ESIC Wage ₹", "EE 0.75% ₹", "ER 3.25% ₹", "Included", "Notes"],
+                            ...(esic?.members || []).map((m: any) => [
+                              m.employeeCode || "", m.name, m.ipNumber || "", m.grossSalary, m.esicWage ?? "",
+                              m.eeContribution ?? "", m.erContribution ?? "", m.included ? "Yes" : "No", (m.notes || []).join("; "),
+                            ]),
+                          ])
+                        }
+                      >
+                        <Download className="w-3.5 h-3.5 mr-1" /> ESIC CSV
+                      </Button>
+                    </div>
+                  </CardHeader>
+                  <CardContent className="p-0 space-y-6">
+                    {/* PF TABLE */}
+                    <div>
+                      <div className="px-6 py-2 bg-indigo-50/40 text-xs font-bold text-indigo-800 uppercase tracking-wide">
+                        EPF — per member
+                      </div>
+                      <Table>
+                        <TableHeader>
+                          <TableRow>
+                            <TableHead>Employee</TableHead>
+                            <TableHead>UAN</TableHead>
+                            <TableHead className="text-right">Gross</TableHead>
+                            <TableHead className="text-right">PF Wage</TableHead>
+                            <TableHead className="text-right">EE 12%</TableHead>
+                            <TableHead className="text-right">EPS 8.33%</TableHead>
+                            <TableHead className="text-right">ER Diff</TableHead>
+                            <TableHead className="text-right">EDLI</TableHead>
+                            <TableHead>Notes</TableHead>
+                          </TableRow>
+                        </TableHeader>
+                        <TableBody>
+                          {(pf?.members || [])
+                            .filter((m: any) => m.included)
+                            .map((m: any, i: number) => (
+                              <TableRow key={`pf-${i}`}>
+                                <TableCell>
+                                  <span className="font-medium text-slate-800">{m.name}</span>
+                                  {m.employeeCode && <span className="text-xs text-slate-400 ml-1">({m.employeeCode})</span>}
+                                </TableCell>
+                                <TableCell className="font-mono text-xs">{m.uan}</TableCell>
+                                <TableCell className="text-right font-mono text-xs">{inr(m.grossSalary)}</TableCell>
+                                <TableCell className="text-right font-mono text-xs">{inr(m.epfWage)}</TableCell>
+                                <TableCell className="text-right font-mono text-xs">{inr(m.eeEpfShare)}</TableCell>
+                                <TableCell className="text-right font-mono text-xs">{inr(m.erEpsShare)}</TableCell>
+                                <TableCell className="text-right font-mono text-xs">{inr(m.erEpfDiff)}</TableCell>
+                                <TableCell className="text-right font-mono text-xs">{inr(m.edliCharge)}</TableCell>
+                                <TableCell className="text-xs text-slate-500 max-w-[180px]">
+                                  {(m.notes || []).join("; ") || "—"}
+                                </TableCell>
+                              </TableRow>
+                            ))}
+                          {(pf?.members || []).filter((m: any) => m.included).length === 0 && (
+                            <TableRow>
+                              <TableCell colSpan={9} className="text-center py-6 text-slate-400 text-sm">
+                                No members with UAN found for this month.
+                              </TableCell>
+                            </TableRow>
+                          )}
+                        </TableBody>
+                      </Table>
+                    </div>
+                    {/* ESIC TABLE */}
+                    <div>
+                      <div className="px-6 py-2 bg-emerald-50/40 text-xs font-bold text-emerald-800 uppercase tracking-wide">
+                        ESIC — per insured person
+                      </div>
+                      <Table>
+                        <TableHeader>
+                          <TableRow>
+                            <TableHead>Employee</TableHead>
+                            <TableHead>IP Number</TableHead>
+                            <TableHead className="text-right">Gross</TableHead>
+                            <TableHead className="text-right">ESIC Wage</TableHead>
+                            <TableHead className="text-right">EE 0.75%</TableHead>
+                            <TableHead className="text-right">ER 3.25%</TableHead>
+                            <TableHead>Status</TableHead>
+                            <TableHead>Notes</TableHead>
+                          </TableRow>
+                        </TableHeader>
+                        <TableBody>
+                          {(esic?.members || []).map((m: any, i: number) => (
+                            <TableRow key={`esic-${i}`}>
+                              <TableCell>
+                                <span className="font-medium text-slate-800">{m.name}</span>
+                                {m.employeeCode && <span className="text-xs text-slate-400 ml-1">({m.employeeCode})</span>}
+                              </TableCell>
+                              <TableCell className="font-mono text-xs">{m.ipNumber || "—"}</TableCell>
+                              <TableCell className="text-right font-mono text-xs">{inr(m.grossSalary)}</TableCell>
+                              <TableCell className="text-right font-mono text-xs">{inr(m.esicWage)}</TableCell>
+                              <TableCell className="text-right font-mono text-xs">{inr(m.eeContribution)}</TableCell>
+                              <TableCell className="text-right font-mono text-xs">{inr(m.erContribution)}</TableCell>
+                              <TableCell>
+                                {m.included ? (
+                                  <Badge className="bg-emerald-50 text-emerald-700 border-emerald-200">Filed</Badge>
+                                ) : (
+                                  <Badge className="bg-slate-100 text-slate-600 border-slate-200">Excluded</Badge>
+                                )}
+                              </TableCell>
+                              <TableCell className="text-xs text-slate-500 max-w-[200px]">
+                                {(m.notes || []).join("; ") || "—"}
+                              </TableCell>
+                            </TableRow>
+                          ))}
+                          {(esic?.members || []).length === 0 && (
+                            <TableRow>
+                              <TableCell colSpan={8} className="text-center py-6 text-slate-400 text-sm">
+                                No ESIC members found for this month.
+                              </TableCell>
+                            </TableRow>
+                          )}
+                        </TableBody>
+                      </Table>
+                    </div>
+                  </CardContent>
+                </Card>
+
+                {/* RULES USED */}
+                <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-600 leading-relaxed">
+                  <span className="font-semibold text-slate-800">Rules applied this month: </span>
+                  PF wage ceiling ₹25,000 (w.e.f. 17 Sep 2026) · EPS max ₹2,083/member ·
+                  EDLI {((preview?.rates?.EDLI ?? 0.005) * 100).toFixed(2)}% · EPF Admin {(preview?.rates?.EPF_ADMIN ?? 0.005) * 100}% (min ₹500) ·
+                  ESIC ceiling ₹21,000 gross (₹25,000 for PwD) · ESIC employee share exempt if daily wage ≤ ₹176.
+                  Contribution for a month is due by the 15th of the following month.
+                </div>
+              </>
+            )}
+          </div>
+        );
+      })()}
+
+      {/* TAB 1.7: STATUTORY REPORTS (v3.11.0) — audience-grouped */}
+      {activeTab === "reports" && (() => {
+        const year = parseInt(selectedYear);
+        const { data: summary, isLoading, refetch } = useQuery({
+          queryKey: ["statutoryReportsSummary", selectedEstId, year],
+          queryFn: () => payrollApi.statutoryReportsSummary({ establishmentId: selectedEstId, year }),
+          enabled: !!selectedEstId,
+        });
+        const inr = (n: number) => `₹${Number(n || 0).toLocaleString("en-IN")}`;
+        const M = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+        return (
+          <div className="space-y-6">
+            <div className="flex flex-wrap items-center justify-between gap-3 p-4 bg-slate-50 rounded-xl border border-slate-200">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-800">Statutory Reports — {year}</h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Grouped for their audience — <b>Management</b>: who is covered (employee counts);
+                  <b> Finance</b>: what was contributed (EE/ER financials); <b>Operations</b>: filing follow-up (challan due dates).
+                </p>
+              </div>
+              <Button size="sm" variant="outline" onClick={() => refetch()}>
+                <RefreshCw className="w-3.5 h-3.5 mr-1" /> Refresh
+              </Button>
+            </div>
+            {!summary ? (
+              <Card className="rounded-xl border border-slate-200 shadow-sm">
+                <CardContent className="py-12 text-center text-sm text-slate-400">
+                  {isLoading ? <Loader2 className="w-6 h-6 mx-auto animate-spin mb-2" /> : "No report data. Run payroll + statutory calculation snapshots first."}
+                </CardContent>
+              </Card>
+            ) : (
+              <>
+                {/* MANAGEMENT VIEW — coverage */}
+                <Card className="rounded-xl border border-slate-200 overflow-hidden shadow-sm">
+                  <CardHeader className="bg-white border-b border-slate-100 py-4 px-6">
+                    <CardTitle className="text-base font-semibold text-slate-800">
+                      Management — Employee Coverage ({summary.establishmentName})
+                    </CardTitle>
+                    <p className="text-xs text-slate-500">Number of employees covered under PF and ESIC per month.</p>
+                  </CardHeader>
+                  <CardContent className="p-0 overflow-x-auto">
+                    <Table>
+                      <TableHeader>
+                        <TableRow className="bg-slate-50/60">
+                          <TableHead>Month</TableHead>
+                          <TableHead className="text-right">PF Members</TableHead>
+                          <TableHead className="text-right">ESIC Insured Persons</TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {summary.months.filter((m: any) => m.pf.members > 0 || m.esic.members > 0).map((m: any) => (
+                          <TableRow key={m.month}>
+                            <TableCell className="font-medium">{M[m.month - 1]}</TableCell>
+                            <TableCell className="text-right font-mono">{m.pf.members}</TableCell>
+                            <TableCell className="text-right font-mono">{m.esic.members}</TableCell>
+                          </TableRow>
+                        ))}
+                        {summary.months.every((m: any) => m.pf.members === 0 && m.esic.members === 0) && (
+                          <TableRow><TableCell colSpan={3} className="text-center py-6 text-slate-400 text-sm">No statutory snapshots recorded for {year} yet.</TableCell></TableRow>
+                        )}
+                      </TableBody>
+                    </Table>
+                  </CardContent>
+                </Card>
+                {/* FINANCE VIEW — contributions */}
+                <Card className="rounded-xl border border-slate-200 overflow-hidden shadow-sm">
+                  <CardHeader className="bg-white border-b border-slate-100 py-4 px-6">
+                    <CardTitle className="text-base font-semibold text-slate-800">Finance — Monthly Contributions (EE vs ER)</CardTitle>
+                    <p className="text-xs text-slate-500">
+                      Year totals: PF EE {inr(summary.totals.pfEe)} · PF ER {inr(summary.totals.pfEr)} · EDLI {inr(summary.totals.edli)} · ESIC EE {inr(summary.totals.esicEe)} · ESIC ER {inr(summary.totals.esicEr)}
+                    </p>
+                  </CardHeader>
+                  <CardContent className="p-0 overflow-x-auto">
+                    <Table>
+                      <TableHeader>
+                        <TableRow className="bg-slate-50/60">
+                          <TableHead>Month</TableHead>
+                          <TableHead className="text-right">PF Employee (EE)</TableHead>
+                          <TableHead className="text-right">PF Employer (ER)</TableHead>
+                          <TableHead className="text-right">EDLI</TableHead>
+                          <TableHead className="text-right">ESIC EE</TableHead>
+                          <TableHead className="text-right">ESIC ER</TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {summary.months.filter((m: any) => m.pf.ee > 0 || m.esic.ee > 0).map((m: any) => (
+                          <TableRow key={m.month}>
+                            <TableCell className="font-medium">{M[m.month - 1]}</TableCell>
+                            <TableCell className="text-right font-mono">{inr(m.pf.ee)}</TableCell>
+                            <TableCell className="text-right font-mono">{inr(m.pf.er)}</TableCell>
+                            <TableCell className="text-right font-mono">{inr(m.pf.edli)}</TableCell>
+                            <TableCell className="text-right font-mono">{inr(m.esic.ee)}</TableCell>
+                            <TableCell className="text-right font-mono">{inr(m.esic.er)}</TableCell>
+                          </TableRow>
+                        ))}
+                        {summary.months.every((m: any) => m.pf.ee === 0 && m.esic.ee === 0) && (
+                          <TableRow><TableCell colSpan={6} className="text-center py-6 text-slate-400 text-sm">No contribution snapshots recorded for {year} yet.</TableCell></TableRow>
+                        )}
+                      </TableBody>
+                    </Table>
+                  </CardContent>
+                </Card>
+                <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-600">
+                  <b>Operations view:</b> filing deadlines and challan status live in the{" "}
+                  <button className="text-indigo-700 underline" onClick={() => setActiveTab("overview")}>Returns & Submissions</button> and{" "}
+                  <button className="text-indigo-700 underline" onClick={() => setActiveTab("challans")}>Challans & Calc</button> tabs (due date: 15th of the following month).
+                </div>
+              </>
+            )}
+          </div>
+        );
+      })()}
 
       {/* TAB 2: ESTABLISHMENTS */}
       {activeTab === "establishments" && (

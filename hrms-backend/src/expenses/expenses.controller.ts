@@ -12,6 +12,7 @@ import {
   UseGuards,
   UseInterceptors,
 } from '@nestjs/common';
+import { RequirePlanModule } from '../platform/subscriptions/guards/module-entitlement.guard';
 import { FileInterceptor } from '@nestjs/platform-express';
 import type { Response as ExpressResponse } from 'express';
 import { AuthGuard } from '../auth/auth.guard';
@@ -29,6 +30,7 @@ import {
  * listing and monthly reports (JSON + CSV).
  */
 @Controller('expenses')
+@RequirePlanModule('expenses')
 @UseGuards(AuthGuard, PermissionsGuard)
 export class ExpensesController {
   constructor(private readonly expenses: ExpensesService) {}

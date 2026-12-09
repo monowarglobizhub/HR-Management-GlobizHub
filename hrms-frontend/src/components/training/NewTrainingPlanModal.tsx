@@ -39,6 +39,8 @@ import {
 } from "lucide-react";
 import api from "@/lib/api";
 import { useToast } from "@/components/ToastProvider";
+import { btn } from "@/components/ui/kit";
+import { cn } from "@/lib/utils";
 
 interface NewTrainingPlanModalProps {
   isOpen: boolean;
@@ -281,14 +283,14 @@ export default function NewTrainingPlanModal({
         <DialogHeader className="p-5 pb-3 border-b bg-muted/20">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-3">
-              <div className="p-2.5 rounded-xl bg-primary/10 text-primary border border-primary/20">
-                <Sparkles className="w-5 h-5" />
-              </div>
+              <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-indigo-100 bg-indigo-50 text-indigo-600">
+                <Sparkles className="h-5 w-5" />
+              </span>
               <div>
-                <DialogTitle className="text-xl font-bold tracking-tight text-foreground">
+                <DialogTitle className="text-lg font-bold tracking-tight text-slate-900">
                   Create Training & Career Development Plan
                 </DialogTitle>
-                <p className="text-xs text-muted-foreground mt-0.5">
+                <p className="text-xs text-slate-500 mt-0.5">
                   Industry-independent workforce competency, schedule, budget, and governed promotion readiness.
                 </p>
               </div>
@@ -856,7 +858,7 @@ export default function NewTrainingPlanModal({
             variant="outline"
             onClick={onClose}
             disabled={loading}
-            className="text-xs h-9"
+            className={btn.outline}
           >
             Cancel
           </Button>
@@ -868,7 +870,7 @@ export default function NewTrainingPlanModal({
                 variant="outline"
                 onClick={handleBack}
                 disabled={loading}
-                className="gap-1.5 text-xs h-9"
+                className={btn.outline}
               >
                 <ArrowLeft className="w-3.5 h-3.5" />
                 Previous
@@ -879,7 +881,7 @@ export default function NewTrainingPlanModal({
               <Button
                 type="button"
                 onClick={handleNext}
-                className="gap-1.5 text-xs h-9"
+                className={btn.primary}
               >
                 Next Step
                 <ArrowRight className="w-3.5 h-3.5" />
@@ -889,7 +891,7 @@ export default function NewTrainingPlanModal({
                 type="button"
                 onClick={handleSubmit}
                 disabled={loading}
-                className="gap-2 text-xs h-9 font-semibold bg-primary"
+                className={cn(btn.primary, "font-semibold")}
               >
                 {loading && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                 <Sparkles className="w-3.5 h-3.5" />

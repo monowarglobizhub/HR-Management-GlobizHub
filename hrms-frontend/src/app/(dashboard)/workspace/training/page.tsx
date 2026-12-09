@@ -38,9 +38,35 @@ import {
   FileCheck2,
   Star,
   ShieldAlert,
+  CalendarClock,
+  Users,
+  Gauge,
+  Wallet,
+  UserPlus,
 } from "lucide-react";
 import api from "@/lib/api";
 import { useToast } from "@/components/ToastProvider";
+import { cn } from "@/lib/utils";
+
+// Unified UI kit + zero-dependency charts
+import {
+  btn,
+  PageHeader,
+  StatCard,
+  StatusChip,
+  SectionCard,
+  statsGrid,
+  twoCol,
+} from "@/components/ui/kit";
+import {
+  HBars,
+  DonutChart,
+  AreaTrend,
+  ProgressBar,
+  inrFmt,
+  compact,
+} from "@/components/ui/charts";
+import { EmptyState } from "@/components/ui/empty-state";
 
 // Modals
 import NewTrainingPlanModal from "@/components/training/NewTrainingPlanModal";
@@ -57,6 +83,55 @@ import NewAssessmentModal from "@/components/training/NewAssessmentModal";
 import GradeAssessmentModal from "@/components/training/GradeAssessmentModal";
 import NewCertificateModal from "@/components/training/NewCertificateModal";
 import NewCategoryModal from "@/components/training/NewCategoryModal";
+import QuickEnrollModal from "@/components/training/QuickEnrollModal";
+
+// ── Shared status pill mapping (SCHEDULED / IN_PROGRESS / COMPLETED / ...) ──
+const STATUS_CHIP_TONES: Record<string, string> = {
+  SCHEDULED: "info",
+  IN_PROGRESS: "violet",
+  ONGOING: "violet",
+  COMPLETED: "success",
+  CANCELLED: "danger",
+  RESCHEDULED: "warning",
+  DRAFT: "neutral",
+  PENDING_APPROVAL: "warning",
+  APPROVED: "info",
+  REJECTED: "danger",
+  ENROLLED: "info",
+  DROPPED: "danger",
+  FAILED: "danger",
+  PENDING: "warning",
+  PASSED: "success",
+};
+
+const STATUS_LABELS: Record<string, string> = {
+  PENDING_APPROVAL: "Pending Approval",
+  IN_PROGRESS: "In Progress",
+};
+
+function StatusPill({ status }: { status: string }) {
+  return (
+    <StatusChip tone={STATUS_CHIP_TONES[status] || "neutral"}>
+      {STATUS_LABELS[status] || status.replace(/_/g, " ")}
+    </StatusChip>
+  );
+}
+
+// Proficiency 1-4 (BEGINNER → EXPERT) chip tones for the skill matrix
+const LEVEL_META: Record<number, { label: string; tone: string }> = {
+  1: { label: "Beginner", tone: "warning" },
+  2: { label: "Intermediate", tone: "info" },
+  3: { label: "Advanced", tone: "success" },
+  4: { label: "Expert", tone: "violet" },
+};
+
+function LevelChip({ level }: { level: number | undefined }) {
+  if (!level) {
+    return <span className="text-slate-300">—</span>;
+  }
+  const meta = LEVEL_META[level] || LEVEL_META[1];
+  return <StatusChip tone={meta.tone}>{meta.label}</StatusChip>;
+}
 
 export default function TrainingModulePage() {
   const router = useRouter();
@@ -66,13 +141,14 @@ export default function TrainingModulePage() {
   const currentRole = activeRole || user?.role;
   const isHrOrAdmin = ["SUPER_ADMIN", "OWNER", "HR_HEAD", "ADMIN"].includes(currentRole);
 
-  // 4-Pillar Pipeline Navigation
-  const [activeTab, setActiveTab] = useState("initiatives");
+  // 4-Pillar Pipeline Navigation (Overview-first)
+  const [activeTab, setActiveTab] = useState("overview");
   const [loading, setLoading] = useState(true);
   const [newPlanInitialData, setNewPlanInitialData] = useState<any>(null);
 
   // Data states
   const [dashboardData, setDashboardData] = useState<any>(null);
+  const [analytics, setAnalytics] = useState<any>(null);
   const [plans, setPlans] = useState<any[]>([]);
   const [sessions, setSessions] = useState<any[]>([]);
   const [competencies, setCompetencies] = useState<any[]>([]);
@@ -127,6 +203,14 @@ export default function TrainingModulePage() {
   const [isNewCertificateOpen, setIsNewCertificateOpen] = useState(false);
   const [isNewCategoryOpen, setIsNewCategoryOpen] = useState(false);
 
+  // Quick Enroll (one-click cohort enrollment from session timeline)
+  const [quickEnrollPlan, setQuickEnrollPlan] = useState<{ id: string; title: string } | null>(null);
+  const [isQuickEnrollOpen, setIsQuickEnrollOpen] = useState(false);
+  const [busySessionId, setBusySessionId] = useState<string | null>(null);
+
+  // Skill matrix display
+  const [matrixShowAll, setMatrixShowAll] = useState(false);
+
   // Restrict access to Admin and HR roles only
   useEffect(() => {
     if (!isUserLoading && user && !isHrOrAdmin) {
@@ -148,6 +232,7 @@ export default function TrainingModulePage() {
       setLoading(true);
       const [
         dashRes,
+        analyticsRes,
         plansRes,
         sessRes,
         compsRes,
@@ -159,6 +244,7 @@ export default function TrainingModulePage() {
         myLearnRes,
       ] = await Promise.allSettled([
         api.get("/training/dashboard"),
+        api.get("/training/analytics"),
         api.get("/training/plans"),
         api.get("/training/sessions"),
         api.get("/training/competencies"),
@@ -171,6 +257,7 @@ export default function TrainingModulePage() {
       ]);
 
       if (dashRes.status === "fulfilled") setDashboardData(dashRes.value.data);
+      if (analyticsRes.status === "fulfilled") setAnalytics(analyticsRes.value.data);
       if (plansRes.status === "fulfilled") setPlans(plansRes.value.data || []);
       if (sessRes.status === "fulfilled") setSessions(sessRes.value.data || []);
       if (compsRes.status === "fulfilled") setCompetencies(compsRes.value.data || []);
@@ -231,6 +318,32 @@ export default function TrainingModulePage() {
       toast(err.response?.data?.message || "Failed to verify certificate", "error");
     } finally {
       setLoading(false);
+    }
+  };
+
+  // ── One-click flow actions ─────────────────────────────────────────────────
+  const openQuickEnroll = (planId?: string, planTitle?: string) => {
+    if (!planId) {
+      toast("This session is not linked to a plan yet.", "error");
+      return;
+    }
+    setQuickEnrollPlan({ id: planId, title: planTitle || "Training Plan" });
+    setIsQuickEnrollOpen(true);
+  };
+
+  const handleMarkSessionComplete = async (sess: any) => {
+    if (!confirm(`Mark session "${sess.title}" as COMPLETED? Attendance can still be recorded afterwards.`)) {
+      return;
+    }
+    try {
+      setBusySessionId(sess.id);
+      await api.patch(`/training/sessions/${sess.id}`, { status: "COMPLETED" });
+      toast(`Session "${sess.title}" marked as completed`, "success");
+      await loadAllData();
+    } catch (err: any) {
+      toast(err.response?.data?.message || "Failed to update session status", "error");
+    } finally {
+      setBusySessionId(null);
     }
   };
 
@@ -327,6 +440,37 @@ export default function TrainingModulePage() {
 
   const kpis = dashboardData?.kpis || {};
 
+  // ── Overview-first derived analytics ─────────────────────────────────────────
+  const ov = analytics?.stats || null;
+  const upcomingTimeline = useMemo(() => {
+    const source: any[] =
+      analytics?.upcomingSessions?.length
+        ? analytics.upcomingSessions
+        : sessions.filter(
+            (s) =>
+              new Date(s.startTime) >= new Date() &&
+              ["SCHEDULED", "IN_PROGRESS"].includes(s.status),
+          );
+    return source.slice(0, 10);
+  }, [analytics, sessions]);
+
+  const matrixEmployees = useMemo(() => {
+    const emps: any[] = analytics?.skillMatrix?.employees || [];
+    return matrixShowAll ? emps : emps.slice(0, 12);
+  }, [analytics, matrixShowAll]);
+
+  const avgSkillHBars = useMemo(() => {
+    return (analytics?.skillAverages || [])
+      .filter((s: any) => s.avgLevel !== null)
+      .map((s: any) => ({ label: s.name, value: s.avgLevel }))
+      .sort((a: any, b: any) => a.value - b.value)
+      .slice(0, 8);
+  }, [analytics]);
+
+  const needsTrainingSkills = useMemo(() => {
+    return (analytics?.skillAverages || []).filter((s: any) => s.needsTraining);
+  }, [analytics]);
+
   const getStatusBadgeVariant = (status: string) => {
     switch (status) {
       case "COMPLETED":
@@ -374,66 +518,48 @@ export default function TrainingModulePage() {
 
   return (
     <div className="p-6 max-w-7xl mx-auto space-y-6">
-      {/* Page Header */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-border pb-5">
-        <div>
-          <div className="flex items-center space-x-2.5">
-            <div className="p-2.5 rounded-xl bg-primary/10 text-primary border border-primary/20">
-              <GraduationCap className="w-6 h-6" />
-            </div>
-            <div>
-              <h1 className="text-2xl font-bold tracking-tight text-foreground flex items-center gap-2">
-                Learning Management
-                <span className="text-xs font-semibold px-2 py-0.5 rounded-full bg-secondary text-primary uppercase tracking-wider">
-                  Enterprise HRMS
-                </span>
-              </h1>
-              <p className="text-xs text-muted-foreground mt-0.5">
-                Identify skill gaps, assign training initiatives, track delivery rosters, verify credentials, and govern career promotions.
-              </p>
-            </div>
-          </div>
-        </div>
+      {/* Page Header (unified kit) */}
+      <PageHeader
+        icon={GraduationCap}
+        title="Training & Skill Development"
+        badge={
+          <StatusChip tone="info" className="uppercase tracking-wider">
+            Enterprise HRMS
+          </StatusChip>
+        }
+        description="Identify skill gaps, launch graphical training programs, track delivery sessions, verify credentials, and govern career progression."
+        actions={
+          <>
+            <button className={btn.outline} onClick={() => setIsSkillGapOpen(true)}>
+              <Sparkles className="h-3.5 w-3.5 text-indigo-600" />
+              Skill Gap Engine
+            </button>
 
-        {/* Global Action Bar */}
-        <div className="flex items-center flex-wrap gap-2.5">
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => setIsSkillGapOpen(true)}
-            className="gap-1.5 text-xs shadow-sm border-border hover:bg-muted"
-          >
-            <Sparkles className="w-3.5 h-3.5 text-primary" />
-            Skill Gap Engine
-          </Button>
+            {categories.length === 0 && (
+              <button
+                className={cn(btn.outline, "border-dashed text-indigo-600")}
+                onClick={handleSeedDefaults}
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                Seed Industry Standards
+              </button>
+            )}
 
-          {categories.length === 0 && (
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={handleSeedDefaults}
-              className="gap-1.5 text-xs border-dashed text-primary"
-            >
-              <RefreshCw className="w-3.5 h-3.5" />
-              Seed Industry Standards
-            </Button>
-          )}
+            <button className={btn.primary} onClick={() => setIsNewPlanOpen(true)}>
+              <Plus className="h-4 w-4" />
+              New Training Plan
+            </button>
+          </>
+        }
+      />
 
-          <Button
-            size="sm"
-            onClick={() => setIsNewPlanOpen(true)}
-            className="gap-1.5 text-xs shadow-sm bg-primary text-primary-foreground hover:bg-primary/90"
-          >
-            <Plus className="w-4 h-4" />
-            New Training Plan
-          </Button>
-        </div>
-      </div>
-
-      {/* Main Navigation Tabs: 4 Focused Pillars + Employee Self-Service */}
+      {/* Main Navigation Tabs: Overview + 4 Focused Pillars + Employee Self-Service */}
       <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-6">
         <div className="overflow-x-auto pb-1 -mb-1 scrollbar-none">
           <TabsList className="inline-flex h-auto w-auto min-w-full items-center justify-start gap-1 p-1 bg-muted/60 border border-border/50 rounded-xl">
+            <TabsTrigger value="overview" className="text-xs px-3.5 py-1.5 whitespace-nowrap shrink-0 font-medium">
+              Overview
+            </TabsTrigger>
             <TabsTrigger value="initiatives" className="text-xs px-3.5 py-1.5 whitespace-nowrap shrink-0 font-medium">
               1. Initiatives & Roster ({plans.length})
             </TabsTrigger>
@@ -451,6 +577,375 @@ export default function TrainingModulePage() {
             </TabsTrigger>
           </TabsList>
         </div>
+
+        {/* ======================================================== */}
+        {/* OVERVIEW: GRAPHICAL EXECUTIVE DASHBOARD (OVERVIEW-FIRST) */}
+        {/* ======================================================== */}
+        <TabsContent value="overview" className="space-y-6">
+          {!ov ? (
+            <SectionCard title="Training Analytics" subtitle="Live program, session and skill intelligence" icon={BarChart3}>
+              <EmptyState
+                icon={BarChart3}
+                title={loading ? "Loading analytics..." : "Analytics unavailable"}
+                description={
+                  loading
+                    ? "Crunching program, session and skill data."
+                    : "The analytics aggregation could not be loaded. Retry to refresh the overview."
+                }
+                actionLabel="Retry"
+                onAction={loadAllData}
+              />
+            </SectionCard>
+          ) : (
+            <>
+              {/* KPI Stat Cards */}
+              <div className={statsGrid}>
+                <StatCard
+                  label="Active Programs"
+                  value={ov.activePrograms}
+                  hint={`${kpis.scheduledPlans || 0} scheduled · ${kpis.inProgressPlans || 0} in progress`}
+                  icon={BookOpen}
+                  tone="indigo"
+                />
+                <StatCard
+                  label="Upcoming Sessions"
+                  value={ov.upcomingSessions30d}
+                  hint="Next 30 days"
+                  icon={CalendarClock}
+                  tone="violet"
+                />
+                <StatCard
+                  label="Enrollment Rate"
+                  value={`${ov.enrollmentRate}%`}
+                  hint={`${ov.seatsFilled}/${ov.totalCapacity} seats filled`}
+                  icon={UserPlus}
+                  tone="amber"
+                />
+                <StatCard
+                  label="Completion Rate"
+                  value={`${ov.completionRate}%`}
+                  hint={`${ov.completedEnrollments} of ${ov.totalEnrollments} enrollments done`}
+                  icon={CheckCircle2}
+                  tone="emerald"
+                />
+                <StatCard
+                  label="Avg Assessment Score"
+                  value={ov.avgAssessmentScore !== null ? `${ov.avgAssessmentScore}%` : "—"}
+                  hint={`${ov.assessedCount} graded exams`}
+                  icon={Gauge}
+                  tone="slate"
+                />
+                <StatCard
+                  label="Training Spend YTD"
+                  value={inrFmt(ov.spendYtd)}
+                  hint={`${inrFmt(kpis.totalPlannedBudget || 0)} budgeted (${kpis.budgetUtilization || 0}% used)`}
+                  icon={Wallet}
+                  tone="rose"
+                />
+              </div>
+
+              {/* Charts row 1: enrollment + category donut */}
+              <div className={twoCol}>
+                <SectionCard
+                  title="Enrollment by Program"
+                  subtitle="Top 8 training plans by enrolled employees"
+                  icon={Users}
+                >
+                  {analytics.enrollmentByProgram?.length > 0 ? (
+                    <HBars data={analytics.enrollmentByProgram} format={compact} />
+                  ) : (
+                    <EmptyState
+                      icon={Users}
+                      title="No enrollments yet"
+                      description="Enroll employees into a plan to populate this chart."
+                      actionLabel="Quick Enroll"
+                      onAction={() => openQuickEnroll(plans[0]?.id, plans[0]?.title)}
+                    />
+                  )}
+                </SectionCard>
+
+                <SectionCard
+                  title="Training by Category"
+                  subtitle="Session distribution across categories"
+                  icon={Layers}
+                >
+                  {analytics.categoryBreakdown?.length > 0 ? (
+                    <DonutChart
+                      data={analytics.categoryBreakdown}
+                      centerValue={String(ov.totalSessions)}
+                      centerLabel="Total Sessions"
+                    />
+                  ) : (
+                    <EmptyState
+                      icon={Layers}
+                      title="No sessions scheduled yet"
+                      description="Schedule delivery sessions to see the category mix."
+                      actionLabel="Schedule Session"
+                      onAction={() => {
+                        setActiveTab("initiatives");
+                        setInitiativesSubView("sessions");
+                      }}
+                    />
+                  )}
+                </SectionCard>
+              </div>
+
+              {/* Charts row 2: monthly trend + department participation */}
+              <div className={twoCol}>
+                <SectionCard
+                  title="Monthly Training Sessions"
+                  subtitle="Delivery cadence over the last 12 months"
+                  icon={TrendingUp}
+                >
+                  <AreaTrend data={analytics.monthlySessions || []} />
+                </SectionCard>
+
+                <SectionCard
+                  title="Department Participation"
+                  subtitle="Enrollments by department (top 8)"
+                  icon={Building}
+                >
+                  {analytics.deptParticipation?.length > 0 ? (
+                    <HBars data={analytics.deptParticipation} format={compact} />
+                  ) : (
+                    <EmptyState
+                      icon={Building}
+                      title="No department data yet"
+                      description="Enroll employees to build the participation map."
+                    />
+                  )}
+                </SectionCard>
+              </div>
+
+              {/* Charts row 3: completion + skill gap summary */}
+              <div className={twoCol}>
+                <SectionCard
+                  title="Top Programs by Completion"
+                  subtitle="Share of each cohort that finished"
+                  icon={CheckCircle2}
+                >
+                  {analytics.topProgramsCompletion?.length > 0 ? (
+                    <div className="space-y-3">
+                      {analytics.topProgramsCompletion.map(
+                        (p: { label: string; value: number; enrolled: number; completed: number }, i: number) => (
+                          <div key={i} className="space-y-1">
+                            <div className="flex items-center justify-between gap-2 text-xs">
+                              <span className="min-w-0 truncate font-medium text-slate-600" title={p.label}>
+                                {p.label}
+                              </span>
+                              <span className="shrink-0 font-semibold tabular-nums text-slate-700">
+                                {p.value}%
+                                <span className="ml-1 font-normal text-slate-400">
+                                  ({p.completed}/{p.enrolled})
+                                </span>
+                              </span>
+                            </div>
+                            <ProgressBar
+                              value={p.value}
+                              tone={p.value >= 75 ? "emerald" : p.value >= 40 ? "indigo" : "amber"}
+                            />
+                          </div>
+                        ),
+                      )}
+                    </div>
+                  ) : (
+                    <EmptyState
+                      icon={CheckCircle2}
+                      title="No completion data yet"
+                      description="Mark enrollments complete to rank programs."
+                    />
+                  )}
+                </SectionCard>
+
+                <SectionCard
+                  title="Skill Gap Summary"
+                  subtitle="Skills averaging below Advanced (3.0) need training"
+                  icon={Target}
+                  actions={
+                    <>
+                      <button className={btn.ghost} onClick={() => setIsAssessEmployeeOpen(true)}>
+                        <UserCheck className="h-3.5 w-3.5 text-emerald-600" />
+                        Assess
+                      </button>
+                      <button className={btn.outline} onClick={() => setActiveTab("gaps")}>
+                        Skill Matrix
+                        <ArrowRight className="h-3.5 w-3.5" />
+                      </button>
+                    </>
+                  }
+                >
+                  {needsTrainingSkills.length === 0 ? (
+                    <EmptyState
+                      icon={CheckCircle2}
+                      title="No critical skill gaps"
+                      description="All assessed skills average at Advanced level or above. Keep building depth."
+                    />
+                  ) : (
+                    <div className="space-y-4">
+                      <div className="flex flex-wrap gap-1.5">
+                        {needsTrainingSkills.map((s: any) => (
+                          <StatusChip key={s.competencyId} tone="warning">
+                            {s.name} · avg {s.avgLevel}/4
+                          </StatusChip>
+                        ))}
+                      </div>
+                      {avgSkillHBars.length > 0 && (
+                        <div>
+                          <p className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+                            Average proficiency (1 Beginner → 4 Expert)
+                          </p>
+                          <HBars
+                            data={avgSkillHBars}
+                            colors={avgSkillHBars.map((v: any) =>
+                              v.value < 3 ? "#d97706" : "#059669",
+                            )}
+                            format={(n) => `${n}/4`}
+                          />
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </SectionCard>
+              </div>
+
+              {/* Upcoming sessions timeline */}
+              <SectionCard
+                title="Upcoming Sessions Timeline"
+                subtitle="Seat fill and one-click delivery actions"
+                icon={Calendar}
+                actions={
+                  <button
+                    className={btn.outline}
+                    onClick={() => {
+                      setActiveTab("initiatives");
+                      setInitiativesSubView("sessions");
+                    }}
+                  >
+                    All Sessions
+                    <ArrowRight className="h-3.5 w-3.5" />
+                  </button>
+                }
+              >
+                {upcomingTimeline.length === 0 ? (
+                  <EmptyState
+                    icon={Calendar}
+                    title="No upcoming sessions"
+                    description="Schedule a delivery session to fill this timeline."
+                    actionLabel="Schedule Session"
+                    onAction={() => {
+                      setActiveSessionPlanId(plans[0]?.id || null);
+                      setIsNewSessionOpen(true);
+                    }}
+                  />
+                ) : (
+                  <div className="relative space-y-4 before:absolute before:bottom-2 before:left-[9px] before:top-2 before:w-px before:bg-slate-200 sm:before:left-[11px]">
+                    {upcomingTimeline.map((sess: any) => {
+                      const seats = sess.seatsFilled ?? sess._count?.attendances ?? 0;
+                      const capacity = sess.capacity || 0;
+                      const fillPct = capacity > 0 ? Math.min(Math.round((seats / capacity) * 100), 100) : 0;
+                      const canComplete =
+                        sess.status === "IN_PROGRESS" || new Date(sess.endTime) < new Date();
+                      return (
+                        <div key={sess.id} className="relative flex gap-3 pl-7 sm:pl-8">
+                          <span
+                            className={cn(
+                              "absolute left-[3px] top-1.5 h-[7px] w-[7px] rounded-full ring-4 ring-white sm:left-[5px]",
+                              sess.status === "IN_PROGRESS"
+                                ? "bg-violet-600"
+                                : sess.status === "COMPLETED"
+                                  ? "bg-emerald-600"
+                                  : "bg-indigo-600",
+                            )}
+                          />
+                          <div className="flex-1 rounded-xl border border-slate-200 bg-white p-3.5 shadow-xs">
+                            <div className="flex flex-wrap items-start justify-between gap-2">
+                              <div className="min-w-0">
+                                <h4 className="truncate text-sm font-bold text-slate-900">{sess.title}</h4>
+                                <p className="mt-0.5 truncate text-xs text-slate-500">
+                                  {sess.plan?.title || sess.plan?.planNumber || "Training Plan"}
+                                </p>
+                              </div>
+                              <StatusPill status={sess.status} />
+                            </div>
+
+                            <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-500">
+                              <span className="flex items-center gap-1">
+                                <Clock className="h-3 w-3" />
+                                {new Date(sess.startTime).toLocaleString(undefined, {
+                                  dateStyle: "medium",
+                                  timeStyle: "short",
+                                })}
+                              </span>
+                              <span className="flex items-center gap-1">
+                                {sess.deliveryMethod === "ONLINE" ? (
+                                  <Video className="h-3 w-3 text-indigo-500" />
+                                ) : (
+                                  <MapPin className="h-3 w-3 text-emerald-600" />
+                                )}
+                                <span className="max-w-[180px] truncate">{sess.venueOrLink || "TBD"}</span>
+                              </span>
+                              <span>Trainer: {sess.trainerName || `${sess.trainerEmployee?.firstName || ""} ${sess.trainerEmployee?.lastName || ""}`.trim() || "TBD"}</span>
+                            </div>
+
+                            {/* Seats filled */}
+                            <div className="mt-2.5 space-y-1">
+                              <div className="flex items-center justify-between text-[11px]">
+                                <span className="text-slate-400">Seats filled</span>
+                                <span className="font-semibold tabular-nums text-slate-600">
+                                  {seats}/{capacity || "∞"} ({fillPct}%)
+                                </span>
+                              </div>
+                              <ProgressBar
+                                value={seats}
+                                max={capacity || Math.max(seats, 1)}
+                                tone={fillPct >= 80 ? "emerald" : fillPct >= 40 ? "indigo" : "amber"}
+                              />
+                            </div>
+
+                            {/* One-click actions */}
+                            <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-2.5">
+                              <button
+                                className={cn(btn.primary, "h-8")}
+                                onClick={() => openQuickEnroll(sess.plan?.id, sess.plan?.title)}
+                              >
+                                <UserPlus className="h-3.5 w-3.5" />
+                                Enroll
+                              </button>
+                              <button
+                                className={cn(btn.outline, "h-8")}
+                                onClick={() => {
+                                  setActiveAttendanceSessionId(sess.id);
+                                  setIsAttendanceOpen(true);
+                                }}
+                              >
+                                <UserCheck className="h-3.5 w-3.5 text-indigo-600" />
+                                Record Attendance
+                              </button>
+                              {canComplete && sess.status !== "COMPLETED" && (
+                                <button
+                                  className={cn(btn.success, "h-8")}
+                                  disabled={busySessionId === sess.id}
+                                  onClick={() => handleMarkSessionComplete(sess)}
+                                >
+                                  {busySessionId === sess.id ? (
+                                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                  ) : (
+                                    <CheckCircle2 className="h-3.5 w-3.5" />
+                                  )}
+                                  Mark Complete
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </SectionCard>
+            </>
+          )}
+        </TabsContent>
 
         {/* ======================================================== */}
         {/* PILLAR 1: INITIATIVES & ROSTER (CREATE & ASSIGN) */}
@@ -727,9 +1222,7 @@ export default function TrainingModulePage() {
                           ₹{(p.totalBudget || 0).toLocaleString()}
                         </td>
                         <td className="p-3">
-                          <Badge variant="outline" className={getStatusBadgeVariant(p.status)}>
-                            {p.status.replace(/_/g, " ")}
-                          </Badge>
+                          <StatusPill status={p.status} />
                         </td>
                         <td className="p-3 text-right">
                           <Button size="sm" variant="outline" className="h-7 text-xs">
@@ -757,9 +1250,7 @@ export default function TrainingModulePage() {
                         <span className="font-mono text-[10px] px-2 py-0.5 rounded-md bg-muted text-muted-foreground">
                           {p.planNumber}
                         </span>
-                        <Badge variant="outline" className={getStatusBadgeVariant(p.status)}>
-                          {p.status.replace(/_/g, " ")}
-                        </Badge>
+                        <StatusPill status={p.status} />
                       </div>
 
                       <h4 className="font-bold text-sm text-foreground line-clamp-2">{p.title}</h4>
@@ -807,9 +1298,7 @@ export default function TrainingModulePage() {
                         <span className="font-mono text-[10px] px-2 py-0.5 rounded-md bg-muted text-muted-foreground">
                           Session #{sess.sessionNumber}
                         </span>
-                        <Badge variant="outline" className={getStatusBadgeVariant(sess.status)}>
-                          {sess.status}
-                        </Badge>
+                        <StatusPill status={sess.status} />
                       </div>
 
                       <h4 className="font-bold text-sm text-foreground line-clamp-1">{sess.title}</h4>
@@ -832,23 +1321,64 @@ export default function TrainingModulePage() {
                       </div>
                     </div>
 
-                    <div className="pt-3 border-t border-border/60 flex items-center justify-between">
-                      <span className="text-xs text-muted-foreground">
-                        {sess._count?.attendances || 0} Attendees
-                      </span>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        className="text-xs h-7 gap-1"
-                        onClick={() => {
-                          setActiveAttendanceSessionId(sess.id);
-                          setIsAttendanceOpen(true);
-                        }}
-                      >
-                        <UserCheck className="w-3.5 h-3.5 text-primary" />
-                        Record Attendance
-                      </Button>
-                    </div>
+                    {/* Seats fill progress */}
+                    {(() => {
+                      const seats = sess._count?.attendances || 0;
+                      const capacity = sess.capacity || 0;
+                      const fillPct = capacity > 0 ? Math.min(Math.round((seats / capacity) * 100), 100) : 0;
+                      const canComplete =
+                        sess.status === "IN_PROGRESS" || (sess.status === "SCHEDULED" && new Date(sess.endTime) < new Date());
+                      return (
+                        <div className="pt-3 border-t border-border/60 space-y-2.5">
+                          <div className="space-y-1">
+                            <div className="flex items-center justify-between text-[11px]">
+                              <span className="text-muted-foreground">Seats filled</span>
+                              <span className="font-semibold tabular-nums">
+                                {seats}/{capacity || "∞"} ({fillPct}%)
+                              </span>
+                            </div>
+                            <ProgressBar
+                              value={seats}
+                              max={capacity || Math.max(seats, 1)}
+                              tone={fillPct >= 80 ? "emerald" : fillPct >= 40 ? "indigo" : "amber"}
+                            />
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              className={cn(btn.primary, "h-8 text-xs")}
+                              onClick={() => openQuickEnroll(sess.plan?.id, sess.plan?.title)}
+                            >
+                              <UserPlus className="h-3.5 w-3.5" />
+                              Enroll
+                            </button>
+                            <button
+                              className={cn(btn.outline, "h-8 text-xs")}
+                              onClick={() => {
+                                setActiveAttendanceSessionId(sess.id);
+                                setIsAttendanceOpen(true);
+                              }}
+                            >
+                              <UserCheck className="h-3.5 w-3.5 text-indigo-600" />
+                              Record Attendance
+                            </button>
+                            {canComplete && (
+                              <button
+                                className={cn(btn.success, "h-8 text-xs")}
+                                disabled={busySessionId === sess.id}
+                                onClick={() => handleMarkSessionComplete(sess)}
+                              >
+                                {busySessionId === sess.id ? (
+                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                ) : (
+                                  <CheckCircle2 className="h-3.5 w-3.5" />
+                                )}
+                                Mark Complete
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })()}
                   </div>
                 ))}
               </div>
@@ -874,23 +1404,14 @@ export default function TrainingModulePage() {
               </p>
             </div>
             <div className="flex items-center space-x-2 flex-wrap">
-              <Button
-                size="sm"
-                onClick={() => setIsSkillGapOpen(true)}
-                className="gap-1.5 text-xs bg-primary text-primary-foreground shadow-sm"
-              >
+              <button className={btn.primary} onClick={() => setIsSkillGapOpen(true)}>
                 <Target className="w-3.5 h-3.5" />
                 Launch Skill Gap Analyzer
-              </Button>
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() => setIsConfigureMatrixOpen(true)}
-                className="gap-1.5 text-xs"
-              >
-                <Layers className="w-3.5 h-3.5 text-primary" />
+              </button>
+              <button className={btn.outline} onClick={() => setIsConfigureMatrixOpen(true)}>
+                <Layers className="w-3.5 h-3.5 text-indigo-600" />
                 Configure Role Requirements
-              </Button>
+              </button>
             </div>
           </div>
 
@@ -904,23 +1425,14 @@ export default function TrainingModulePage() {
                 </p>
               </div>
               <div className="flex items-center space-x-2">
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={() => setIsAssessEmployeeOpen(true)}
-                  className="text-xs gap-1.5"
-                >
+                <button className={btn.outline} onClick={() => setIsAssessEmployeeOpen(true)}>
                   <UserCheck className="w-3.5 h-3.5 text-emerald-600" />
                   Assess Employee Skill
-                </Button>
-                <Button
-                  size="sm"
-                  onClick={() => setIsNewCompetencyOpen(true)}
-                  className="text-xs gap-1.5"
-                >
+                </button>
+                <button className={btn.primary} onClick={() => setIsNewCompetencyOpen(true)}>
                   <Plus className="w-3.5 h-3.5" />
                   Add Competency
-                </Button>
+                </button>
               </div>
             </div>
 
@@ -949,6 +1461,94 @@ export default function TrainingModulePage() {
               ))}
             </div>
           </div>
+
+          {/* Employee × Skill Proficiency Matrix */}
+          <SectionCard
+            title="Employee × Skill Matrix"
+            subtitle="Assessed proficiency per employee (1 Beginner → 4 Expert)"
+            icon={LayoutGrid}
+            actions={
+              <>
+                <button className={btn.ghost} onClick={() => setIsAssessEmployeeOpen(true)}>
+                  <UserCheck className="h-3.5 w-3.5 text-emerald-600" />
+                  Assess Skill
+                </button>
+                {(analytics?.skillMatrix?.employees?.length || 0) > 12 && (
+                  <button className={btn.outline} onClick={() => setMatrixShowAll((v) => !v)}>
+                    {matrixShowAll ? "Show fewer" : `Show all (${analytics.skillMatrix.employees.length})`}
+                  </button>
+                )}
+              </>
+            }
+          >
+            {matrixEmployees.length === 0 || (analytics?.skillMatrix?.competencies?.length || 0) === 0 ? (
+              <EmptyState
+                icon={LayoutGrid}
+                title="No assessed skills yet"
+                description="Assess employees against competencies to build the organizational skill matrix."
+                actionLabel="Assess Employee Skill"
+                onAction={() => setIsAssessEmployeeOpen(true)}
+              />
+            ) : (
+              <div className="space-y-4">
+                {/* Gap summary chips */}
+                {needsTrainingSkills.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-amber-200 bg-amber-50/70 p-3">
+                    <span className="text-[11px] font-semibold uppercase tracking-wide text-amber-800">
+                      Needs training:
+                    </span>
+                    {needsTrainingSkills.map((s: any) => (
+                      <StatusChip key={s.competencyId} tone="warning">
+                        {s.name} · avg {s.avgLevel}/4 · {s.assessedCount} assessed
+                      </StatusChip>
+                    ))}
+                  </div>
+                )}
+
+                <div className="overflow-x-auto rounded-xl border border-slate-200">
+                  <table className="w-full text-xs">
+                    <thead className="bg-slate-50">
+                      <tr>
+                        <th className="whitespace-nowrap border-b border-slate-200 px-3 py-2.5 text-left text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                          Employee
+                        </th>
+                        {analytics.skillMatrix.competencies.map((c: any) => (
+                          <th
+                            key={c.id}
+                            className="min-w-[110px] border-b border-slate-200 px-2 py-2.5 text-center text-[11px] font-semibold uppercase tracking-wide text-slate-500"
+                            title={c.name}
+                          >
+                            <span className="block max-w-[110px] truncate">{c.name}</span>
+                          </th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {matrixEmployees.map((e: any) => (
+                        <tr key={e.id} className="hover:bg-slate-50/70">
+                          <td className="border-b border-slate-100 px-3 py-2">
+                            <div className="whitespace-nowrap font-semibold text-slate-800">{e.name}</div>
+                            <div className="text-[10px] text-slate-400">
+                              {e.code || "—"} · {e.designation}
+                            </div>
+                          </td>
+                          {analytics.skillMatrix.competencies.map((c: any) => (
+                            <td key={c.id} className="border-b border-slate-100 px-2 py-2 text-center">
+                              <LevelChip level={e.levels?.[c.id]} />
+                            </td>
+                          ))}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                <p className="text-[11px] text-slate-400">
+                  Showing {matrixEmployees.length} of {analytics.skillMatrix.employees.length} skill-assessed employees across{" "}
+                  {analytics.skillMatrix.competencies.length} competencies.
+                </p>
+              </div>
+            )}
+          </SectionCard>
         </TabsContent>
 
         {/* ======================================================== */}
@@ -1840,6 +2440,16 @@ export default function TrainingModulePage() {
       <NewCategoryModal
         isOpen={isNewCategoryOpen}
         onClose={() => setIsNewCategoryOpen(false)}
+        onSuccess={loadAllData}
+      />
+
+      <QuickEnrollModal
+        isOpen={isQuickEnrollOpen}
+        plan={quickEnrollPlan}
+        onClose={() => {
+          setIsQuickEnrollOpen(false);
+          setQuickEnrollPlan(null);
+        }}
         onSuccess={loadAllData}
       />
     </div>

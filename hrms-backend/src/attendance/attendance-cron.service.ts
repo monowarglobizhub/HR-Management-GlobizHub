@@ -346,7 +346,19 @@ export class AttendanceCronService {
         lateMinutes = Math.max(1, checkInMinutes - shiftStartMinutes);
       }
 
-      if (record.shiftSwapRequestId) {
+      // FIELD / DEPUTATION: a punch awaiting HR / Dept-Head approval (or one
+      // that was rejected) must never be promoted to PRESENT/LATE by the
+      // nightly calculation. Hours and late flags are still accumulated so
+      // the approver sees the worked time; the approval decision recomputes
+      // the final status exactly like a normal clock-in.
+      const fieldApprovalGated =
+        record.fieldApprovalStatus === 'PENDING' ||
+        record.fieldApprovalStatus === 'REJECTED';
+
+      if (fieldApprovalGated) {
+        finalStatus = record.status;
+        isHalfDay = false;
+      } else if (record.shiftSwapRequestId) {
         finalStatus = 'PROXY_SHIFT_SWAP';
       } else if (totalHours > 0 && totalHours < minFullDay) {
         finalStatus = 'HALF_DAY';

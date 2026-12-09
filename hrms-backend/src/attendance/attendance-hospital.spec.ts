@@ -3,6 +3,7 @@ import { BadRequestException } from '@nestjs/common';
 import { AttendanceService } from './attendance.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { NotificationService } from '../notification/notification.service';
+import { AuditService } from '../audit/audit.service';
 
 describe('AttendanceService - Cross-Midnight & Multi-Punch Spec', () => {
   let service: AttendanceService;
@@ -36,6 +37,10 @@ describe('AttendanceService - Cross-Midnight & Multi-Punch Spec', () => {
       shiftAssignmentOverride: {
         findFirst: jest.fn(),
       },
+      // FIELD / DEPUTATION: no active outsource placement in these tests
+      outsourcePlacement: {
+        findFirst: jest.fn().mockResolvedValue(null),
+      },
     };
 
     const module: TestingModule = await Test.createTestingModule({
@@ -45,6 +50,10 @@ describe('AttendanceService - Cross-Midnight & Multi-Punch Spec', () => {
         {
           provide: NotificationService,
           useValue: { sendInternalNotification: jest.fn().mockResolvedValue({}) },
+        },
+        {
+          provide: AuditService,
+          useValue: { logAction: jest.fn().mockResolvedValue({}) },
         },
       ],
     }).compile();

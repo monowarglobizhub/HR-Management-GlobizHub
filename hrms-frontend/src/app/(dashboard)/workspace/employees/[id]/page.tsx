@@ -77,12 +77,42 @@ const employeeEditSchema = z.object({
   esicIpNumber: z.string().optional().nullable(),
   establishmentId: z.string().optional().nullable(),
   isFieldStaff: z.boolean().optional(),
+  // ---- Employment profile (v3.10.0) — the CEO's 20-point record ----
+  dateOfBirth: z.string().optional().nullable(),
+  pastExperience: z.string().optional().nullable(),
+  qualification: z.string().optional().nullable(),
+  technicalQualifications: z.string().optional().nullable(),
+  areaOfExpertise: z.string().optional().nullable(),
+  dateOfMarriage: z.string().optional().nullable(),
+  promotionDate: z.string().optional().nullable(),
+  lastAppraisalDate: z.string().optional().nullable(),
+  lastIncrementDate: z.string().optional().nullable(),
+  skillUpgradeRequestDate: z.string().optional().nullable(),
 });
 
 type EmployeeEditFormValues = z.infer<typeof employeeEditSchema>;
 
 // Sentinel for "inherit the branch from the department".
 const BRANCH_AUTO = "auto";
+
+// "2026-05-04T00:00:00.000Z" → "2026-05-04" for <Input type="date">
+function toDateInput(d: any): string {
+  if (!d) return "";
+  try {
+    return new Date(d).toISOString().split("T")[0];
+  } catch {
+    return "";
+  }
+}
+
+function formatDateIN(d: any): string {
+  if (!d) return "—";
+  try {
+    return new Date(d).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
+  } catch {
+    return "—";
+  }
+}
 
 export default function EmployeeDetailsPage() {
   const params = useParams();
@@ -235,6 +265,16 @@ export default function EmployeeDetailsPage() {
       esicIpNumber: "",
       establishmentId: "none",
       isFieldStaff: false,
+      dateOfBirth: "",
+      pastExperience: "",
+      qualification: "",
+      technicalQualifications: "",
+      areaOfExpertise: "",
+      dateOfMarriage: "",
+      promotionDate: "",
+      lastAppraisalDate: "",
+      lastIncrementDate: "",
+      skillUpgradeRequestDate: "",
     },
   });
 
@@ -256,6 +296,16 @@ export default function EmployeeDetailsPage() {
         esicIpNumber: activeStatProfile?.esicIpNumber || "",
         establishmentId: activeStatProfile?.establishmentId || "none",
         isFieldStaff: (employee as any).isFieldStaff ?? false,
+        dateOfBirth: toDateInput(employee.dateOfBirth),
+        pastExperience: employee.pastExperience || "",
+        qualification: employee.qualification || "",
+        technicalQualifications: employee.technicalQualifications || "",
+        areaOfExpertise: employee.areaOfExpertise || "",
+        dateOfMarriage: toDateInput(employee.dateOfMarriage),
+        promotionDate: toDateInput(employee.promotionDate),
+        lastAppraisalDate: toDateInput(employee.lastAppraisalDate),
+        lastIncrementDate: toDateInput(employee.lastIncrementDate),
+        skillUpgradeRequestDate: toDateInput(employee.skillUpgradeRequestDate),
       });
     }
   }, [employee, form]);
@@ -301,6 +351,17 @@ export default function EmployeeDetailsPage() {
         uanNumber: values.uanNumber ? values.uanNumber.trim() : null,
         esicIpNumber: values.esicIpNumber ? values.esicIpNumber.trim() : null,
         establishmentId: values.establishmentId === "none" || !values.establishmentId ? null : values.establishmentId,
+        // Employment profile: blank dates clear the stored value (null)
+        dateOfBirth: values.dateOfBirth || null,
+        pastExperience: values.pastExperience?.trim() || null,
+        qualification: values.qualification?.trim() || null,
+        technicalQualifications: values.technicalQualifications?.trim() || null,
+        areaOfExpertise: values.areaOfExpertise?.trim() || null,
+        dateOfMarriage: values.dateOfMarriage || null,
+        promotionDate: values.promotionDate || null,
+        lastAppraisalDate: values.lastAppraisalDate || null,
+        lastIncrementDate: values.lastIncrementDate || null,
+        skillUpgradeRequestDate: values.skillUpgradeRequestDate || null,
       };
       return await employeesApi.update(employeeId, payload);
     },
@@ -1082,6 +1143,240 @@ export default function EmployeeDetailsPage() {
                       </FormItem>
                     )}
                   />
+                </CardContent>
+              </Card>
+
+              {/* SECTION: Employment Profile (v3.10.0 — the 20-point record) */}
+              <Card className="border-border shadow-sm rounded-2xl">
+                <CardHeader className="border-b border-border bg-muted/20 pb-4">
+                  <div className="flex items-center gap-2">
+                    <Briefcase className="h-5 w-5 text-primary" />
+                    <div>
+                      <CardTitle className="text-base font-bold text-foreground">Employment Profile</CardTitle>
+                      <CardDescription className="text-xs">
+                        Salary, statutory IDs, career dates and expertise — the complete HR record for this employee.
+                      </CardDescription>
+                    </div>
+                  </div>
+                </CardHeader>
+                <CardContent className="pt-6 space-y-6">
+                  {/* Money summary — live from payroll / loans / expenses */}
+                  <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                    <div className="p-3 rounded-xl bg-emerald-50/60 border border-emerald-100">
+                      <p className="text-[11px] font-semibold text-emerald-700 uppercase tracking-wide">Gross Salary</p>
+                      <p className="text-lg font-bold text-emerald-950 mt-1 font-mono">
+                        {(employee as any)?.employmentProfile?.grossSalary != null
+                          ? `₹${Number((employee as any).employmentProfile.grossSalary).toLocaleString("en-IN")}`
+                          : "—"}
+                      </p>
+                      <p className="text-[10px] text-emerald-600/80 mt-0.5">
+                        {(employee as any)?.employmentProfile?.salaryPeriod
+                          ? `Paid month ${(employee as any).employmentProfile.salaryPeriod}`
+                          : "From configured salary structure"}
+                      </p>
+                    </div>
+                    <div className="p-3 rounded-xl bg-blue-50/60 border border-blue-100">
+                      <p className="text-[11px] font-semibold text-blue-700 uppercase tracking-wide">Net Salary</p>
+                      <p className="text-lg font-bold text-blue-950 mt-1 font-mono">
+                        {(employee as any)?.employmentProfile?.netSalary != null
+                          ? `₹${Number((employee as any).employmentProfile.netSalary).toLocaleString("en-IN")}`
+                          : "—"}
+                      </p>
+                      <p className="text-[10px] text-blue-600/80 mt-0.5">After all deductions</p>
+                    </div>
+                    <Link href="/workspace/loans" className="block">
+                      <div className="p-3 rounded-xl bg-amber-50/60 border border-amber-100 hover:bg-amber-50 transition h-full">
+                        <p className="text-[11px] font-semibold text-amber-700 uppercase tracking-wide">Loans Availed / Deductions</p>
+                        <p className="text-lg font-bold text-amber-950 mt-1 font-mono">
+                          {(employee as any)?.employmentProfile?.loansAvailed ?? 0}
+                          <span className="text-xs font-medium text-amber-700"> loan(s)</span>
+                        </p>
+                        <p className="text-[10px] text-amber-600/80 mt-0.5">
+                          {(employee as any)?.employmentProfile?.activeLoans > 0
+                            ? `${(employee as any).employmentProfile.activeLoans} active · Outstanding ₹${Number((employee as any).employmentProfile.loanOutstanding).toLocaleString("en-IN")} · EMI ₹${Number((employee as any).employmentProfile.loanMonthlyDeduction).toLocaleString("en-IN")}/mo`
+                            : "No active loans"}
+                        </p>
+                      </div>
+                    </Link>
+                    <Link href="/workspace/expenses" className="block">
+                      <div className="p-3 rounded-xl bg-violet-50/60 border border-violet-100 hover:bg-violet-50 transition h-full">
+                        <p className="text-[11px] font-semibold text-violet-700 uppercase tracking-wide">Expenses Raised</p>
+                        <p className="text-lg font-bold text-violet-950 mt-1 font-mono">
+                          {(employee as any)?.employmentProfile?.expensesRaised ?? 0}
+                          <span className="text-xs font-medium text-violet-700"> claim(s)</span>
+                        </p>
+                        <p className="text-[10px] text-violet-600/80 mt-0.5">
+                          Total ₹{Number((employee as any)?.employmentProfile?.expensesTotal ?? 0).toLocaleString("en-IN")}
+                        </p>
+                      </div>
+                    </Link>
+                  </div>
+
+                  {/* On-record items (read-only) */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-6 gap-y-3 p-4 rounded-xl bg-muted/30 border border-border text-sm">
+                    <div className="flex justify-between gap-2">
+                      <span className="text-muted-foreground">Date of Joining</span>
+                      <span className="font-medium text-foreground">{formatDateIN((employee as any)?.joiningDate)}</span>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <span className="text-muted-foreground">Department</span>
+                      <span className="font-medium text-foreground">{(employee as any)?.department?.name || "—"}</span>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <span className="text-muted-foreground">Current Designation</span>
+                      <span className="font-medium text-foreground">{(employee as any)?.designation?.name || "—"}</span>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <span className="text-muted-foreground">PF UAN No.</span>
+                      <span className="font-medium text-foreground font-mono">{(employee as any)?.uanNumber || "—"}</span>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <span className="text-muted-foreground">ESIC No.</span>
+                      <span className="font-medium text-foreground font-mono">{(employee as any)?.esicIpNumber || "—"}</span>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <span className="text-muted-foreground">Skills</span>
+                      <span className="font-medium text-foreground text-right">
+                        {((employee as any)?.skills || []).length > 0
+                          ? (employee as any).skills.map((s: any) => s.name).join(", ")
+                          : "—"}
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Editable profile fields */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
+                    <FormField
+                      control={form.control}
+                      name="dateOfBirth"
+                      render={({ field }) => (
+                        <FormItem>
+                          <FormLabel className="text-xs font-semibold text-foreground">Date of Birth</FormLabel>
+                          <FormControl>
+                            <Input type="date" {...field} value={field.value ?? ""} className="h-10 rounded-lg bg-card border-border" />
+                          </FormControl>
+                          <FormMessage />
+                        </FormItem>
+                      )}
+                    />
+                    <FormField
+                      control={form.control}
+                      name="dateOfMarriage"
+                      render={({ field }) => (
+                        <FormItem>
+                          <FormLabel className="text-xs font-semibold text-foreground">Date of Marriage</FormLabel>
+                          <FormControl>
+                            <Input type="date" {...field} value={field.value ?? ""} className="h-10 rounded-lg bg-card border-border" />
+                          </FormControl>
+                          <FormMessage />
+                        </FormItem>
+                      )}
+                    />
+                    <FormField
+                      control={form.control}
+                      name="promotionDate"
+                      render={({ field }) => (
+                        <FormItem>
+                          <FormLabel className="text-xs font-semibold text-foreground">Promotion Date</FormLabel>
+                          <FormControl>
+                            <Input type="date" {...field} value={field.value ?? ""} className="h-10 rounded-lg bg-card border-border" />
+                          </FormControl>
+                          <FormMessage />
+                        </FormItem>
+                      )}
+                    />
+                    <FormField
+                      control={form.control}
+                      name="lastAppraisalDate"
+                      render={({ field }) => (
+                        <FormItem>
+                          <FormLabel className="text-xs font-semibold text-foreground">Last Appraisal On</FormLabel>
+                          <FormControl>
+                            <Input type="date" {...field} value={field.value ?? ""} className="h-10 rounded-lg bg-card border-border" />
+                          </FormControl>
+                          <FormMessage />
+                        </FormItem>
+                      )}
+                    />
+                    <FormField
+                      control={form.control}
+                      name="lastIncrementDate"
+                      render={({ field }) => (
+                        <FormItem>
+                          <FormLabel className="text-xs font-semibold text-foreground">Salary Increment Date</FormLabel>
+                          <FormControl>
+                            <Input type="date" {...field} value={field.value ?? ""} className="h-10 rounded-lg bg-card border-border" />
+                          </FormControl>
+                          <FormMessage />
+                        </FormItem>
+                      )}
+                    />
+                    <FormField
+                      control={form.control}
+                      name="skillUpgradeRequestDate"
+                      render={({ field }) => (
+                        <FormItem>
+                          <FormLabel className="text-xs font-semibold text-foreground">Skill Upgradation Request Date</FormLabel>
+                          <FormControl>
+                            <Input type="date" {...field} value={field.value ?? ""} className="h-10 rounded-lg bg-card border-border" />
+                          </FormControl>
+                          <FormMessage />
+                        </FormItem>
+                      )}
+                    />
+                    <FormField
+                      control={form.control}
+                      name="qualification"
+                      render={({ field }) => (
+                        <FormItem>
+                          <FormLabel className="text-xs font-semibold text-foreground">Qualification</FormLabel>
+                          <FormControl>
+                            <Input {...field} value={field.value ?? ""} className="h-10 rounded-lg bg-card border-border" placeholder="e.g. B.Com, Delhi University 2019" />
+                          </FormControl>
+                          <FormMessage />
+                        </FormItem>
+                      )}
+                    />
+                    <FormField
+                      control={form.control}
+                      name="pastExperience"
+                      render={({ field }) => (
+                        <FormItem>
+                          <FormLabel className="text-xs font-semibold text-foreground">Past Experience</FormLabel>
+                          <FormControl>
+                            <Input {...field} value={field.value ?? ""} className="h-10 rounded-lg bg-card border-border" placeholder="e.g. 5 years at ABC Corp" />
+                          </FormControl>
+                          <FormMessage />
+                        </FormItem>
+                      )}
+                    />
+                    <FormField
+                      control={form.control}
+                      name="technicalQualifications"
+                      render={({ field }) => (
+                        <FormItem>
+                          <FormLabel className="text-xs font-semibold text-foreground">Technical Qualifications</FormLabel>
+                          <FormControl>
+                            <Input {...field} value={field.value ?? ""} className="h-10 rounded-lg bg-card border-border" placeholder="e.g. Tally certified, AWS CCP" />
+                          </FormControl>
+                          <FormMessage />
+                        </FormItem>
+                      )}
+                    />
+                    <FormField
+                      control={form.control}
+                      name="areaOfExpertise"
+                      render={({ field }) => (
+                        <FormItem>
+                          <FormLabel className="text-xs font-semibold text-foreground">Area of Operation / Expertise</FormLabel>
+                          <FormControl>
+                            <Input {...field} value={field.value ?? ""} className="h-10 rounded-lg bg-card border-border" placeholder="e.g. Payroll operations, North region" />
+                          </FormControl>
+                          <FormMessage />
+                        </FormItem>
+                      )}
+                    />
+                  </div>
                 </CardContent>
               </Card>
 

@@ -36,11 +36,15 @@ import {
   CreditCard,
   Mail,
   Database,
+  Megaphone,
+  HeartPulse,
 } from "lucide-react";
 import Link from "next/link";
 import { Badge } from "@/components/ui/badge";
 import { SettingsSkeleton } from "@/components/skeletons";
 import EmailSettingsTab from "@/components/settings/EmailSettingsTab";
+import MarqueeAdminSection from "@/components/settings/MarqueeAdminSection";
+import InsuranceAdminSection from "@/components/settings/InsuranceAdminSection";
 import StateCitySelect from "@/components/common/StateCitySelect";
 import { useViewMode } from "@/context/ViewModeContext";
 import { usePdfBranding } from "@/lib/use-pdf-branding";
@@ -48,6 +52,20 @@ import * as XLSX from "xlsx";
 
 const HOURS = Array.from({ length: 12 }, (_, i) => (i + 1).toString().padStart(2, "0"));
 const MINUTES = Array.from({ length: 60 }, (_, i) => i.toString().padStart(2, "0"));
+
+// ── v3.16.0 — Settings navigation tiles (uniform card grid) ─────────────────
+// Each tile: consistent icon tile + name + one-line description. The Billing
+// tile stays a plain Link (external page); behavior is unchanged.
+const NAV_TILE_TONES: Record<string, string> = {
+  indigo: "border-indigo-100 bg-indigo-50 text-indigo-600",
+  violet: "border-violet-100 bg-violet-50 text-violet-600",
+  sky: "border-sky-100 bg-sky-50 text-sky-600",
+  emerald: "border-emerald-100 bg-emerald-50 text-emerald-600",
+  amber: "border-amber-100 bg-amber-50 text-amber-600",
+  teal: "border-teal-100 bg-teal-50 text-teal-600",
+  blue: "border-blue-100 bg-blue-50 text-blue-600",
+  slate: "border-slate-200 bg-slate-100 text-slate-600",
+};
 
 const WORKING_DAYS = [
   { key: "MONDAY", label: "Monday" },
@@ -86,6 +104,39 @@ export default function SettingsPage() {
   const canManageDataImport = ["SUPER_ADMIN", "OWNER", "HR_HEAD"].includes(
     viewUser?.role || "",
   );
+  // Marquee / announcements ticker management (org admin side)
+  const canManageMarquee = ["SUPER_ADMIN", "OWNER", "HR_HEAD"].includes(
+    viewUser?.role || "",
+  );
+  // v3.18.0 — Insurance schemes & enrollments (org admin side)
+  const canManageInsurance = ["SUPER_ADMIN", "OWNER", "HR_HEAD"].includes(
+    viewUser?.role || "",
+  );
+
+  // v3.16.0 — Settings nav rendered as a uniform responsive tile grid
+  // (1 / 2 / 3 columns). Tab values and links are unchanged — pure UI polish.
+  const navTiles = [
+    { value: "general", icon: Building, tone: "indigo", label: "General", desc: "Company identity, contact & locale" },
+    { value: "branding", icon: Sparkles, tone: "violet", label: "Branding", desc: "Logo, theme & PDF footer" },
+    { value: "organization", icon: Network, tone: "sky", label: "Organization", desc: "Branches, departments & roles" },
+    { value: "attendance", icon: MapPin, tone: "emerald", label: "Attendance", desc: "Geofence, Wi-Fi & punch rules" },
+    { value: "shifts", icon: Clock, tone: "amber", label: "Shifts", desc: "Office hours & shift timings" },
+    { value: "leaves", icon: Wifi, tone: "teal", label: "Leaves", desc: "Quotas, holidays & policies" },
+    { value: "payroll", icon: Banknote, tone: "indigo", label: "Payroll", desc: "Templates, pay cycle & letterhead" },
+    { value: "security", icon: Shield, tone: "slate", label: "Security", desc: "Sessions, devices & audit" },
+    ...(canManageEmail
+      ? [{ value: "email", icon: Mail, tone: "blue", label: "Email", desc: "SMTP & notification sender" }]
+      : []),
+    ...(canManageDataImport
+      ? [{ value: "import", icon: Database, tone: "slate", label: "Data Import", desc: "Bulk balances & loans upload" }]
+      : []),
+    ...(canManageMarquee
+      ? [{ value: "ticker", icon: Megaphone, tone: "violet", label: "Ticker", desc: "Marquee / announcements ticker" }]
+      : []),
+    ...(canManageInsurance
+      ? [{ value: "insurance", icon: HeartPulse, tone: "emerald", label: "Insurance", desc: "Group schemes & enrollments" }]
+      : []),
+  ];
 
   const { data: branches } = useQuery({
     queryKey: ["branches"],
@@ -178,6 +229,10 @@ export default function SettingsPage() {
       allowedRadiusMeters?: number | null;
       isHeadquarters?: boolean;
       headEmployeeId?: string | null;
+      // v3.9.9: per-branch attendance network policy
+      wifiSsids?: string[];
+      officeIpAddress?: string | null;
+      isIpRestrictionOn?: boolean;
     }) => organizationApi.createBranch(data),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["branches"] });
@@ -753,50 +808,50 @@ export default function SettingsPage() {
       </div>
 
       <Tabs defaultValue="general" className="w-full">
-        {/* v3.9.10: was lg:grid lg:grid-cols-11 + whitespace-nowrap — fixed-width
-            columns (~100px) were narrower than labels like "Organization", so
-            each tab's content spilled into the next cell and painted over it.
-            A wrapping flex row keeps every tab fully visible at any width. */}
-        <TabsList className="flex flex-row flex-wrap max-w-full w-full justify-start gap-1 p-1.5 bg-card border-0 dark:border dark:border-hairline dark:border-separator rounded-[14px] apple-shadow-card">
-          <TabsTrigger value="general" className="flex-none whitespace-nowrap px-4 py-2.5 text-xs sm:text-sm">
-            <Building className="mr-1.5 h-4 w-4 shrink-0" /> General
-          </TabsTrigger>
-          <TabsTrigger value="branding" className="flex-none whitespace-nowrap px-4 py-2.5 text-xs sm:text-sm">
-            <Sparkles className="mr-1.5 h-4 w-4 shrink-0" /> Branding
-          </TabsTrigger>
-          <TabsTrigger value="organization" className="flex-none whitespace-nowrap px-4 py-2.5 text-xs sm:text-sm">
-            <Network className="mr-1.5 h-4 w-4 shrink-0" /> Organization
-          </TabsTrigger>
-          <TabsTrigger value="attendance" className="flex-none whitespace-nowrap px-4 py-2.5 text-xs sm:text-sm">
-            <MapPin className="mr-1.5 h-4 w-4 shrink-0" /> Attendance
-          </TabsTrigger>
-          <TabsTrigger value="shifts" className="flex-none whitespace-nowrap px-4 py-2.5 text-xs sm:text-sm">
-            <Clock className="mr-1.5 h-4 w-4 shrink-0" /> Shifts
-          </TabsTrigger>
-          <TabsTrigger value="leaves" className="flex-none whitespace-nowrap px-4 py-2.5 text-xs sm:text-sm">
-            <Wifi className="mr-1.5 h-4 w-4 shrink-0" /> Leaves
-          </TabsTrigger>
-          <TabsTrigger value="payroll" className="flex-none whitespace-nowrap px-4 py-2.5 text-xs sm:text-sm">
-            <Banknote className="mr-1.5 h-4 w-4 shrink-0" /> Payroll
-          </TabsTrigger>
-          <TabsTrigger value="security" className="flex-none whitespace-nowrap px-4 py-2.5 text-xs sm:text-sm">
-            <Shield className="mr-1.5 h-4 w-4 shrink-0" /> Security
-          </TabsTrigger>
-          {canManageEmail && (
-            <TabsTrigger value="email" className="flex-none whitespace-nowrap px-4 py-2.5 text-xs sm:text-sm">
-              <Mail className="mr-1.5 h-4 w-4 shrink-0" /> Email
-            </TabsTrigger>
-          )}
-          {canManageDataImport && (
-            <TabsTrigger value="import" className="flex-none whitespace-nowrap px-4 py-2.5 text-xs sm:text-sm">
-              <Database className="mr-1.5 h-4 w-4 shrink-0" /> Data Import
-            </TabsTrigger>
-          )}
+        {/* v3.16.0: navigation items restyled as a uniform responsive tile grid —
+            1 column at 375px, 2 from `sm`, 3 from `lg`. Every tile keeps the
+            same icon-tile + name + one-line-description anatomy, with a ring +
+            tint on the active section. Tab values, links and behavior unchanged. */}
+        <TabsList className="flex flex-row flex-wrap max-w-full w-full justify-start gap-3 rounded-none bg-transparent p-0 shadow-none">
+          {navTiles.map((t) => {
+            const Icon = t.icon;
+            return (
+              <TabsTrigger
+                key={t.value}
+                value={t.value}
+                className="flex-none h-auto w-full items-start justify-start gap-3 whitespace-normal rounded-xl border border-slate-200 bg-white p-3.5 shadow-xs hover:border-indigo-200 hover:bg-slate-50 sm:w-[calc(50%-6px)] lg:w-[calc(33.333%-4px)] data-active:border-indigo-300 data-active:bg-indigo-50/70 data-active:text-slate-900 data-active:ring-1 data-active:ring-indigo-200"
+              >
+                <span
+                  className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border ${NAV_TILE_TONES[t.tone]}`}
+                >
+                  <Icon className="h-4 w-4" />
+                </span>
+                <span className="min-w-0 flex-1 text-left">
+                  <span className="block text-sm font-semibold leading-tight text-slate-800">
+                    {t.label}
+                  </span>
+                  <span className="mt-0.5 block text-[11px] leading-snug text-slate-400">
+                    {t.desc}
+                  </span>
+                </span>
+              </TabsTrigger>
+            );
+          })}
           <Link
             href="/workspace/settings/billing"
-            className="flex-none whitespace-nowrap min-w-0 px-4 py-2.5 text-xs sm:text-sm inline-flex items-center justify-center font-medium rounded-lg text-muted-foreground hover:text-foreground hover:bg-muted/50 transition-colors"
+            className="flex w-full flex-none items-start gap-3 rounded-xl border border-slate-200 bg-white p-3.5 shadow-xs transition-colors hover:border-violet-200 hover:bg-violet-50/50 sm:w-[calc(50%-6px)] lg:w-[calc(33.333%-4px)]"
           >
-            <CreditCard className="mr-1.5 h-4 w-4 shrink-0 text-violet-500" /> Billing
+            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-violet-100 bg-violet-50 text-violet-600">
+              <CreditCard className="h-4 w-4" />
+            </span>
+            <span className="min-w-0 flex-1 text-left">
+              <span className="block text-sm font-semibold leading-tight text-slate-800">
+                Billing
+              </span>
+              <span className="mt-0.5 block text-[11px] leading-snug text-slate-400">
+                Plan, quotas &amp; invoices
+              </span>
+            </span>
           </Link>
         </TabsList>
 
@@ -2781,6 +2836,20 @@ export default function SettingsPage() {
         {canManageEmail && (
           <TabsContent value="email" className="mt-6">
             <EmailSettingsTab />
+          </TabsContent>
+        )}
+
+        {/* ... TAB 10: MARQUEE / ANNOUNCEMENTS TICKER (Owner/HR only, v3.16.0) ... */}
+        {canManageMarquee && (
+          <TabsContent value="ticker" className="mt-6 space-y-6">
+            <MarqueeAdminSection />
+          </TabsContent>
+        )}
+
+        {/* ... TAB 11: INSURANCE — group schemes & enrollments (Owner/HR only, v3.18.0) ... */}
+        {canManageInsurance && (
+          <TabsContent value="insurance" className="mt-6 space-y-6">
+            <InsuranceAdminSection />
           </TabsContent>
         )}
       </Tabs>

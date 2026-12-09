@@ -8,6 +8,7 @@ import { Clock, ShieldAlert, Coffee, Sun, Moon, CalendarDays, Loader2 } from "lu
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { CardGridSkeleton } from "@/components/skeletons";
+import { PageHeader } from "@/components/ui/kit";
 
 export default function ShiftsPage() {
   
@@ -59,10 +60,11 @@ export default function ShiftsPage() {
 
   return (
     <div className="p-8 max-w-6xl mx-auto space-y-8 font-sans">
-      <div>
-        <h1 className="text-3xl font-bold text-slate-900">Shift Timings & Policies</h1>
-        <p className="text-slate-500 mt-1">Review active shift templates and workspace rules.</p>
-      </div>
+      <PageHeader
+        icon={Clock}
+        title="Shift Timings & Policies"
+        description="Review active shift templates and workspace rules."
+      />
 
       <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
         {/* Left Column: Rules & Policies */}

@@ -1,6 +1,7 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { AttendanceController } from './attendance.controller';
 import { AttendanceService } from './attendance.service';
+import { AttendanceReportXlsxService } from './attendance-report-xlsx.service';
 import { JwtService } from '@nestjs/jwt';
 import { PrismaService } from '../prisma/prisma.service';
 import { Reflector } from '@nestjs/core';
@@ -13,6 +14,7 @@ describe('AttendanceController', () => {
       controllers: [AttendanceController],
       providers: [
         { provide: AttendanceService, useValue: {} },
+        { provide: AttendanceReportXlsxService, useValue: {} },
         { provide: JwtService, useValue: {} },
         { provide: PrismaService, useValue: {} },
         { provide: Reflector, useValue: new Reflector() },

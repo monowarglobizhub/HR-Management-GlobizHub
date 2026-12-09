@@ -14,16 +14,18 @@ import {
   UseInterceptors,
   UploadedFile,
 } from '@nestjs/common';
-import { FileInterceptor } from '@nestjs/platform-express';
 
 import { EmployeeService } from './employee.service';
 import { AuthGuard } from '../auth/auth.guard';
+import { ProfilePhotoFile } from './profile-photo.util';
 import { CreateEmployeeDto } from './dto/create-employee.dto';
 import { UpdateEmployeeDto } from './dto/update-employee.dto';
 import { QueryEmployeesDto } from './dto/query-employees.dto';
 import { BulkImportEmployeesDto } from './dto/bulk-import-employee.dto';
 // S-01: typed DTO that whitelists only self-editable profile fields
 import { UpdateMyProfileDto } from './dto/update-my-profile.dto';
+// v3.18: employee self-service income-tax regime choice (drives monthly TDS)
+import { UpdateTaxRegimeDto } from '../insurance/dto/insurance.dto';
 import {
   CreateDirectEmployeeDto,
   LoginAccessDto,
@@ -80,14 +82,28 @@ export class EmployeeController {
   }
 
   // S-01 fix: typed DTO replaces raw `body: any` so role escalation fields are stripped by ValidationPipe
+  // v3.16 photo fix: photo now stored locally under /uploads/profile-photos
+  // (the S3-mock URL previously produced a dead link in /auth/me)
   @Patch('me')
-  @UseInterceptors(FileInterceptor('profileImage'))
+  @UseInterceptors(ProfilePhotoFile('profileImage'))
   async updateMyProfile(
     @Request() req,
     @Body() dto: UpdateMyProfileDto,
     @UploadedFile() file?: Express.Multer.File,
   ) {
     return this.employeeService.updateMyProfile(req.user.sub, dto, file);
+  }
+
+  // v3.16: dedicated profile-photo upload (multipart "file", image/*, <=5MB).
+  // Returns { photoUrl } — the same value persisted on Employee.profilePhoto
+  // and rendered as profileImage by /auth/me.
+  @Post('me/photo')
+  @UseInterceptors(ProfilePhotoFile('file'))
+  async uploadMyPhoto(
+    @Request() req,
+    @UploadedFile() file?: Express.Multer.File,
+  ) {
+    return this.employeeService.updateMyPhoto(req.user.sub, file);
   }
 
   @Get('me/devices')
@@ -115,6 +131,18 @@ export class EmployeeController {
   @Patch('me/notifications')
   async updateMyNotifications(@Request() req, @Body() body: any) {
     return this.employeeService.updateMyNotifications(req.user.sub, body);
+  }
+
+  // v3.18: employee self-service income-tax regime choice ("OLD" | "NEW"),
+  // consumed by MonthlyTdsService when payroll computes the per-month TDS
+  // printed on the payslip. Optionally stores taxAge for senior-citizen
+  // deduction limits.
+  @Patch('me/tax-regime')
+  async updateMyTaxRegime(
+    @Request() req,
+    @Body() dto: UpdateTaxRegimeDto,
+  ) {
+    return this.employeeService.updateMyTaxRegime(req.user.sub, dto);
   }
 
   // Self-Service GDPR Article 15 / DPDP Data Portability Export

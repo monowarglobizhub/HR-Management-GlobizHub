@@ -21,11 +21,6 @@ export const leavesApi = {
     return res.data;
   },
 
-  getCompanyLeaves: async (params?: any) => {
-    const res = await api.get("/leaves/company", { params });
-    return res.data;
-  },
-
   getApprovals: async (params?: any) => {
     const res = await api.get("/leaves/approvals", { params });
     return res.data;

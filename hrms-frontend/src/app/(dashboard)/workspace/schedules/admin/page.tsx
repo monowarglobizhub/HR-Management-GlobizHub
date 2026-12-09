@@ -1,7 +1,8 @@
 "use client";
 
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import api from "@/lib/api";
+import Link from "next/link";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import axios from "axios";
 import { API_BASE_URL } from "@/lib/api";
@@ -24,14 +25,22 @@ import {
   Users,
   Layers,
   ArrowRight,
+  Activity,
+  ClipboardCheck,
+  ChevronDown,
+  Clock3,
 } from "lucide-react";
+import { attendanceApi } from "@/lib/api/attendance";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
+import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
 import { TableSkeleton } from "@/components/skeletons";
+import { SectionCard, StatusChip, btn } from "@/components/ui/kit";
+import { HBars, ProgressBar } from "@/components/ui/charts";
 
 export default function EnterpriseScheduleManager() {
   const queryClient = useQueryClient();
@@ -101,6 +110,20 @@ export default function EnterpriseScheduleManager() {
   const [isConflictModalOpen, setIsConflictModalOpen] = useState(false);
   const [pendingAction, setPendingAction] = useState<"BULK" | "ROTATION" | null>(null);
 
+  // v4.0: Department-wise shift management (CEO requirement, Dec 2026)
+  // (a) "Group by Department" view toggle for the roster matrix grid
+  const [groupByDepartment, setGroupByDepartment] = useState(false);
+  // (b) "Assign Shift to Department" bulk action with confirmation summary
+  const [isDeptAssignOpen, setIsDeptAssignOpen] = useState(false);
+  const [deptAssignForm, setDeptAssignForm] = useState({
+    departmentId: "",
+    shiftId: "",
+    isDayOff: false,
+    startDate: initialWeek.start,
+    endDate: initialWeek.end,
+    overwrite: false,
+  });
+
   // 1. Fetch Employees
   const { data: employees, isLoading: loadingEmps } = useQuery({
     queryKey: ["adminEmployees"],
@@ -161,6 +184,213 @@ export default function EnterpriseScheduleManager() {
     enabled: activeTab === "matrix",
   });
 
+  // 5. "On Shift Now" live roster (CEO requirement, 08/12/26) — today's
+  // assignments grouped by shift with a live window flag; auto-refreshes
+  // every 60 seconds so the ACTIVE NOW badges stay current.
+  const { data: onShiftNow, isLoading: loadingOnShiftNow } = useQuery({
+    queryKey: ["onShiftNow"],
+    queryFn: async () => {
+      const token = localStorage.getItem("hrms_token");
+      const res = await api.get(`/schedules/on-shift-now`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      return res.data;
+    },
+    refetchInterval: 60000,
+  });
+
+  // 6. "Attendance by shift" summary for today (CEO cross-link: shifts and
+  // their attendance correlate) — per-shift Present / Late / Absent / On-leave
+  // counts joined with Attendance. Refreshes with the live roster.
+  const { data: shiftAttendance, isLoading: loadingShiftAttendance } = useQuery({
+    queryKey: ["shiftAttendanceSummary"],
+    queryFn: () => attendanceApi.getShiftAttendanceSummary(),
+    refetchInterval: 60000,
+  });
+
+  // Shift-wise roster view (CEO requirement, 08/12/26): segmented control
+  // filters the shift list by live status; each shift expands into status
+  // groupings of its employees (on shift now / completed / missed, plus
+  // on-leave and half-day).
+  const [shiftView, setShiftView] = useState<"ACTIVE" | "UPCOMING" | "ENDED">("ACTIVE");
+  // null = "follow the live data" (auto-expand ACTIVE shifts); after the first
+  // manual toggle this holds the user's explicit expansion set.
+  const [expandedShifts, setExpandedShifts] = useState<Set<string> | null>(null);
+
+  // Deep link into the attendance register: opens the register on the live
+  // roster's date (tenant "today" resolved by the backend).
+  const crossLinkDate = onShiftNow?.date || shiftAttendance?.date || null;
+  const attendanceRegisterHref = crossLinkDate
+    ? `/workspace/attendance?date=${crossLinkDate}`
+    : "/workspace/attendance";
+  const shiftAttendanceHref = (shiftId: string) =>
+    crossLinkDate
+      ? `/workspace/attendance?date=${crossLinkDate}&shift=${shiftId}`
+      : `/workspace/attendance?shift=${shiftId}`;
+
+  // ── Shift-wise roster helpers (CEO requirement, 08/12/26) ────────────────
+  // Clock times read as h:mm AM/PM in the viewer's (tenant) timezone.
+  const formatClockTime = (iso?: string | null) => {
+    if (!iso) return "—";
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) return "—";
+    return d.toLocaleTimeString("en-US", {
+      hour: "numeric",
+      minute: "2-digit",
+      hour12: true,
+    });
+  };
+
+  const nameInitials = (name?: string) =>
+    name
+      ? name
+          .split(" ")
+          .map((p) => p[0])
+          .slice(0, 2)
+          .join("")
+          .toUpperCase()
+      : "E";
+
+  // Normalize the per-employee attendance status into one of the roster
+  // groups. Handles the backend vocabulary (PRESENT/LATE/ABSENT/ON_LEAVE/
+  // HALF_DAY/PENDING) plus defensive aliases, falling back to the punch
+  // timestamps when status is blank.
+  const normalizeEmployeeAttendance = (emp: any) => {
+    const st = String(emp?.status || "").toUpperCase();
+    if (st === "LATE" || (!st && emp?.lateMinutes > 0)) return "late";
+    if (["PRESENT", "ACTIVE", "ON_SHIFT", "CLOCKED_IN", "WORKING"].includes(st))
+      return "present";
+    if (["ABSENT", "MISSED", "NO_PUNCH", "NO_SHOW"].includes(st)) return "absent";
+    if (["ON_LEAVE", "LEAVE"].includes(st)) return "leave";
+    if (["HALF_DAY", "HALFDAY"].includes(st)) return "halfDay";
+    if (["PENDING", "PENDING_FIELD_APPROVAL", "FIELD_PENDING"].includes(st))
+      return "pending";
+    return emp?.checkInTime ? "present" : "absent";
+  };
+
+  // Split one shift's employees into the roster groups; "present" holds both
+  // punctual and late punch-ins (late members keep their +Xm chip).
+  const groupShiftEmployees = (shift: any) => {
+    const groups: Record<string, any[]> = {
+      present: [],
+      absent: [],
+      leave: [],
+      halfDay: [],
+      pending: [],
+    };
+    for (const emp of shift?.employees || []) {
+      const kind = normalizeEmployeeAttendance(emp);
+      if (kind === "late") groups.present.push(emp);
+      else if (groups[kind]) groups[kind].push(emp);
+      else groups.absent.push(emp);
+    }
+    return groups;
+  };
+
+  const presentGroupTitle = (shift: any) => {
+    if (shift?.isNow || shift?.status === "ACTIVE") return "On shift now";
+    if (shift?.status === "ENDED") return "Completed this shift";
+    return "Punched in (shift not started)";
+  };
+
+  const shiftRowsAll: any[] = shiftAttendance?.shifts || [];
+  const shiftViewCounts = {
+    ACTIVE: shiftRowsAll.filter((s) => s.isNow || s.status === "ACTIVE").length,
+    UPCOMING: shiftRowsAll.filter((s) => s.status === "UPCOMING").length,
+    ENDED: shiftRowsAll.filter((s) => s.status === "ENDED").length,
+  };
+  const shiftRows =
+    shiftView === "ACTIVE"
+      ? shiftRowsAll.filter((s) => s.isNow || s.status === "ACTIVE")
+      : shiftRowsAll.filter((s) => s.status === shiftView);
+
+  const activeShiftIds = new Set(
+    shiftRowsAll
+      .filter((s) => s.isNow || s.status === "ACTIVE")
+      .map((s) => s.shiftId)
+  );
+  const effectiveExpandedShifts = expandedShifts ?? activeShiftIds;
+  const toggleShiftExpanded = (shiftId: string) => {
+    const next = new Set(effectiveExpandedShifts);
+    if (next.has(shiftId)) next.delete(shiftId);
+    else next.add(shiftId);
+    setExpandedShifts(next);
+  };
+
+  // Status chips per roster group (success present / rose absent / amber late
+  // +Xm / slate on-leave / amber half-day / violet field-approval pending).
+  const presentChip = (emp: any) => {
+    const st = String(emp?.status || "").toUpperCase();
+    if (st === "LATE" || (Number(emp?.lateMinutes) || 0) > 0) {
+      return <StatusChip tone="warning">Late +{emp.lateMinutes || 0}m</StatusChip>;
+    }
+    return <StatusChip tone="success">Present</StatusChip>;
+  };
+
+  const renderRosterGroup = (
+    title: string,
+    members: any[],
+    countTone: string,
+    chipFor: (emp: any) => ReactNode
+  ) => {
+    if (!members.length) return null;
+    return (
+      <div>
+        <div className="flex items-center gap-1.5 mb-1">
+          <span className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
+            {title}
+          </span>
+          <StatusChip tone={countTone}>{members.length}</StatusChip>
+        </div>
+        <div className="space-y-1">
+          {members.map((emp: any, idx: number) => (
+            <div
+              key={emp.employeeId || `${title}-${idx}`}
+              className="flex items-center justify-between gap-2 rounded-md border border-slate-100 bg-slate-50/60 px-2 py-1.5"
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <Avatar className="h-6 w-6">
+                  <AvatarFallback className="text-[10px] font-bold bg-indigo-50 text-indigo-700">
+                    {nameInitials(emp.employeeName)}
+                  </AvatarFallback>
+                </Avatar>
+                <div className="min-w-0 leading-tight">
+                  <div className="text-xs font-semibold text-slate-800 truncate">
+                    {emp.employeeName || "—"}
+                  </div>
+                  <div className="text-[10px] text-slate-400 truncate">
+                    {[emp.employeeCode, emp.department].filter(Boolean).join(" • ") || "—"}
+                  </div>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {emp.checkInTime && (
+                  <span
+                    className="inline-flex items-center gap-1 text-[10px] font-medium tabular-nums text-slate-500"
+                    title="Clock-in time"
+                  >
+                    <Clock3 className="w-3 h-3" />
+                    {formatClockTime(emp.checkInTime)}
+                  </span>
+                )}
+                {emp.checkOutTime && (
+                  <span
+                    className="inline-flex items-center gap-1 text-[10px] font-medium tabular-nums text-slate-500"
+                    title="Clock-out time"
+                  >
+                    <Clock3 className="w-3 h-3 -scale-x-100" />
+                    {formatClockTime(emp.checkOutTime)}
+                  </span>
+                )}
+                {chipFor(emp)}
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  };
+
   // Shift Template Mutations
   const saveShiftMutation = useMutation({
     mutationFn: async (payload: typeof shiftForm) => {
@@ -220,6 +450,31 @@ export default function EnterpriseScheduleManager() {
   });
 
   // Rotational Pattern Mutation
+  // Department bulk-assign mutation (POST /schedules/bulk-assign-department)
+  const deptAssignMutation = useMutation({
+    mutationFn: async (payload: any) => {
+      const token = localStorage.getItem("hrms_token");
+      const res = await api.post(`/schedules/bulk-assign-department`, payload, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      return res.data;
+    },
+    onSuccess: (data: any) => {
+      queryClient.invalidateQueries({ queryKey: ["rosterMatrix"] });
+      setIsDeptAssignOpen(false);
+      const skippedNote =
+        data.skippedCount > 0
+          ? ` ${data.skippedCount} slot(s) skipped — existing assignments kept.`
+          : "";
+      alert(
+        `Success: Assigned ${data.assignedCount} shift slot(s) across ${data.totalEmployees} employee(s) in "${data.department?.name}".${skippedNote}`,
+      );
+    },
+    onError: (err: any) => {
+      alert(err.response?.data?.message || "Failed to assign shift to the department.");
+    },
+  });
+
   const applyRotationMutation = useMutation({
     mutationFn: async (payload: any) => {
       const token = localStorage.getItem("hrms_token");
@@ -243,6 +498,34 @@ export default function EnterpriseScheduleManager() {
       alert(err.response?.data?.message || "Failed to apply rotational pattern.");
     },
   });
+
+  // Week Navigator Handlers
+  // Active employees of the department selected in the
+  // "Assign Shift to Department" dialog (drives the confirmation summary)
+  const deptTargetEmployees = (employees || []).filter(
+    (emp: any) =>
+      (emp.department?.id === deptAssignForm.departmentId ||
+        emp.departmentId === deptAssignForm.departmentId) &&
+      emp.employmentStatus === "ACTIVE"
+  );
+  const DEPT_NAMES_PREVIEW_LIMIT = 8;
+  const deptPreviewNames = deptTargetEmployees
+    .slice(0, DEPT_NAMES_PREVIEW_LIMIT)
+    .map((emp: any) => `${emp.firstName} ${emp.lastName}`.trim());
+
+  // Week Navigator Handlers
+  // "On Shift Now" chip helpers (same pattern as the employee directory)
+  const getProfilePhotoUrl = (photoPath?: string | null) => {
+    if (!photoPath) return "";
+    if (photoPath.startsWith("http://") || photoPath.startsWith("https://")) {
+      return photoPath;
+    }
+    return `${API_BASE_URL}${photoPath}`;
+  };
+  const getInitials = (firstName?: string, lastName?: string) => {
+    if (!firstName) return "E";
+    return `${firstName.charAt(0)}${lastName?.charAt(0) || ""}`.toUpperCase();
+  };
 
   // Week Navigator Handlers
   const handleNavigateWeek = (offsetDays: number) => {
@@ -326,6 +609,364 @@ export default function EnterpriseScheduleManager() {
       </div>
 
       {/* ============================================================ */}
+      {/* ON SHIFT NOW — LIVE ROSTER (CEO requirement, 08/12/26)        */}
+      {/* One card per shift scheduled today; employees who are inside  */}
+      {/* their shift window right now are flagged ACTIVE NOW.          */}
+      {/* ============================================================ */}
+      <Card className="border-slate-200 shadow-sm">
+        <CardHeader className="bg-slate-50/75 border-b border-slate-100 py-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <CardTitle className="text-base font-semibold text-slate-800 flex items-center gap-2">
+                <Activity className="w-4 h-4 text-emerald-500" />
+                On Shift Now
+              </CardTitle>
+              <CardDescription className="text-xs">
+                Employees scheduled on each shift today, checked live against the current shift window
+                {onShiftNow?.timeZone ? ` (${onShiftNow.timeZone})` : ""}. Auto-refreshes every minute.
+              </CardDescription>
+            </div>
+            {onShiftNow && (
+              <Badge variant="secondary" className="text-xs font-medium w-fit">
+                {onShiftNow.shifts?.length || 0} shifts · {onShiftNow.totalOnDutyEmployees || 0} employees on duty
+              </Badge>
+            )}
+          </div>
+        </CardHeader>
+        <CardContent className="p-4">
+          {loadingOnShiftNow ? (
+            <div className="py-10 text-center text-slate-400 text-sm">
+              <Loader2 className="w-5 h-5 animate-spin mx-auto mb-2 text-emerald-500" />
+              Checking today's roster...
+            </div>
+          ) : !onShiftNow?.shifts?.length ? (
+            <div className="py-10 text-center text-slate-500 text-sm">
+              No shifts scheduled for today.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+              {onShiftNow.shifts.map((group: any) => (
+                <div
+                  key={group.shiftId}
+                  className={`rounded-xl border p-3 ${
+                    group.isNow
+                      ? "border-emerald-300 bg-emerald-50/50"
+                      : "border-slate-200 bg-white"
+                  }`}
+                >
+                  {/* Shift header + live status badge */}
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      {group.isNightShift || group.isOvernight ? (
+                        <Moon className="w-4 h-4 text-indigo-600 shrink-0" />
+                      ) : (
+                        <Sun className="w-4 h-4 text-amber-500 shrink-0" />
+                      )}
+                      <div>
+                        <div className="text-sm font-semibold text-slate-900">{group.shiftName}</div>
+                        <div className="text-[11px] text-slate-500">
+                          {group.startTime} – {group.endTime}
+                          {group.isOvernight ? " (overnight)" : ""}
+                        </div>
+                      </div>
+                    </div>
+                    {group.isNow ? (
+                      <Badge className="bg-emerald-600 hover:bg-emerald-600 text-white text-[10px] font-bold tracking-wide">
+                        ACTIVE NOW
+                      </Badge>
+                    ) : (
+                      <Badge
+                        variant="outline"
+                        className={`text-[10px] font-semibold ${
+                          group.status === "UPCOMING"
+                            ? "bg-amber-50 text-amber-700 border-amber-200"
+                            : "bg-slate-100 text-slate-400 border-slate-200"
+                        }`}
+                      >
+                        {group.status === "UPCOMING" ? "Upcoming" : "Ended"}
+                      </Badge>
+                    )}
+                  </div>
+
+                  {/* Scheduled count + deep link into the attendance register
+                      for this shift (CEO cross-link: shifts ↔ attendance) */}
+                  <div className="flex items-center justify-between gap-2 mt-2 mb-2">
+                    <div className="text-[11px] font-medium text-slate-500">
+                      {group.employees.length} employee{group.employees.length === 1 ? "" : "s"} scheduled
+                    </div>
+                    <Link
+                      href={shiftAttendanceHref(group.shiftId)}
+                      className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-white px-2 py-1 text-[11px] font-semibold text-indigo-600 shadow-xs hover:bg-indigo-50"
+                      title={`Open the attendance register for ${group.shiftName}`}
+                    >
+                      View attendance
+                      <ArrowRight className="w-3 h-3" />
+                    </Link>
+                  </div>
+
+                  {/* Employee chips: avatar, name, code, department, clock-in state */}
+                  <div className="flex flex-wrap gap-2">
+                    {group.employees.map((emp: any) => (
+                      <div
+                        key={emp.id}
+                        className="flex items-center gap-2 rounded-full border border-slate-200 bg-white pl-1 pr-3 py-1"
+                      >
+                        <Avatar className="h-6 w-6">
+                          <AvatarImage
+                            src={getProfilePhotoUrl(emp.profilePhoto)}
+                            alt={`${emp.firstName} ${emp.lastName}`}
+                            className="object-cover"
+                          />
+                          <AvatarFallback className="text-[10px] font-bold bg-indigo-50 text-indigo-700">
+                            {getInitials(emp.firstName, emp.lastName)}
+                          </AvatarFallback>
+                        </Avatar>
+                        <div className="leading-tight max-w-[190px]">
+                          <div className="text-xs font-semibold text-slate-800 flex items-center gap-1.5">
+                            <span className="truncate">{emp.firstName} {emp.lastName}</span>
+                            <span
+                              className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                                emp.clockedInToday ? "bg-emerald-500" : "bg-slate-300"
+                              }`}
+                              title={emp.clockedInToday ? "Clocked in today" : "Not clocked in yet"}
+                            />
+                          </div>
+                          <div className="text-[10px] text-slate-400 truncate">
+                            {emp.employeeCode ? `${emp.employeeCode} • ` : ""}
+                            {emp.department} • {emp.designation}
+                            {emp.clockedInToday ? " • Clocked In" : ""}
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      {/* ============================================================ */}
+      {/* ATTENDANCE BY SHIFT — TODAY (CEO cross-link, 08/12/26)        */}
+      {/* Per-shift Present / Late / Absent / On-leave counts joined    */}
+      {/* with today's Attendance records so shifts and attendance      */}
+      {/* read as one connected system.                                 */}
+      {/* ============================================================ */}
+      <SectionCard
+        title="Attendance by shift — today"
+        icon={ClipboardCheck}
+        subtitle={`Shift-wise roster: expand a shift to see who is on shift now, who completed it, who missed the punch, plus on-leave and half-day groupings${shiftAttendance?.timeZone ? ` (${shiftAttendance.timeZone})` : ""}. Auto-refreshes every minute.`}
+        actions={
+          <Link href={attendanceRegisterHref} className={btn.outline} title="Open the full attendance register">
+            Open attendance register
+            <ArrowRight className="w-3.5 h-3.5" />
+          </Link>
+        }
+      >
+        {loadingShiftAttendance ? (
+          <div className="py-8 text-center text-slate-400 text-sm">
+            <Loader2 className="w-5 h-5 animate-spin mx-auto mb-2 text-emerald-500" />
+            Joining shifts with today's attendance...
+          </div>
+        ) : !shiftAttendance?.shifts?.length ? (
+          <div className="py-8 text-center text-slate-500 text-sm">
+            No shifts scheduled for today, so there is no per-shift attendance to correlate yet.
+          </div>
+        ) : (
+          <div className="space-y-4">
+            {/* Totals strip */}
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge variant="secondary" className="text-xs font-medium">
+                {shiftAttendance.totals?.scheduled || 0} scheduled across {shiftAttendance.totals?.shifts || 0} shifts
+              </Badge>
+              <StatusChip tone="success">Present {shiftAttendance.totals?.present || 0}</StatusChip>
+              <StatusChip tone="warning">Late {shiftAttendance.totals?.late || 0}</StatusChip>
+              <StatusChip tone="danger">Absent {shiftAttendance.totals?.absent || 0}</StatusChip>
+              <StatusChip tone="info">On leave {shiftAttendance.totals?.onLeave || 0}</StatusChip>
+              {(shiftAttendance.totals?.halfDay || 0) > 0 && (
+                <StatusChip tone="warning">Half day {shiftAttendance.totals.halfDay}</StatusChip>
+              )}
+              {(shiftAttendance.totals?.pendingFieldApproval || 0) > 0 && (
+                <StatusChip tone="violet">Field approval pending {shiftAttendance.totals.pendingFieldApproval}</StatusChip>
+              )}
+              {(shiftAttendance.totals?.clockedIn || 0) > 0 && (
+                <StatusChip tone="neutral">Clocked in {shiftAttendance.totals.clockedIn}</StatusChip>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-5 gap-4">
+              {/* Present counts per shift */}
+              <div className="lg:col-span-2">
+                <p className="mb-2 text-xs font-semibold text-slate-600">
+                  Employees present (incl. late) per shift
+                </p>
+                <HBars
+                  data={shiftAttendance.shifts.map((s: any) => ({
+                    label: s.shiftName,
+                    value: (s.present || 0) + (s.late || 0),
+                  }))}
+                  colors={["#059669"]}
+                  format={(n: number) => `${n}`}
+                />
+              </div>
+
+              {/* Shift-wise roster view: segmented status control + expandable
+                  shift rows (CEO requirement, 08/12/26) */}
+              <div className="lg:col-span-3 space-y-2.5">
+                {/* Segmented control: Active now · Upcoming · Completed shifts */}
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center bg-slate-100 p-1 rounded-lg border border-slate-200">
+                    {(["ACTIVE", "UPCOMING", "ENDED"] as const).map((view) => (
+                      <button
+                        key={view}
+                        type="button"
+                        onClick={() => setShiftView(view)}
+                        className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md transition-all ${
+                          shiftView === view
+                            ? "bg-white text-slate-900 shadow-sm"
+                            : "text-slate-600 hover:text-slate-900"
+                        }`}
+                      >
+                        {view === "ACTIVE" ? "Active now" : view === "UPCOMING" ? "Upcoming" : "Completed shifts"}
+                        <span
+                          className={`inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full text-[10px] font-bold tabular-nums ${
+                            shiftView === view
+                              ? "bg-slate-900 text-white"
+                              : "bg-slate-200 text-slate-500"
+                          }`}
+                        >
+                          {shiftViewCounts[view]}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {shiftRows.length === 0 ? (
+                  <div className="py-6 text-center text-slate-500 text-xs rounded-lg border border-dashed border-slate-200">
+                    No {shiftView === "ACTIVE" ? "shifts are live right now" : shiftView === "UPCOMING" ? "upcoming shifts today" : "completed shifts today"}.
+                  </div>
+                ) : (
+                  shiftRows.map((s: any) => {
+                    const groups = groupShiftEmployees(s);
+                    const isExpanded = effectiveExpandedShifts.has(s.shiftId);
+                    return (
+                      <div
+                        key={s.shiftId}
+                        className={`rounded-lg border ${
+                          s.isNow ? "border-emerald-300 bg-emerald-50/40" : "border-slate-200 bg-white"
+                        }`}
+                      >
+                        {/* Shift header: expand toggle + deep link */}
+                        <div className="flex items-start justify-between gap-2 p-2.5 pb-2">
+                          <button
+                            type="button"
+                            onClick={() => toggleShiftExpanded(s.shiftId)}
+                            className="flex-1 min-w-0 text-left group/shift"
+                            title={isExpanded ? "Collapse shift roster" : "Expand shift roster"}
+                          >
+                            <div className="flex flex-wrap items-center gap-2 min-w-0">
+                              {s.isNightShift || s.isOvernight ? (
+                                <Moon className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+                              ) : (
+                                <Sun className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                              )}
+                              <span className="truncate text-xs font-semibold text-slate-800">
+                                {s.shiftName}
+                                <span className="ml-1.5 font-normal tabular-nums text-slate-400">
+                                  {s.startTime} – {s.endTime}
+                                </span>
+                              </span>
+                              {s.isNow ? (
+                                <Badge className="bg-emerald-600 hover:bg-emerald-600 text-white text-[9px] font-bold tracking-wide">
+                                  ACTIVE NOW
+                                </Badge>
+                              ) : (
+                                <Badge
+                                  variant="outline"
+                                  className={`text-[9px] font-semibold ${
+                                    s.status === "UPCOMING"
+                                      ? "bg-amber-50 text-amber-700 border-amber-200"
+                                      : "bg-slate-100 text-slate-400 border-slate-200"
+                                  }`}
+                                >
+                                  {s.status === "UPCOMING" ? "Upcoming" : "Ended"}
+                                </Badge>
+                              )}
+                              <ChevronDown
+                                className={`w-3.5 h-3.5 shrink-0 text-slate-400 transition-transform ${
+                                  isExpanded ? "rotate-180" : ""
+                                }`}
+                              />
+                            </div>
+                            {/* Counts per group (mini chips) */}
+                            <div className="flex flex-wrap items-center gap-1.5 mt-2">
+                              <StatusChip tone="neutral">Scheduled {s.scheduled}</StatusChip>
+                              <StatusChip tone="success">Present {s.present}</StatusChip>
+                              <StatusChip tone="warning">Late {s.late}</StatusChip>
+                              <StatusChip tone="danger">Absent {s.absent}</StatusChip>
+                              <StatusChip tone="info">On leave {s.onLeave}</StatusChip>
+                              {s.halfDay > 0 && <StatusChip tone="warning">Half day {s.halfDay}</StatusChip>}
+                              {s.pendingFieldApproval > 0 && (
+                                <StatusChip tone="violet">Field approval pending {s.pendingFieldApproval}</StatusChip>
+                              )}
+                            </div>
+                            <div className="mt-2 flex items-center gap-2">
+                              <ProgressBar
+                                value={s.attendanceRate}
+                                tone={s.attendanceRate >= 80 ? "emerald" : s.attendanceRate >= 50 ? "amber" : "rose"}
+                                className="flex-1"
+                              />
+                              <span className="text-[11px] font-semibold tabular-nums text-slate-500">
+                                {s.attendanceRate}% attendance
+                              </span>
+                            </div>
+                          </button>
+                          <Link
+                            href={shiftAttendanceHref(s.shiftId)}
+                            className="inline-flex items-center gap-1 text-[11px] font-semibold text-indigo-600 hover:text-indigo-800 mt-0.5 shrink-0"
+                            title={`Open the attendance register for ${s.shiftName}`}
+                          >
+                            View attendance
+                            <ArrowRight className="w-3 h-3" />
+                          </Link>
+                        </div>
+
+                        {/* Expanded: employee-level status groupings */}
+                        {isExpanded && (
+                          <div className="border-t border-slate-100 px-2.5 py-2.5 space-y-3">
+                            {renderRosterGroup(presentGroupTitle(s), groups.present, "success", presentChip)}
+                            {renderRosterGroup("Missed / absent (no punch)", groups.absent, "danger", () => (
+                              <StatusChip tone="danger">Absent</StatusChip>
+                            ))}
+                            {renderRosterGroup("On leave", groups.leave, "info", () => (
+                              <StatusChip tone="neutral">On leave</StatusChip>
+                            ))}
+                            {renderRosterGroup("Half day", groups.halfDay, "warning", () => (
+                              <StatusChip tone="warning">Half day</StatusChip>
+                            ))}
+                            {renderRosterGroup("Field approval pending", groups.pending, "violet", () => (
+                              <StatusChip tone="violet">Pending</StatusChip>
+                            ))}
+                            {!s.employees?.length && (
+                              <div className="text-[11px] text-slate-400 text-center py-1">
+                                No employees scheduled on this shift today.
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+      </SectionCard>
+
+      {/* ============================================================ */}
       {/* TAB 1: VISUAL ROSTER MATRIX GRID */}
       {/* ============================================================ */}
       {activeTab === "matrix" && (
@@ -361,6 +1002,20 @@ export default function EnterpriseScheduleManager() {
                     ))}
                   </select>
                 </div>
+
+                {/* v4.0: Department-wise grouping toggle (CEO requirement) */}
+                <button
+                  type="button"
+                  onClick={() => setGroupByDepartment((v) => !v)}
+                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold border transition-colors ${
+                    groupByDepartment
+                      ? "bg-indigo-600 text-white border-indigo-600"
+                      : "bg-white text-slate-600 border-slate-200 hover:bg-slate-50"
+                  }`}
+                >
+                  <Layers className="w-3.5 h-3.5" />
+                  Group by Department
+                </button>
               </div>
 
               {/* Legend */}
@@ -433,7 +1088,11 @@ export default function EnterpriseScheduleManager() {
                       </TableRow>
                     </TableHeader>
                     <TableBody>
-                      {rosterMatrix?.matrix?.map((row: any) => (
+                      {(() => {
+                        // v4.0: "Group by Department" — when enabled, rows are
+                        // grouped under department header rows.
+                        const rows: any[] = rosterMatrix?.matrix || [];
+                        const renderRow = (row: any) => (
                         <TableRow key={row.employeeId} className="hover:bg-slate-50/50">
                           {/* Sticky Employee Identity Cell */}
                           <TableCell className="font-medium sticky left-0 bg-white z-10 border-r border-slate-100">
@@ -493,7 +1152,44 @@ export default function EnterpriseScheduleManager() {
                             );
                           })}
                         </TableRow>
-                      ))}
+                        );
+                        if (!groupByDepartment) {
+                          return rows.map(renderRow);
+                        }
+                        const groups = new Map<string, any[]>();
+                        for (const row of rows) {
+                          const key = row.department || "Unassigned";
+                          if (!groups.has(key)) groups.set(key, []);
+                          groups.get(key)!.push(row);
+                        }
+                        const elements: any[] = [];
+                        Array.from(groups.keys())
+                          .sort()
+                          .forEach((deptName) => {
+                            const members = groups.get(deptName)!;
+                            elements.push(
+                              <TableRow
+                                key={`dept-header-${deptName}`}
+                                className="bg-slate-100/80 hover:bg-slate-100/80"
+                              >
+                                <TableCell
+                                  colSpan={(rosterMatrix?.days?.length || 0) + 1}
+                                  className="py-2"
+                                >
+                                  <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wide text-slate-700">
+                                    <Layers className="w-3.5 h-3.5 text-indigo-500" />
+                                    {deptName}
+                                    <Badge variant="secondary" className="text-[10px] font-semibold">
+                                      {members.length} employees
+                                    </Badge>
+                                  </div>
+                                </TableCell>
+                              </TableRow>
+                            );
+                            members.forEach((row: any) => elements.push(renderRow(row)));
+                          });
+                        return elements;
+                      })()}
                     </TableBody>
                   </Table>
                 </div>
@@ -522,23 +1218,35 @@ export default function EnterpriseScheduleManager() {
                       : "Build recurring rotation patterns (e.g. 2 Morning, 2 Evening, 2 Night, 2 Off) across cycles."}
                   </CardDescription>
                 </div>
-                <div className="flex items-center bg-slate-200 p-0.5 rounded-md text-xs">
-                  <button
-                    onClick={() => setBulkMode("RANGE")}
-                    className={`px-2.5 py-1 rounded font-medium ${
-                      bulkMode === "RANGE" ? "bg-white text-slate-900 shadow-xs" : "text-slate-600"
-                    }`}
+                <div className="flex items-center gap-2">
+                  {/* v4.0: dedicated department bulk action (CEO requirement) */}
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="h-8 text-xs bg-white"
+                    onClick={() => setIsDeptAssignOpen(true)}
                   >
-                    Fixed Date Range
-                  </button>
-                  <button
-                    onClick={() => setBulkMode("ROTATION")}
-                    className={`px-2.5 py-1 rounded font-medium ${
-                      bulkMode === "ROTATION" ? "bg-white text-slate-900 shadow-xs" : "text-slate-600"
-                    }`}
-                  >
-                    Rotational Pattern
-                  </button>
+                    <Users className="w-3.5 h-3.5 text-indigo-500 mr-1" />
+                    Assign Shift to Department
+                  </Button>
+                  <div className="flex items-center bg-slate-200 p-0.5 rounded-md text-xs">
+                    <button
+                      onClick={() => setBulkMode("RANGE")}
+                      className={`px-2.5 py-1 rounded font-medium ${
+                        bulkMode === "RANGE" ? "bg-white text-slate-900 shadow-xs" : "text-slate-600"
+                      }`}
+                    >
+                      Fixed Date Range
+                    </button>
+                    <button
+                      onClick={() => setBulkMode("ROTATION")}
+                      className={`px-2.5 py-1 rounded font-medium ${
+                        bulkMode === "ROTATION" ? "bg-white text-slate-900 shadow-xs" : "text-slate-600"
+                      }`}
+                    >
+                      Rotational Pattern
+                    </button>
+                  </div>
                 </div>
               </div>
             </CardHeader>
@@ -1091,6 +1799,170 @@ export default function EnterpriseScheduleManager() {
               className="bg-rose-600 hover:bg-rose-700 text-white"
             >
               Acknowledge & Force Override
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+      {/* ============================================================ */}
+      {/* MODAL 3: ASSIGN SHIFT TO DEPARTMENT (CEO requirement, Dec 2026) */}
+      {/* ============================================================ */}
+      <Dialog open={isDeptAssignOpen} onOpenChange={setIsDeptAssignOpen}>
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-base text-slate-900">
+              <Users className="w-5 h-5 text-indigo-500" /> Assign Shift to Department
+            </DialogTitle>
+            <DialogDescription className="text-xs text-slate-500">
+              Apply one shift to every active employee of a department across a
+              date range. Employees who already have an assignment on a target
+              date are skipped unless you enable overwrite.
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-4 pt-2 text-xs">
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="font-semibold text-slate-700 block mb-1">Department</label>
+                <select
+                  value={deptAssignForm.departmentId}
+                  onChange={(e) =>
+                    setDeptAssignForm({ ...deptAssignForm, departmentId: e.target.value })
+                  }
+                  className="w-full border rounded-md p-2 text-sm bg-white"
+                >
+                  <option value="">-- Choose Department --</option>
+                  {departments?.map((dept: any) => (
+                    <option key={dept.id} value={dept.id}>
+                      {dept.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="font-semibold text-slate-700 block mb-1">Shift</label>
+                <select
+                  value={deptAssignForm.isDayOff ? "OFF" : deptAssignForm.shiftId}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    if (val === "OFF") {
+                      setDeptAssignForm({ ...deptAssignForm, isDayOff: true, shiftId: "" });
+                    } else {
+                      setDeptAssignForm({ ...deptAssignForm, isDayOff: false, shiftId: val });
+                    }
+                  }}
+                  className="w-full border rounded-md p-2 text-sm bg-white"
+                >
+                  <option value="">-- Choose Shift --</option>
+                  <option value="OFF">Day Off</option>
+                  {shifts?.map((s: any) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name} ({s.startTime} - {s.endTime}) {s.isNightShift ? "🌙" : "☀️"}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="font-semibold text-slate-700 block mb-1">Start Date</label>
+                <Input
+                  type="date"
+                  value={deptAssignForm.startDate}
+                  onChange={(e) =>
+                    setDeptAssignForm({ ...deptAssignForm, startDate: e.target.value })
+                  }
+                />
+              </div>
+              <div>
+                <label className="font-semibold text-slate-700 block mb-1">End Date</label>
+                <Input
+                  type="date"
+                  value={deptAssignForm.endDate}
+                  onChange={(e) =>
+                    setDeptAssignForm({ ...deptAssignForm, endDate: e.target.value })
+                  }
+                />
+              </div>
+            </div>
+
+            <div className="flex items-center space-x-2">
+              <input
+                type="checkbox"
+                id="deptOverwrite"
+                checked={deptAssignForm.overwrite}
+                onChange={(e) =>
+                  setDeptAssignForm({ ...deptAssignForm, overwrite: e.target.checked })
+                }
+                className="w-4 h-4 text-emerald-600 rounded"
+              />
+              <label htmlFor="deptOverwrite" className="font-medium text-slate-700 cursor-pointer">
+                Overwrite existing assignments (otherwise conflicting dates are skipped)
+              </label>
+            </div>
+
+            {/* Confirmation summary: employee count + name preview */}
+            <div className="rounded-md border border-slate-200 bg-slate-50 p-3 space-y-1.5">
+              <div className="font-semibold text-slate-800">
+                This will assign{" "}
+                {deptAssignForm.isDayOff
+                  ? "a Day Off"
+                  : shifts?.find((s: any) => s.id === deptAssignForm.shiftId)?.name || "the selected shift"}{" "}
+                to{" "}
+                <span className="text-indigo-700">
+                  {deptAssignForm.departmentId
+                    ? `${deptTargetEmployees.length} active employee(s)`
+                    : "— select a department"}
+                </span>
+                .
+              </div>
+              {deptAssignForm.departmentId && deptTargetEmployees.length > 0 && (
+                <div className="text-slate-500 leading-relaxed">
+                  {deptPreviewNames.join(", ")}
+                  {deptTargetEmployees.length > DEPT_NAMES_PREVIEW_LIMIT &&
+                    ` and ${deptTargetEmployees.length - DEPT_NAMES_PREVIEW_LIMIT} more`}
+                </div>
+              )}
+              {deptAssignForm.departmentId && deptTargetEmployees.length === 0 && (
+                <div className="text-amber-700">
+                  No active employees found in this department.
+                </div>
+              )}
+            </div>
+          </div>
+
+          <DialogFooter className="gap-2 sm:gap-0 pt-2">
+            <Button variant="outline" size="sm" onClick={() => setIsDeptAssignOpen(false)}>
+              Cancel
+            </Button>
+            <Button
+              size="sm"
+              onClick={() =>
+                deptAssignMutation.mutate({
+                  departmentId: deptAssignForm.departmentId,
+                  shiftId: deptAssignForm.isDayOff ? undefined : deptAssignForm.shiftId,
+                  isDayOff: deptAssignForm.isDayOff,
+                  startDate: deptAssignForm.startDate,
+                  endDate: deptAssignForm.endDate,
+                  overwrite: deptAssignForm.overwrite,
+                })
+              }
+              disabled={
+                deptAssignMutation.isPending ||
+                !deptAssignForm.departmentId ||
+                (!deptAssignForm.shiftId && !deptAssignForm.isDayOff) ||
+                deptTargetEmployees.length === 0
+              }
+              className="bg-indigo-600 hover:bg-indigo-700 text-white"
+            >
+              {deptAssignMutation.isPending ? (
+                <Loader2 className="w-4 h-4 animate-spin mr-2" />
+              ) : (
+                <CheckCircle2 className="w-4 h-4 mr-2" />
+              )}
+              {deptAssignForm.departmentId
+                ? `Assign to ${deptTargetEmployees.length} Employee(s)`
+                : "Assign"}
             </Button>
           </DialogFooter>
         </DialogContent>

@@ -8,6 +8,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
 import {
   BulkAssignScheduleDto,
+  BulkAssignDepartmentDto,
   ApplyRotationPatternDto,
   QueryRosterMatrixDto,
 } from './dto/schedule-operations.dto';
@@ -19,6 +20,34 @@ export interface ShiftComplianceConflict {
   type: 'REST_PERIOD_VIOLATION' | 'MAX_CONSECUTIVE_DAYS_VIOLATION';
   message: string;
   severity: 'WARNING' | 'ERROR';
+}
+
+// "On Shift Now" payload types (CEO requirement, 08/12/26)
+export interface OnShiftEmployee {
+  id: string;
+  firstName: string;
+  lastName: string;
+  employeeCode: string | null;
+  department: string;
+  designation: string;
+  profilePhoto: string | null;
+  clockedInToday: boolean;
+  attendanceStatus: string | null;
+  clockInTime: Date | null;
+  clockOutTime: Date | null;
+  isPresent: boolean;
+}
+
+export interface OnShiftGroup {
+  shiftId: string;
+  shiftName: string;
+  startTime: string;
+  endTime: string;
+  isNightShift: boolean;
+  isOvernight: boolean;
+  isNow: boolean;
+  status: 'ACTIVE' | 'UPCOMING' | 'ENDED';
+  employees: OnShiftEmployee[];
 }
 
 @Injectable()
@@ -603,6 +632,195 @@ export class ScheduleService {
   }
 
   // ========================================================
+  // DEPARTMENT-WISE SHIFT MANAGEMENT (CEO requirement, Dec 2026)
+  // ========================================================
+  /**
+   * Assign one shift to EVERY active employee of a department across a date
+   * range. Reuses the single-assignment upsert logic (same shape as
+   * assignSchedule) but batches it inside a single transaction.
+   *
+   * Skip semantics: when an employee already has an assignment on a target
+   * date, that date is SKIPPED unless `overwrite: true` is passed — so an
+   * existing roster is never silently clobbered.
+   */
+  async bulkAssignDepartment(
+    companyId: string,
+    dto: BulkAssignDepartmentDto,
+    userRole: string,
+    actorId?: string,
+  ) {
+    // 1. Resolve the department and its active employees
+    const department = await this.prisma.department.findFirst({
+      where: { id: dto.departmentId, companyId },
+      select: { id: true, name: true },
+    });
+    if (!department) {
+      throw new NotFoundException('Department not found in your organization.');
+    }
+
+    const departmentEmployees = await this.prisma.employee.findMany({
+      where: {
+        companyId,
+        departmentId: dto.departmentId,
+        employmentStatus: 'ACTIVE',
+      },
+      select: { id: true, firstName: true, lastName: true },
+      orderBy: [{ firstName: 'asc' }, { lastName: 'asc' }],
+    });
+
+    if (departmentEmployees.length === 0) {
+      throw new BadRequestException(
+        `No active employees found in the "${department.name}" department.`,
+      );
+    }
+
+    // 2. Assert Manager Scope (managers may only roster their own department)
+    await this.assertManagerScope(
+      companyId,
+      actorId || '',
+      userRole,
+      departmentEmployees.map((e) => e.id),
+    );
+
+    const start = new Date(dto.startDate);
+    start.setUTCHours(0, 0, 0, 0);
+    const end = new Date(dto.endDate);
+    end.setUTCHours(0, 0, 0, 0);
+
+    if (start > end) {
+      throw new BadRequestException('Start date cannot be after end date.');
+    }
+
+    const shift =
+      dto.shiftId && !dto.isDayOff
+        ? await this.prisma.shift.findFirst({
+            where: { id: dto.shiftId, companyId },
+          })
+        : null;
+
+    if (dto.shiftId && !dto.isDayOff && !shift) {
+      throw new NotFoundException('Shift template not found in your organization.');
+    }
+
+    // 3. Load every existing assignment in the window for these employees —
+    //    this drives the "skip conflicting assignment" behaviour.
+    const targetIds = departmentEmployees.map((e) => e.id);
+    const existingSchedules = await this.prisma.schedule.findMany({
+      where: {
+        companyId,
+        employeeId: { in: targetIds },
+        date: { gte: start, lte: end },
+      },
+      select: { employeeId: true, date: true, shiftId: true, isDayOff: true },
+    });
+    const existingKey = (employeeId: string, date: Date) =>
+      `${employeeId}::${date.toISOString().split('T')[0]}`;
+    const existingMap = new Map(
+      existingSchedules.map((s) => [existingKey(s.employeeId, s.date), s]),
+    );
+
+    // 4. Build the upsert batch (same record shape as assignSchedule)
+    // PrismaPromise (not plain Promise) is required by prisma.$transaction.
+    const upserts: Array<ReturnType<PrismaService['schedule']['upsert']>> = [];
+    let assignedCount = 0;
+    let skippedCount = 0;
+    const skippedByEmployee = new Map<string, Set<string>>();
+
+    const current = new Date(start);
+    while (current <= end) {
+      const dayOfWeek = current.getUTCDay();
+      if (!dto.daysOfWeek || dto.daysOfWeek.includes(dayOfWeek)) {
+        for (const emp of departmentEmployees) {
+          const shiftDate = new Date(current);
+          const key = existingKey(emp.id, shiftDate);
+          const existing = existingMap.get(key);
+
+          if (existing && !dto.overwrite) {
+            skippedCount++;
+            if (!skippedByEmployee.has(emp.id)) {
+              skippedByEmployee.set(emp.id, new Set());
+            }
+            skippedByEmployee.get(emp.id)!.add(key.split('::')[1]);
+            continue;
+          }
+
+          const targetShiftId = dto.isDayOff ? null : (shift?.id ?? null);
+          const targetIsDayOff = dto.isDayOff || false;
+
+          upserts.push(
+            this.prisma.schedule.upsert({
+              where: {
+                employeeId_date: { employeeId: emp.id, date: shiftDate },
+              },
+              update: { shiftId: targetShiftId, isDayOff: targetIsDayOff },
+              create: {
+                companyId,
+                employeeId: emp.id,
+                date: shiftDate,
+                shiftId: targetShiftId,
+                isDayOff: targetIsDayOff,
+              },
+            }),
+          );
+          assignedCount++;
+        }
+      }
+      current.setUTCDate(current.getUTCDate() + 1);
+    }
+
+    // 5. Single-transaction write
+    if (upserts.length > 0) {
+      await this.prisma.$transaction(upserts);
+    }
+
+    const skippedSummary = Array.from(skippedByEmployee.entries()).map(
+      ([employeeId, dates]) => {
+        const emp = departmentEmployees.find((e) => e.id === employeeId);
+        return {
+          employeeId,
+          employeeName: emp ? `${emp.firstName} ${emp.lastName}`.trim() : employeeId,
+          dates: Array.from(dates).sort(),
+        };
+      },
+    );
+
+    await this.auditService.logAction(
+      companyId,
+      actorId || null,
+      'CREATE',
+      'Schedule',
+      'BULK_DEPARTMENT_ROSTER',
+      null,
+      {
+        departmentId: department.id,
+        departmentName: department.name,
+        shiftId: shift?.id ?? null,
+        startDate: dto.startDate,
+        endDate: dto.endDate,
+        totalEmployees: departmentEmployees.length,
+        assigned: assignedCount,
+        skipped: skippedCount,
+        overwritten: dto.overwrite || false,
+      },
+    );
+
+    return {
+      success: true,
+      department: { id: department.id, name: department.name },
+      shift: shift ? { id: shift.id, name: shift.name } : null,
+      isDayOff: dto.isDayOff || false,
+      totalEmployees: departmentEmployees.length,
+      employeeNames: departmentEmployees.map(
+        (e) => `${e.firstName} ${e.lastName}`.trim(),
+      ),
+      assignedCount,
+      skippedCount,
+      skipped: skippedSummary,
+      overwritten: dto.overwrite || false,
+    };
+  }
+
+  // ========================================================
   // ENTERPRISE SAAS: RECURRING ROTATIONAL SHIFT PATTERNS
   // ========================================================
   async applyRotationPattern(
@@ -918,6 +1136,614 @@ export class ScheduleService {
       matrix,
       totalEmployees: employees.length,
     };
+  }
+
+  // ========================================================
+  // "ON SHIFT NOW" LIVE ROSTER (CEO requirement, 08/12/26)
+  // ========================================================
+  /**
+   * Groups TODAY's shift assignments by shift template and flags whether the
+   * current time is inside each shift's window, so admins can see at a glance
+   * which employees are on duty right now (name, code, department,
+   * designation, photo and today's clock-in state).
+   *
+   * Day/window resolution mirrors the attendance cron: schedules and
+   * attendance records are keyed to the tenant's configured timezone
+   * (company.settings.timeZone, default UTC), and shift "HH:MM" strings are
+   * compared against the tenant wall-clock. Overnight shifts (end < start or
+   * flagged isNightShift) wrap past midnight.
+   */
+  async getOnShiftNow(companyId: string) {
+    const company = await this.prisma.company.findUnique({
+      where: { id: companyId },
+      include: { settings: true },
+    });
+    const timeZone = company?.settings?.timeZone || 'UTC';
+
+    // Tenant "today" — same day-bounds convention the attendance cron uses,
+    // so schedule rows and today's attendance records line up.
+    const { startOfDay: today, endOfDay } = this.getTenantDayBounds(timeZone);
+    const nowMinutes = this.getWallClockMinutes(new Date(), timeZone);
+
+    // 1. Today's shift assignments for ACTIVE employees (day offs excluded).
+    const schedules = await this.prisma.schedule.findMany({
+      where: {
+        companyId,
+        date: { gte: today, lte: endOfDay },
+        isDayOff: false,
+        shiftId: { not: null },
+        employee: { employmentStatus: 'ACTIVE' },
+      },
+      include: {
+        shift: true,
+        employee: {
+          select: {
+            id: true,
+            firstName: true,
+            lastName: true,
+            employeeCode: true,
+            profilePhoto: true,
+            department: { select: { id: true, name: true } },
+            designation: { select: { id: true, name: true } },
+          },
+        },
+      },
+    });
+    if (schedules.length === 0) {
+      return {
+        date: today.toISOString().split('T')[0],
+        timeZone,
+        shifts: [],
+        totalShifts: 0,
+        totalScheduledEmployees: 0,
+        totalOnDutyEmployees: 0,
+      };
+    }
+
+    // 2. Active swap/proxy overrides can replace (or remove) the scheduled
+    //    shift: overrideShiftId === null means the employee gave it away.
+    const overrides = await this.prisma.shiftAssignmentOverride.findMany({
+      where: {
+        companyId,
+        employeeId: { in: schedules.map((s) => s.employeeId) },
+        date: { gte: today, lte: endOfDay },
+        status: 'ACTIVE',
+      },
+      select: { employeeId: true, overrideShiftId: true },
+    });
+    const overrideMap = new Map(
+      overrides.map((o) => [o.employeeId, o.overrideShiftId]),
+    );
+
+    const overrideShiftIds = Array.from(
+      new Set(
+        overrides
+          .map((o) => o.overrideShiftId)
+          .filter((id): id is string => !!id && !schedules.some((s) => s.shift?.id === id)),
+      ),
+    );
+    const overrideShifts = overrideShiftIds.length
+      ? await this.prisma.shift.findMany({
+          where: { id: { in: overrideShiftIds }, companyId },
+        })
+      : [];
+    const overrideShiftMap = new Map(overrideShifts.map((s) => [s.id, s]));
+
+    // 3. Today's attendance for the scheduled employees (clock-in state).
+    const attendances = await this.prisma.attendance.findMany({
+      where: {
+        companyId,
+        employeeId: { in: schedules.map((s) => s.employeeId) },
+        date: { gte: today, lte: endOfDay },
+      },
+      select: {
+        employeeId: true,
+        status: true,
+        checkInTime: true,
+        checkOutTime: true,
+        fieldApprovalStatus: true,
+      },
+    });
+    const attendanceMap = new Map(attendances.map((a) => [a.employeeId, a]));
+
+    // 4. Group assignments by shift and evaluate each shift's window.
+    const shiftGroups = new Map<string, OnShiftGroup>();
+    for (const schedule of schedules) {
+      const overrideShiftId = overrideMap.get(schedule.employeeId);
+      if (overrideShiftId === null) continue; // shift given away via swap
+
+      const shift =
+        overrideShiftId && overrideShiftId !== schedule.shift?.id
+          ? overrideShiftMap.get(overrideShiftId)
+          : schedule.shift;
+      if (!shift) continue;
+
+      const attendance = attendanceMap.get(schedule.employeeId);
+      const clockedInToday = !!attendance?.checkInTime;
+      const fieldApprovalGated =
+        attendance?.fieldApprovalStatus === 'PENDING' ||
+        attendance?.fieldApprovalStatus === 'REJECTED';
+
+      if (!shiftGroups.has(shift.id)) {
+        const [startH, startM] = (shift.startTime || '09:00')
+          .split(':')
+          .map(Number);
+        const [endH, endM] = (shift.endTime || '17:00')
+          .split(':')
+          .map(Number);
+        const startMinutes = startH * 60 + startM;
+        const endMinutes = endH * 60 + endM;
+        // Overnight convention matches attendance: end before start (or the
+        // explicit night flag) means the window crosses midnight.
+        const isOvernight =
+          shift.isNightShift || endMinutes < startMinutes;
+        const isNow = isOvernight
+          ? nowMinutes >= startMinutes || nowMinutes < endMinutes
+          : nowMinutes >= startMinutes && nowMinutes < endMinutes;
+        const status: OnShiftGroup['status'] = isNow
+          ? 'ACTIVE'
+          : isOvernight
+            ? nowMinutes < startMinutes && nowMinutes >= endMinutes
+              ? 'UPCOMING'
+              : 'ENDED'
+            : nowMinutes < startMinutes
+              ? 'UPCOMING'
+              : 'ENDED';
+
+        shiftGroups.set(shift.id, {
+          shiftId: shift.id,
+          shiftName: shift.name,
+          startTime: shift.startTime,
+          endTime: shift.endTime,
+          isNightShift: shift.isNightShift,
+          isOvernight,
+          isNow,
+          status,
+          employees: [],
+        });
+      }
+
+      const group = shiftGroups.get(shift.id)!;
+      group.employees.push({
+        id: schedule.employee.id,
+        firstName: schedule.employee.firstName,
+        lastName: schedule.employee.lastName,
+        employeeCode: schedule.employee.employeeCode,
+        department: schedule.employee.department?.name || 'General',
+        designation: schedule.employee.designation?.name || 'Staff',
+        profilePhoto: schedule.employee.profilePhoto,
+        clockedInToday,
+        attendanceStatus: attendance?.status ?? null,
+        clockInTime: attendance?.checkInTime ?? null,
+        clockOutTime: attendance?.checkOutTime ?? null,
+        isPresent:
+          !!attendance &&
+          attendance.status === 'PRESENT' &&
+          !fieldApprovalGated,
+      });
+    }
+
+    const shifts = Array.from(shiftGroups.values()).sort((a, b) =>
+      a.startTime.localeCompare(b.startTime),
+    );
+    for (const group of shifts) {
+      group.employees.sort((a, b) =>
+        `${a.firstName} ${a.lastName}`
+          .trim()
+          .localeCompare(`${b.firstName} ${b.lastName}`.trim()),
+      );
+    }
+
+    return {
+      date: today.toISOString().split('T')[0],
+      timeZone,
+      shifts,
+      totalShifts: shifts.length,
+      totalScheduledEmployees: shifts.reduce(
+        (sum, s) => sum + s.employees.length,
+        0,
+      ),
+      totalOnDutyEmployees: shifts
+        .filter((s) => s.isNow)
+        .reduce((sum, s) => sum + s.employees.length, 0),
+    };
+  }
+
+  // ========================================================
+  // ATTENDANCE-BY-SHIFT SUMMARY (CEO requirement, 08/12/26)
+  // ========================================================
+  /**
+   * Per-shift attendance summary for one calendar day: every shift scheduled
+   * that day is joined with Attendance / approved Leave so the schedules
+   * console can show Present / Late / Absent / On-leave counts next to each
+   * shift (shift management and their attendance correlate).
+   *
+   * Day/window resolution mirrors getOnShiftNow and the attendance cron:
+   * records are keyed to the tenant's configured timezone
+   * (company.settings.timeZone, default UTC), and shift "HH:MM" strings are
+   * compared against the tenant wall-clock. Overnight shifts (end < start or
+   * flagged isNightShift) wrap past midnight. When no date is passed the
+   * tenant's "today" is used, matching GET /schedules/on-shift-now and the
+   * attendance register exactly.
+   */
+  async getAttendanceByShiftSummary(companyId: string, dateStr?: string) {
+    const company = await this.prisma.company.findUnique({
+      where: { id: companyId },
+      include: { settings: true },
+    });
+    const timeZone = company?.settings?.timeZone || 'UTC';
+
+    // Tenant day bounds for the requested date (defaults to tenant "today").
+    // Same resolution convention as the attendance register: the date string
+    // is interpreted the same way getCompanyAttendanceRecords interprets it,
+    // so the two views always line up for the same ?date=.
+    const refDate = dateStr ? new Date(dateStr) : new Date();
+    const { startOfDay, endOfDay } = this.getTenantDayBounds(timeZone, refDate);
+
+    // Only flag "active now" windows when summarizing the tenant's today —
+    // a past or future day never has a live shift window (-1 sentinel).
+    const todayBounds = this.getTenantDayBounds(timeZone, new Date());
+    const isTenantToday =
+      todayBounds.startOfDay.getTime() === startOfDay.getTime();
+    const nowMinutes = isTenantToday
+      ? this.getWallClockMinutes(new Date(), timeZone)
+      : -1;
+
+    // 1. Shift assignments for the day (day offs excluded, ACTIVE employees).
+    const schedules = await this.prisma.schedule.findMany({
+      where: {
+        companyId,
+        date: { gte: startOfDay, lte: endOfDay },
+        isDayOff: false,
+        shiftId: { not: null },
+        employee: { employmentStatus: 'ACTIVE' },
+      },
+      include: {
+        shift: true,
+        employee: {
+          select: {
+            id: true,
+            firstName: true,
+            lastName: true,
+            employeeCode: true,
+            department: { select: { name: true } },
+          },
+        },
+      },
+    });
+
+    const dateKey = startOfDay.toISOString().split('T')[0];
+    if (schedules.length === 0) {
+      return {
+        date: dateKey,
+        timeZone,
+        shifts: [],
+        totals: {
+          shifts: 0,
+          scheduled: 0,
+          present: 0,
+          late: 0,
+          absent: 0,
+          onLeave: 0,
+          halfDay: 0,
+          pendingFieldApproval: 0,
+          clockedIn: 0,
+          givenAway: 0,
+        },
+      };
+    }
+
+    const scheduledIds = schedules.map((s) => s.employeeId);
+
+    // 2. Active swap/proxy overrides can replace (or remove) the scheduled
+    //    shift: overrideShiftId === null means the employee gave it away.
+    const overrides = await this.prisma.shiftAssignmentOverride.findMany({
+      where: {
+        companyId,
+        employeeId: { in: scheduledIds },
+        date: { gte: startOfDay, lte: endOfDay },
+        status: 'ACTIVE',
+      },
+      select: { employeeId: true, overrideShiftId: true },
+    });
+    const overrideMap = new Map(
+      overrides.map((o) => [o.employeeId, o.overrideShiftId]),
+    );
+
+    const overrideShiftIds = Array.from(
+      new Set(
+        overrides
+          .map((o) => o.overrideShiftId)
+          .filter(
+            (id): id is string =>
+              !!id && !schedules.some((s) => s.shift?.id === id),
+          ),
+      ),
+    );
+    const overrideShifts = overrideShiftIds.length
+      ? await this.prisma.shift.findMany({
+          where: { id: { in: overrideShiftIds }, companyId },
+        })
+      : [];
+    const overrideShiftMap = new Map(overrideShifts.map((s) => [s.id, s]));
+
+    // 3. Attendance records for the day (clock-in state, late flags, gating).
+    const attendances = await this.prisma.attendance.findMany({
+      where: {
+        companyId,
+        employeeId: { in: scheduledIds },
+        date: { gte: startOfDay, lte: endOfDay },
+      },
+      select: {
+        employeeId: true,
+        status: true,
+        isLate: true,
+        lateMinutes: true,
+        isHalfDay: true,
+        checkInTime: true,
+        checkOutTime: true,
+        workingHours: true,
+        fieldApprovalStatus: true,
+      },
+    });
+    const attendanceMap = new Map(attendances.map((a) => [a.employeeId, a]));
+
+    // 4. Approved leaves overlapping the day (same convention as the register).
+    const approvedLeaves = await this.prisma.leaveRequest.findMany({
+      where: {
+        companyId,
+        status: 'APPROVED',
+        startDate: { lte: endOfDay },
+        endDate: { gte: startOfDay },
+      },
+      select: { employeeId: true, type: true },
+    });
+    const leaveMap = new Map(approvedLeaves.map((l) => [l.employeeId, l]));
+
+    interface ShiftAttendanceRow {
+      shiftId: string;
+      shiftName: string;
+      startTime: string;
+      endTime: string;
+      isNightShift: boolean;
+      isOvernight: boolean;
+      isNow: boolean;
+      status: 'ACTIVE' | 'UPCOMING' | 'ENDED' | null;
+      scheduled: number;
+      present: number;
+      late: number;
+      absent: number;
+      onLeave: number;
+      halfDay: number;
+      pendingFieldApproval: number;
+      clockedIn: number;
+      attendanceRate: number;
+      employees: Array<{
+        employeeId: string;
+        employeeName: string;
+        employeeCode: string | null;
+        department: string;
+        status: string;
+        checkInTime: Date | null;
+        lateMinutes: number | null;
+      }>;
+    }
+
+    const shiftGroups = new Map<string, ShiftAttendanceRow>();
+    const totals = {
+      shifts: 0,
+      scheduled: 0,
+      present: 0,
+      late: 0,
+      absent: 0,
+      onLeave: 0,
+      halfDay: 0,
+      pendingFieldApproval: 0,
+      clockedIn: 0,
+      givenAway: 0,
+    };
+
+    for (const schedule of schedules) {
+      const overrideShiftId = overrideMap.get(schedule.employeeId);
+      if (overrideShiftId === null) {
+        totals.givenAway += 1; // shift given away via swap — no attendance expected
+        continue;
+      }
+
+      const shift =
+        overrideShiftId && overrideShiftId !== schedule.shift?.id
+          ? overrideShiftMap.get(overrideShiftId)
+          : schedule.shift;
+      if (!shift) continue;
+
+      if (!shiftGroups.has(shift.id)) {
+        const [startH, startM] = (shift.startTime || '09:00')
+          .split(':')
+          .map(Number);
+        const [endH, endM] = (shift.endTime || '17:00')
+          .split(':')
+          .map(Number);
+        const startMinutes = startH * 60 + startM;
+        const endMinutes = endH * 60 + endM;
+        const isOvernight = shift.isNightShift || endMinutes < startMinutes;
+        // Window flag identical to getOnShiftNow; only meaningful for today.
+        const isNow =
+          nowMinutes >= 0 &&
+          (isOvernight
+            ? nowMinutes >= startMinutes || nowMinutes < endMinutes
+            : nowMinutes >= startMinutes && nowMinutes < endMinutes);
+        const status: ShiftAttendanceRow['status'] = !isTenantToday
+          ? null
+          : isNow
+            ? 'ACTIVE'
+            : isOvernight
+              ? nowMinutes < startMinutes && nowMinutes >= endMinutes
+                ? 'UPCOMING'
+                : 'ENDED'
+              : nowMinutes < startMinutes
+                ? 'UPCOMING'
+                : 'ENDED';
+
+        shiftGroups.set(shift.id, {
+          shiftId: shift.id,
+          shiftName: shift.name,
+          startTime: shift.startTime,
+          endTime: shift.endTime,
+          isNightShift: shift.isNightShift,
+          isOvernight,
+          isNow,
+          status,
+          scheduled: 0,
+          present: 0,
+          late: 0,
+          absent: 0,
+          onLeave: 0,
+          halfDay: 0,
+          pendingFieldApproval: 0,
+          clockedIn: 0,
+          attendanceRate: 0,
+          employees: [],
+        });
+      }
+
+      const group = shiftGroups.get(shift.id)!;
+      const attendance = attendanceMap.get(schedule.employeeId);
+      const leave = leaveMap.get(schedule.employeeId);
+      const fieldApprovalGated =
+        attendance?.fieldApprovalStatus === 'PENDING' ||
+        attendance?.fieldApprovalStatus === 'REJECTED';
+
+      const employeeStatus = attendance?.status ?? (leave ? 'ON_LEAVE' : 'ABSENT');
+      const isLate = !!attendance && (attendance.isLate || attendance.status === 'LATE');
+      const isHalfDay =
+        !!attendance && (attendance.isHalfDay || attendance.status === 'HALF_DAY');
+
+      group.scheduled += 1;
+      totals.scheduled += 1;
+      totals.clockedIn += attendance?.checkInTime ? 1 : 0;
+
+      if (fieldApprovalGated) {
+        group.pendingFieldApproval += 1;
+        totals.pendingFieldApproval += 1;
+      } else if (attendance) {
+        if (isLate) {
+          group.late += 1;
+          totals.late += 1;
+        } else if (isHalfDay || attendance.status === 'HALF_DAY') {
+          group.halfDay += 1;
+          totals.halfDay += 1;
+        } else if (attendance.status === 'ON_LEAVE') {
+          group.onLeave += 1;
+          totals.onLeave += 1;
+        } else if (
+          attendance.status === 'PRESENT' ||
+          attendance.status === 'PROXY_SHIFT_SWAP'
+        ) {
+          group.present += 1;
+          totals.present += 1;
+        } else {
+          group.absent += 1;
+          totals.absent += 1;
+        }
+      } else if (leave) {
+        group.onLeave += 1;
+        totals.onLeave += 1;
+      } else {
+        group.absent += 1;
+        totals.absent += 1;
+      }
+
+      group.employees.push({
+        employeeId: schedule.employee.id,
+        employeeName:
+          `${schedule.employee.firstName} ${schedule.employee.lastName}`.trim(),
+        employeeCode: schedule.employee.employeeCode,
+        department: schedule.employee.department?.name || 'General',
+        status: employeeStatus,
+        checkInTime: attendance?.checkInTime ?? null,
+        lateMinutes: attendance?.lateMinutes ?? null,
+      });
+    }
+
+    const shifts = Array.from(shiftGroups.values())
+      .map((g) => ({
+        ...g,
+        attendanceRate:
+          g.scheduled > 0
+            ? Math.round(((g.present + g.late) / g.scheduled) * 100)
+            : 0,
+      }))
+      .sort((a, b) => a.startTime.localeCompare(b.startTime));
+    for (const group of shifts) {
+      group.employees.sort((a, b) =>
+        a.employeeName.localeCompare(b.employeeName),
+      );
+    }
+    totals.shifts = shifts.length;
+
+    return {
+      date: dateKey,
+      timeZone,
+      shifts,
+      totals,
+    };
+  }
+
+  // Tenant day bounds — same convention as the attendance services: resolve
+  // the calendar day in the tenant timezone, then map back to UTC instants.
+  private getTenantDayBounds(timeZone: string, refDate: Date = new Date()) {    try {
+      const formatter = new Intl.DateTimeFormat('en-CA', {
+        timeZone: timeZone || 'UTC',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+      });
+      const dateStr = formatter.format(refDate);
+      const [year, month, day] = dateStr.split('-').map(Number);
+      const utcMidnight = new Date(Date.UTC(year, month - 1, day, 0, 0, 0, 0));
+
+      const parts = new Intl.DateTimeFormat('en-US', {
+        timeZone: timeZone || 'UTC',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+      }).formatToParts(utcMidnight);
+
+      const tzH = Number(parts.find((p) => p.type === 'hour')?.value || 0);
+      const tzM = Number(parts.find((p) => p.type === 'minute')?.value || 0);
+
+      let offsetHours = tzH;
+      if (offsetHours > 12) offsetHours -= 24;
+      const offsetMs = (offsetHours * 60 + tzM) * 60 * 1000;
+
+      const startOfDay = new Date(utcMidnight.getTime() - offsetMs);
+      const endOfDay = new Date(startOfDay.getTime() + 24 * 60 * 60 * 1000 - 1);
+      return { startOfDay, endOfDay };
+    } catch {
+      const startOfDay = new Date(refDate);
+      startOfDay.setHours(0, 0, 0, 0);
+      const endOfDay = new Date(startOfDay);
+      endOfDay.setHours(23, 59, 59, 999);
+      return { startOfDay, endOfDay };
+    }
+  }
+
+  // Wall-clock minutes-of-day in the tenant timezone (00:00 = 0).
+  private getWallClockMinutes(date: Date, timeZone: string): number {
+    try {
+      const parts = new Intl.DateTimeFormat('en-GB', {
+        timeZone: timeZone || 'UTC',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+      }).formatToParts(date);
+      let h = Number(parts.find((p) => p.type === 'hour')?.value ?? 0);
+      const m = Number(parts.find((p) => p.type === 'minute')?.value ?? 0);
+      if (h === 24) h = 0; // some ICU versions render midnight as "24"
+      return h * 60 + m;
+    } catch {
+      return date.getUTCHours() * 60 + date.getUTCMinutes();
+    }
   }
 
   // 7. Get an employee's schedule on a specific date (for Shift Swap helper)

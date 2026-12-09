@@ -51,8 +51,48 @@ export class UpdateEmployeeDto {
   @IsString()
   establishmentId?: string;
 
-  /**
-   * Field-staff flag: when the company's settings.fieldStaffUnrestricted is
+  // ---- Employment profile fields (v3.10.0) — dates arrive as ISO strings ----
+  @IsOptional()
+  @IsString()
+  dateOfBirth?: string | null;
+
+  @IsOptional()
+  @IsString()
+  pastExperience?: string | null;
+
+  @IsOptional()
+  @IsString()
+  qualification?: string | null;
+
+  @IsOptional()
+  @IsString()
+  technicalQualifications?: string | null;
+
+  @IsOptional()
+  @IsString()
+  areaOfExpertise?: string | null;
+
+  @IsOptional()
+  @IsString()
+  dateOfMarriage?: string | null;
+
+  @IsOptional()
+  @IsString()
+  promotionDate?: string | null;
+
+  @IsOptional()
+  @IsString()
+  lastAppraisalDate?: string | null;
+
+  @IsOptional()
+  @IsString()
+  lastIncrementDate?: string | null;
+
+  @IsOptional()
+  @IsString()
+  skillUpgradeRequestDate?: string | null;
+
+  /** Field-staff flag: when the company's settings.fieldStaffUnrestricted is
    * enabled, field staff may clock in from anywhere (geofence bypass).
    */
   @IsOptional()

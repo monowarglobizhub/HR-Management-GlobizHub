@@ -41,6 +41,14 @@ import {
   type PayrollAnomaly,
   type AttritionResult,
 } from "@/lib/ai/engine";
+import { PageHeader } from "@/components/ui/kit";
+import { Loader2, Lock } from "lucide-react";
+import { useViewMode } from "@/context/ViewModeContext";
+
+// v3.16.0: AI Studio is an admin/HR console — attrition radar, payroll guard
+// and resume screening are people-ops tools. Employees get the standard
+// restricted block (the sidebar already hides the nav entry for them).
+const AI_ADMIN_ROLES = ["SUPER_ADMIN", "OWNER", "HR_HEAD"];
 
 const SAMPLE_RESUME = `Ananya Sharma
 Bengaluru | +91 98765 43210 | ananya.sharma@gmail.com | linkedin.com/in/ananyasharma
@@ -110,6 +118,37 @@ function ScoreBar({ value, tone = "primary" }: { value: number; tone?: "primary"
 }
 
 export default function AiStudioPage() {
+  // Role gate — employees never see the studio, even via a direct URL.
+  const { user, activeRole, isLoading: viewLoading } = useViewMode();
+  const isAdmin =
+    AI_ADMIN_ROLES.includes(user?.role as string) && activeRole !== "EMPLOYEE";
+
+  if (viewLoading) {
+    return (
+      <div className="flex min-h-[60vh] items-center justify-center">
+        <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
+      </div>
+    );
+  }
+
+  if (!isAdmin) {
+    return (
+      <div className="flex min-h-[70vh] flex-col items-center justify-center gap-4 p-6 text-center">
+        <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-primary/10">
+          <Lock className="h-7 w-7 text-primary" />
+        </div>
+        <h2 className="text-xl font-bold tracking-tight text-foreground">Access Restricted</h2>
+        <p className="max-w-md text-sm text-muted-foreground">
+          AI Studio is available to Administrators and HR only — it works with payroll
+          registers, attrition data and candidate information across the organisation.
+        </p>
+        <Button onClick={() => (window.location.href = "/workspace/dashboard")} className="text-xs gap-2">
+          Return to Dashboard
+        </Button>
+      </div>
+    );
+  }
+
   // Resume screener
   const [resumeText, setResumeText] = useState("");
   const [mustSkills, setMustSkills] = useState("recruitment, payroll, statutory compliance, hrms");
@@ -154,21 +193,12 @@ export default function AiStudioPage() {
   return (
     <div className="p-4 md:p-8 max-w-6xl mx-auto space-y-5">
       {/* Header */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2.5">
-          <div className="rounded-xl bg-primary/10 p-2.5">
-            <BrainCircuit className="h-5 w-5 text-primary" />
-          </div>
-          <div>
-            <h1 className="text-xl font-semibold tracking-tight flex items-center gap-2">
-              AI Studio <ComingSoonBadge />
-            </h1>
-            <p className="text-sm text-muted-foreground">
-              In-product intelligence for hiring, payroll, people-risk and goals — explainable by design
-            </p>
-          </div>
-        </div>
-      </div>
+      <PageHeader
+        icon={BrainCircuit}
+        title="AI Studio"
+        badge={<ComingSoonBadge />}
+        description="In-product intelligence for hiring, payroll, people-risk and goals — explainable by design"
+      />
 
       <Tabs defaultValue="resume">
         <TabsList className="flex-wrap">

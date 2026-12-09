@@ -20,6 +20,8 @@ import {
   Mail,
 } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
+import { SectionCard } from "@/components/ui/kit";
+import { HBars } from "@/components/ui/charts";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
@@ -286,6 +288,17 @@ function ReportsPageInner() {
     queryFn: () => organizationApi.getBranches(),
     staleTime: 5 * 60 * 1000,
   });
+
+  // Server-saved period presets (GET /reports/presets) — rendered as clickable
+  // chips that prefill the report period selector; falls back to the built-in
+  // preset list when the tenant has none saved.
+  const { data: savedPresets } = useQuery({
+    queryKey: ["reportPresets"],
+    queryFn: () => reportsApi.presets(),
+    staleTime: 5 * 60 * 1000,
+  });
+  const presetChips: Array<{ key: PeriodPreset; label: string }> =
+    savedPresets && savedPresets.length > 0 ? savedPresets : PRESETS;
 
   const periodParams = useMemo(
     () => ({
@@ -577,7 +590,7 @@ function ReportsPageInner() {
         </div>
         {!isNewDataset && (
           <div className="flex flex-wrap items-center gap-2">
-            {PRESETS.map((p) => (
+            {presetChips.map((p) => (
               <button
                 key={p.key}
                 onClick={() => setPeriod(p.key)}
@@ -837,6 +850,16 @@ function ReportsPageInner() {
               <SummaryChip label="Habitual late" value={lateReport.summary.habitualCount} />
             </div>
           )}
+          {lateReport && lateReport.rows.length > 0 && (
+            <SectionCard title="Late minutes by employee" subtitle={`Top ${Math.min(8, lateReport.rows.length)} of ${lateReport.rows.length} — ${monthLabel}`}>
+              <HBars
+                data={[...lateReport.rows]
+                  .sort((a, b) => Number(b.totalLateMinutes || 0) - Number(a.totalLateMinutes || 0))
+                  .slice(0, 8)
+                  .map((r) => ({ label: r.name || "—", value: Number(r.totalLateMinutes || 0) }))}
+              />
+            </SectionCard>
+          )}
           <Card>
             <CardContent className="p-0">
               {monthLoading ? (
@@ -1010,6 +1033,19 @@ function ReportsPageInner() {
               )}
             </CardContent>
           </Card>
+          {leaveReport && leaveReport.rows.length > 0 && leaveTypes.length > 0 && (
+            <SectionCard title="Availed days by leave type" subtitle={`Totals across ${leaveReport.rows.length} employee(s) — ${monthLabel}`}>
+              <HBars
+                data={leaveTypes.map((t) => ({
+                  label: t,
+                  value: leaveReport!.rows.reduce(
+                    (a, r) => a + Number((r.byType || []).find((x) => x.leaveType === t)?.availed || 0),
+                    0,
+                  ),
+                }))}
+              />
+            </SectionCard>
+          )}
         </>
       )}
 
@@ -1073,6 +1109,32 @@ function ReportsPageInner() {
               )}
             </CardContent>
           </Card>
+          {expenseReport && expenseReport.rows.length > 0 && (
+            <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+              {(expenseReport.summary.byCategory?.length ?? 0) > 0 && (
+                <SectionCard title="Claimed by category" subtitle={monthLabel}>
+                  <HBars
+                    data={expenseReport.summary.byCategory.map((c) => ({
+                      label: c.category || "Uncategorised",
+                      value: Number(c.amount || 0),
+                    }))}
+                    format={(n) => format(n)}
+                  />
+                </SectionCard>
+              )}
+              {(expenseReport.summary.byStatus?.length ?? 0) > 0 && (
+                <SectionCard title="Claimed by status" subtitle={monthLabel}>
+                  <HBars
+                    data={expenseReport.summary.byStatus.map((s) => ({
+                      label: prettyStatus(s.status),
+                      value: Number(s.amount || 0),
+                    }))}
+                    format={(n) => format(n)}
+                  />
+                </SectionCard>
+              )}
+            </div>
+          )}
         </>
       )}
 

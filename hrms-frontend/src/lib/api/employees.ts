@@ -73,12 +73,18 @@ export const employeesApi = {
     return res.data;
   },
 
-  // Skills
-  getSkills: async (employeeId: string) => {
-    const res = await api.get(`/employees/${employeeId}/skills`);
-    return res.data;
+  // v3.16.0: self-service profile photo upload — POST /employees/me/photo
+  // (multipart, field "file"). Backend stores the image and returns { photoUrl }.
+  uploadPhoto: async (file: File) => {
+    const form = new FormData();
+    form.append("file", file);
+    const res = await api.post("/employees/me/photo", form, {
+      headers: { "Content-Type": "multipart/form-data" },
+    });
+    return res.data as { photoUrl?: string };
   },
 
+  // Skills
   addSkill: async (employeeId: string, data: any) => {
     const res = await api.post(`/employees/${employeeId}/skills`, data);
     return res.data;
@@ -90,11 +96,6 @@ export const employeesApi = {
   },
 
   // Emergency Contacts
-  getEmergencyContacts: async (employeeId: string) => {
-    const res = await api.get(`/employees/${employeeId}/emergency-contacts`);
-    return res.data;
-  },
-
   addEmergencyContact: async (employeeId: string, data: any) => {
     const res = await api.post(`/employees/${employeeId}/emergency-contacts`, data);
     return res.data;
@@ -106,11 +107,6 @@ export const employeesApi = {
   },
 
   // History & Exit
-  getHistory: async (employeeId: string) => {
-    const res = await api.get(`/employees/${employeeId}/history`);
-    return res.data;
-  },
-
   removeHistory: async (employeeId: string, historyId: string) => {
     const res = await api.delete(`/employees/${employeeId}/history/${historyId}`);
     return res.data;

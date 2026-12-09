@@ -1,5 +1,7 @@
 "use client";
 
+import ModuleGate from "@/components/ModuleGate";
+
 import api, { API_BASE_URL } from "@/lib/api";
 import { gwUrl } from "@/lib/gateway";
 
@@ -13,7 +15,7 @@ import { Badge } from "@/components/ui/badge";
 import { CardGridSkeleton } from "@/components/skeletons";
 import Link from "next/link";
 
-export default function SchedulesPage() {
+function SchedulesPageInner() {
   const [currentWeek, setCurrentWeek] = useState("Upcoming 7 Days");
   
   // Fetch logged-in user profile
@@ -238,5 +240,15 @@ export default function SchedulesPage() {
         </CardContent>
       </Card>
     </div>
+  );
+}
+
+// v3.14.0: plan gate — upgrade prompt when "schedules" is not in the
+// tenant's plan. Key mirrors src/lib/plan-modules.ts and the backend registry.
+export default function SchedulesPage() {
+  return (
+    <ModuleGate moduleKey="schedules">
+      <SchedulesPageInner />
+    </ModuleGate>
   );
 }

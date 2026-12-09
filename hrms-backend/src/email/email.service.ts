@@ -607,6 +607,17 @@ export class EmailService implements OnModuleInit {
     const monthName = monthNames[params.month - 1] || `Month ${params.month}`;
     const earnings = params.breakdown?.earnings || {};
     const deductions = params.breakdown?.deductions || {};
+    const statutory = params.breakdown?.statutory || {};
+    const insurance = deductions.insurance?.items || [];
+    const insuranceRows = insurance
+      .map(
+        (item: any) =>
+          `<div>${item?.schemeName || 'Insurance/Scheme'}${
+            item?.policyNumber ? ` (${item.policyNumber})` : ''
+          }: ₹${(Number(item?.monthlyPremium) || 0).toLocaleString('en-IN')}</div>`,
+      )
+      .join('');
+    const inr = (v: any): string => `₹${(Number(v) || 0).toLocaleString('en-IN')}`;
     const viewUrl =
       params.portalUrl ||
       `${process.env.FRONTEND_URL || 'http://localhost:3000'}/workspace/my-payslips`;
@@ -653,15 +664,29 @@ export class EmailService implements OnModuleInit {
                       <div style="margin-top: 8px; font-weight: 700; border-top: 1px dashed #cbd5e1; padding-top: 4px;">Gross: ₹${(earnings.total || 0).toLocaleString('en-IN')}</div>
                     </td>
                     <td style="padding: 8px 12px; border: 1px solid #e2e8f0; vertical-align: top;">
-                      ${deductions.pf ? `<div>Provident Fund (PF): ₹${deductions.pf.toLocaleString('en-IN')}</div>` : ''}
-                      ${deductions.tax ? `<div>TDS / Income Tax: ₹${deductions.tax.toLocaleString('en-IN')}</div>` : ''}
-                      ${deductions.profTax ? `<div>Professional Tax: ₹${deductions.profTax.toLocaleString('en-IN')}</div>` : ''}
-                      ${deductions.lop ? `<div>Loss of Pay (LOP): ₹${deductions.lop.toLocaleString('en-IN')} (${deductions.lopDays || 0} days)</div>` : ''}
-                      <div style="margin-top: 8px; font-weight: 700; border-top: 1px dashed #cbd5e1; padding-top: 4px;">Total Deductions: ₹${(deductions.total || 0).toLocaleString('en-IN')}</div>
+                      ${deductions.pf ? `<div>Provident Fund (PF): ${inr(deductions.pf)}</div>` : ''}
+                      ${deductions.employeeEsi ? `<div>ESI (Employee): ${inr(deductions.employeeEsi)}</div>` : ''}
+                      ${deductions.profTax ? `<div>Professional Tax: ${inr(deductions.profTax)}</div>` : ''}
+                      ${deductions.tax ? `<div>Income Tax (TDS): ${inr(deductions.tax)}</div>` : ''}
+                      ${insuranceRows}
+                      ${deductions.lop ? `<div>Loss of Pay (LOP): ${inr(deductions.lop)} (${deductions.lopDays || 0} days)</div>` : ''}
+                      <div style="margin-top: 8px; font-weight: 700; border-top: 1px dashed #cbd5e1; padding-top: 4px;">Total Deductions: ${inr(deductions.total)}</div>
+                      ${(deductions.employerPf || deductions.employerEsi) ? `<div style="margin-top: 8px; color: #475569; border-top: 1px dashed #cbd5e1; padding-top: 4px;">
+                        ${deductions.employerPf ? `<div>Employer PF Contribution: ${inr(deductions.employerPf)}</div>` : ''}
+                        ${deductions.employerEsi ? `<div>Employer ESI Contribution: ${inr(deductions.employerEsi)}</div>` : ''}
+                        <div style="font-size: 11px; color: #94a3b8;">Employer contributions — paid over and above your salary, not deducted from it.</div>
+                      </div>` : ''}
                     </td>
                   </tr>
                 </tbody>
               </table>
+
+              ${(statutory.pfWages || statutory.esiWages) ? `
+              <div style="background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; padding: 12px 20px; margin: 0 0 24px 0; font-size: 12px; color: #475569;">
+                <div style="font-weight: 700; color: #1e293b; margin-bottom: 4px;">Statutory Wages Summary</div>
+                ${statutory.pfWages ? `<div>EPF Wages (basic + DA earned, capped ₹15,000): ${inr(statutory.pfWages)}</div>` : ''}
+                ${statutory.esiWages ? `<div>ESI Wages (gross earned): ${inr(statutory.esiWages)}</div>` : ''}
+              </div>` : ''}
 
               <div style="text-align: center; margin: 32px 0 16px 0;">
                 <a href="${viewUrl}" style="background-color: #0f172a; color: #ffffff; text-decoration: none; padding: 12px 24px; border-radius: 6px; font-size: 14px; font-weight: 600; display: inline-block;">

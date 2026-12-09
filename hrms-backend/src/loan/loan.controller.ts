@@ -11,6 +11,7 @@ import {
   Request,
   UseGuards,
 } from '@nestjs/common';
+import { RequirePlanModule } from '../platform/subscriptions/guards/module-entitlement.guard';
 import { AuthGuard } from '../auth/auth.guard';
 import { PermissionsGuard } from '../auth/guards/permissions.guard';
 import { RequirePermissions } from '../auth/decorators/require-permissions.decorator';
@@ -33,6 +34,7 @@ import {
  *  - employee endpoints: self-scoped to req.user.sub
  */
 @Controller('loans')
+@RequirePlanModule('loans')
 @UseGuards(AuthGuard, PermissionsGuard)
 export class LoanController {
   constructor(private readonly loans: LoanService) {}

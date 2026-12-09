@@ -2,6 +2,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { AttendanceService } from './attendance.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { NotificationService } from '../notification/notification.service';
+import { AuditService } from '../audit/audit.service';
 
 describe('AttendanceService', () => {
   let service: AttendanceService;
@@ -37,6 +38,16 @@ describe('AttendanceService', () => {
       leaveRequest: {
         findMany: jest.fn().mockResolvedValue([]),
       },
+      // Shift-aware register joins (Schedule roster + swap overrides)
+      schedule: {
+        findMany: jest.fn().mockResolvedValue([]),
+      },
+      shiftAssignmentOverride: {
+        findMany: jest.fn().mockResolvedValue([]),
+      },
+      shift: {
+        findMany: jest.fn().mockResolvedValue([]),
+      },
     };
 
     const module: TestingModule = await Test.createTestingModule({
@@ -46,6 +57,10 @@ describe('AttendanceService', () => {
         {
           provide: NotificationService,
           useValue: { sendInternalNotification: jest.fn().mockResolvedValue({}) },
+        },
+        {
+          provide: AuditService,
+          useValue: { logAction: jest.fn().mockResolvedValue({}) },
         },
       ],
     }).compile();

@@ -14,6 +14,7 @@ import {
 } from '@nestjs/common';
 import type { Response } from 'express';
 import { AttendanceService } from './attendance.service';
+import { AttendanceReportXlsxService } from './attendance-report-xlsx.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuthGuard } from '../auth/auth.guard';
 import { PermissionsGuard } from '../auth/guards/permissions.guard';
@@ -29,12 +30,14 @@ import {
   AdminSetAttendanceDto,
   AdminReissueClockDto,
 } from './dto/admin-attendance.dto';
+import { FieldApprovalDecisionDto } from './dto/field-approval.dto';
 
 @Controller('attendance')
 @UseGuards(AuthGuard, PermissionsGuard)
 export class AttendanceController {
   constructor(
     private readonly attendanceService: AttendanceService,
+    private readonly attendanceReportXlsxService: AttendanceReportXlsxService,
     private readonly prisma: PrismaService,
   ) {}
 
@@ -189,6 +192,41 @@ export class AttendanceController {
   }
 
   // ==========================================
+  // FIELD / DEPUTATION ATTENDANCE APPROVALS
+  // Field punches (field staff / outsource deputation) only count as present
+  // after acceptance by an HR Head (HR_HEAD / OWNER / SUPER_ADMIN) or the
+  // Department Head of the clocked-in employee (MANAGER whose
+  // Department.headId is them).
+  //   GET  /attendance/field-approvals?status=PENDING|APPROVED|REJECTED|ALL
+  //   POST /attendance/field-approvals/approve { attendanceId, decision, notes? }
+  // ==========================================
+  @Get('field-approvals')
+  async getFieldApprovals(
+    @Request() req,
+    @Query('status') status?: string,
+  ) {
+    // Authorization: role checked against the live employee record.
+    const viewer = await loadViewer(this.prisma, req.user.sub);
+    return this.attendanceService.getFieldApprovals(
+      req.user.companyId,
+      { id: req.user.sub, role: viewer?.role || (req.user.role as string) },
+      status,
+    );
+  }
+
+  @Post('field-approvals/approve')
+  async reviewFieldApproval(
+    @Request() req,
+    @Body() dto: FieldApprovalDecisionDto,
+  ) {
+    return this.attendanceService.reviewFieldApproval(
+      req.user.sub,
+      req.user.companyId,
+      dto,
+    );
+  }
+
+  // ==========================================
   // ADMIN MANUAL ATTENDANCE / RE-ISSUE CLOCK
   // Fixes missed punches & admin misclicks for any organisation:
   //  - POST /attendance/admin/manual        → set one day's attendance
@@ -283,6 +321,54 @@ export class AttendanceController {
   }
 
   // ==========================================
+  // MONTHLY ATTENDANCE REGISTER (Excel) — CEO req, Dec 2026.
+  // Reproduces the customer's own per-month sheet: SL NO | NAME, then a
+  // Time In / Time Out column PAIR per day of the month with punch times
+  // ("9.58AM"), A / L / H / NA / OD- markers and trailing P / A / L / OD
+  // day-count columns. Day bounds follow the tenant timezone like the
+  // live register.
+  // ==========================================
+  @Get('report-xlsx')
+  @RequirePermissions('attendance.manage')
+  async exportMonthlyReportXlsx(
+    @Request() req,
+    @Res() res: Response,
+    @Query('month') month?: string,
+    @Query('year') year?: string,
+    @Query('branchId') branchId?: string,
+  ) {
+    // Defaults: the previous calendar month in the tenant timezone
+    const now = new Date();
+    const m = month ? Number(month) : now.getMonth() === 0 ? 12 : now.getMonth();
+    const y = year
+      ? Number(year)
+      : now.getMonth() === 0
+        ? now.getFullYear() - 1
+        : now.getFullYear();
+
+    const workbookBuffer =
+      await this.attendanceReportXlsxService.generateAttendanceReportWorkbook(
+        req.user.companyId,
+        m,
+        y,
+        branchId || undefined,
+      );
+
+    const MONTHS = [
+      'January', 'February', 'March', 'April', 'May', 'June',
+      'July', 'August', 'September', 'October', 'November', 'December',
+    ];
+    const monthName = MONTHS[m - 1] || String(m);
+    const filename = `Attendance_Register_${monthName}_${y}.xlsx`;
+    res.setHeader(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    );
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.status(200).send(workbookBuffer);
+  }
+
+  // ==========================================
   // LATE REPORT (monthly, per-employee late tracking)
   // ==========================================
   @Get('late-report')
@@ -318,6 +404,22 @@ export class AttendanceController {
       `attachment; filename="late_report_${query.year || ''}${query.month ? `-${String(query.month).padStart(2, '0')}` : ''}.csv"`,
     );
     res.send(csv);
+  }
+
+  // Per-employee late-coming summary (lateDays / totalLateMinutes /
+  // worstLateMinutes) — frontend surface for monthly late tracking.
+  @Get('late-summary')
+  @RequirePermissions('attendance.manage')
+  async getLateSummary(
+    @Request() req,
+    @Query() query: LateReportQueryDto,
+  ) {
+    return this.attendanceService.getLateSummary(
+      req.user.companyId,
+      query.month ? Number(query.month) : undefined,
+      query.year ? Number(query.year) : undefined,
+      query.branchId || undefined,
+    );
   }
 
   // ==========================================

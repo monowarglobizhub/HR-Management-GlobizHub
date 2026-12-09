@@ -1,11 +1,23 @@
 import { Injectable } from '@nestjs/common';
 import { EcrMemberRecord } from './epfo-provider.interface';
+import {
+  computeEpfoShares,
+  EPF_WAGE_CEILING,
+  EPS_MAX_SHARE,
+} from '../common/statutory-wage.engine';
+
+// Re-exported for existing consumers (statutory challan, ECR generator):
+// the values now live in the ONE shared statutory wage engine.
+export const EPFO_WAGE_CEILING = EPF_WAGE_CEILING; // ₹15,000
+export { EPS_MAX_SHARE }; // ₹1,250 (8.33% of ₹15,000)
 
 export interface EpfoCalculationInput {
   uan: string;
   memberName: string;
   grossSalary: number;
   basicSalary: number;
+  /** Earned Dearness Allowance — EPF wages = basic + DA (Register of Wages). */
+  dearnessAllowance?: number;
   unpaidLeaves: number;
   totalWorkingDays: number;
   rates: Record<string, number>;
@@ -13,55 +25,33 @@ export interface EpfoCalculationInput {
   age?: number;
 }
 
-/** Statutory EPF wage ceiling: ₹25,000 w.e.f. 17 Sep 2026 (was ₹15,000). */
-export const EPFO_WAGE_CEILING = 25000;
-/** EPS max share: 8.33% of ₹25,000 = ₹2,082.50 → ₹2,083 (was ₹1,250). */
-export const EPS_MAX_SHARE = 2083;
-
+/**
+ * Calculates EPFO contribution for an employee for a given month.
+ * Delegates the A/c-wise math to the ONE shared statutory wage engine
+ * (statutory-wage.engine.ts) so payroll, ECR, challans and reports agree.
+ */
 @Injectable()
 export class EpfoCalculatorService {
-  /**
-   * Calculates EPFO contribution for an employee for a given month.
-   */
   calculateMember(input: EpfoCalculationInput): EcrMemberRecord {
-    const eeRate = input.rates['EPF'] ?? 0.12;
-    const epsRate = input.rates['EPS'] ?? 0.0833;
-
-    const wageCeiling = EPFO_WAGE_CEILING;
-    const epfWage = input.voluntaryHigherPf
-      ? input.basicSalary
-      : Math.min(input.basicSalary, wageCeiling);
-
-    // If member is 58 years or older, no pension contribution (EPS wage = 0)
     const isPensionEligible = input.age === undefined || input.age < 58;
-    const epsWage = isPensionEligible
-      ? Math.min(input.basicSalary, wageCeiling)
-      : 0;
-    const edliWage = Math.min(input.basicSalary, wageCeiling);
-
-    // 1. Employee share (12% of EPF wages)
-    const eeEpfShare = Math.round(epfWage * eeRate);
-
-    // 2. Employer EPS share (8.33% of EPS wages, capped at ₹2,083)
-    let erEpsShare = 0;
-    if (isPensionEligible && epsWage > 0) {
-      erEpsShare = Math.min(Math.round(epsWage * epsRate), EPS_MAX_SHARE);
-    }
-
-    // 3. Employer EPF difference = (Total ER 12% contribution - EPS share)
-    const totalErEpfExpected = Math.round(epfWage * eeRate);
-    const erEpfDiff = Math.max(0, totalErEpfExpected - erEpsShare);
+    const shares = computeEpfoShares({
+      earnedBasic: input.basicSalary,
+      earnedDa: input.dearnessAllowance,
+      voluntaryHigherPf: input.voluntaryHigherPf,
+      age: input.age,
+    });
 
     return {
       uan: input.uan,
       memberName: input.memberName,
       grossWages: Math.round(input.grossSalary),
-      epfWages: Math.round(epfWage),
-      epsWages: Math.round(epsWage),
-      edliWages: Math.round(edliWage),
-      eeEpfShare,
-      erEpsShare,
-      erEpfDiff,
+      epfWages: shares.pfWages,
+      // EPS wage basis is zeroed for members aged 58+ (no pension coverage)
+      epsWages: isPensionEligible ? shares.pfWages : 0,
+      edliWages: shares.edliWages,
+      eeEpfShare: shares.employeePf,
+      erEpsShare: shares.eps,
+      erEpfDiff: shares.epfDiff,
       ncpDays: Math.max(0, input.unpaidLeaves),
       refundOfAdvances: 0,
     };

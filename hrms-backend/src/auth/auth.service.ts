@@ -1612,6 +1612,25 @@ export class AuthService {
         },
         designation: true,
         uanNumber: true,
+        // ---- Employment profile fields (CEO requirement, Dec 2026) ----
+        // The employee-portal "My Profile" page renders these straight from
+        // this self endpoint, alongside skills & credential history.
+        gender: true,
+        dateOfBirth: true,
+        qualification: true,
+        technicalQualifications: true,
+        pastExperience: true,
+        areaOfExpertise: true,
+        pfAccountNumber: true,
+        reportingManager: {
+          select: { id: true, firstName: true, lastName: true },
+        },
+        skills: {
+          orderBy: { createdAt: 'asc' },
+        },
+        credentials: {
+          orderBy: [{ createdAt: 'desc' }],
+        },
         statutoryProfiles: {
           include: {
             establishment: true,
@@ -1652,10 +1671,15 @@ export class AuthService {
       throw new UnauthorizedException('User not found');
     }
 
-    // Format profileImage URL
+    // Format profileImage URL. profilePhoto is a relative /uploads/... path
+    // (local disk storage, incl. profile-photos since v3.16); prefix it with
+    // the backend origin. Legacy absolute URLs (e.g. stored S3 links) are
+    // returned untouched — never concatenate an origin onto a full URL.
     const backendUrl = process.env.BACKEND_URL || 'http://localhost:5000';
     const profileImage = profile.profilePhoto
-      ? `${backendUrl}${profile.profilePhoto}`
+      ? /^https?:\/\//i.test(profile.profilePhoto)
+        ? profile.profilePhoto
+        : `${backendUrl}${profile.profilePhoto}`
       : null;
 
     const decryptedUan = profile.uanNumber ? decrypt(profile.uanNumber) : null;

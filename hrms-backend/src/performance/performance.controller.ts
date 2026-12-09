@@ -12,6 +12,7 @@ import {
   Res,
   UseGuards,
 } from '@nestjs/common';
+import { RequirePlanModule } from '../platform/subscriptions/guards/module-entitlement.guard';
 import { AuthGuard } from '../auth/auth.guard';
 import { PermissionsGuard } from '../auth/guards/permissions.guard';
 import { RequirePermissions } from '../auth/decorators/require-permissions.decorator';
@@ -20,6 +21,7 @@ import { PerformanceReviewService } from './performance-review.service';
 import { PerformanceReportsService } from './performance-reports.service';
 
 @Controller('performance')
+@RequirePlanModule('performance_monthly')
 @UseGuards(AuthGuard, PermissionsGuard)
 export class PerformanceController {
   constructor(

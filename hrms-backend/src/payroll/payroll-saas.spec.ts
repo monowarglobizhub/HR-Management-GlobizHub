@@ -83,6 +83,9 @@ describe('Payroll SaaS Enterprise Features', () => {
       { generatePayrollJv: jest.fn() } as any,
       { calculateAndSnapshot: jest.fn() } as any,
       batchQueueService,
+      { get: jest.fn() } as any, // ModuleRef
+      undefined, // InsuranceService (parallel workstream, optional)
+      undefined, // MonthlyTdsService (parallel workstream, optional)
     );
   });
 

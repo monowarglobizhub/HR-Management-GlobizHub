@@ -2,7 +2,7 @@
 
 import api, { API_BASE_URL } from "@/lib/api";
 
-import React, { useState, useEffect } from "react";
+import React, { useMemo, useState, useEffect } from "react";
 import axios from "axios";
 import {
   UserCheck,
@@ -44,6 +44,8 @@ import {
 } from "@/components/ui/dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ComingSoonStrip } from "@/components/common/ComingSoon";
+import { SectionCard } from "@/components/ui/kit";
+import { DonutChart, HBars } from "@/components/ui/charts";
 import Link from "next/link";
 
 interface OnboardingTask {
@@ -339,6 +341,32 @@ export default function OnboardingPage() {
   const pendingOfferCount = cases.filter((c) => !c.offerSigned && c.status === "INVITED").length;
   const completedCount = cases.filter((c) => c.status === "COMPLETED").length;
 
+  // v3.14.0: pipeline visuals derived from the already-loaded cases
+  const STAGES = ["INVITED", "OFFER_ACCEPTED", "IN_PROGRESS", "PENDING_VERIFICATION", "COMPLETED"] as const;
+  const stageCounts = useMemo(() => {
+    const m: Record<string, number> = {};
+    STAGES.forEach((s) => (m[s] = cases.filter((c) => c.status === s).length));
+    return m;
+  }, [cases]);
+  const progressBuckets = useMemo(() => {
+    const buckets = [
+      { label: "0–25%", value: 0 },
+      { label: "26–50%", value: 0 },
+      { label: "51–75%", value: 0 },
+      { label: "76–99%", value: 0 },
+      { label: "100%", value: 0 },
+    ];
+    cases.forEach((c) => {
+      const p = c.metrics?.progressPercent ?? 0;
+      if (p >= 100) buckets[4].value++;
+      else if (p > 75) buckets[3].value++;
+      else if (p > 50) buckets[2].value++;
+      else if (p > 25) buckets[1].value++;
+      else buckets[0].value++;
+    });
+    return buckets;
+  }, [cases]);
+
   if (loading) {
     return (
       <div className="flex h-[70vh] items-center justify-center">
@@ -488,6 +516,27 @@ export default function OnboardingPage() {
                 </div>
               </div>
             </div>
+
+            {/* Pipeline visuals (v3.14.0) — derived from the loaded cases */}
+            {cases.length > 0 && (
+              <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+                <SectionCard title="Pipeline by stage" subtitle={`${cases.length} onboarding case(s) total`}>
+                  <HBars
+                    data={STAGES.map((s) => ({
+                      label: s.replace(/_/g, " ").toLowerCase(),
+                      value: stageCounts[s] ?? 0,
+                    }))}
+                  />
+                </SectionCard>
+                <SectionCard title="Dossier completion mix" subtitle="How far each new joiner has progressed">
+                  <DonutChart
+                    data={progressBuckets.filter((b) => b.value > 0)}
+                    centerValue={String(totalActiveCases)}
+                    centerLabel="in pipeline"
+                  />
+                </SectionCard>
+              </div>
+            )}
 
             {/* Filter & Search Bar */}
             <div className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:flex-row sm:items-center sm:justify-between dark:border-slate-800 dark:bg-slate-900">

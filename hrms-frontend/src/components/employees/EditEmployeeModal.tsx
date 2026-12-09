@@ -6,7 +6,7 @@ import { useEffect, useState } from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import * as z from "zod";
-import { Loader2, Pencil, Plus, Trash2, GraduationCap, ShieldAlert, User, Mail, Building } from "lucide-react";
+import { Loader2, Pencil, Plus, Trash2, GraduationCap, ShieldAlert, User, Mail, Building, Briefcase } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -49,10 +49,31 @@ const employeeSchema = z.object({
   branchId: z.string().optional().nullable(),
   departmentId: z.string().optional().nullable(),
   designationId: z.string().optional().nullable(),
+  // ---- Employment profile (v3.10.0) ----
+  dateOfBirth: z.string().optional().nullable(),
+  pastExperience: z.string().optional().nullable(),
+  qualification: z.string().optional().nullable(),
+  technicalQualifications: z.string().optional().nullable(),
+  areaOfExpertise: z.string().optional().nullable(),
+  dateOfMarriage: z.string().optional().nullable(),
+  promotionDate: z.string().optional().nullable(),
+  lastAppraisalDate: z.string().optional().nullable(),
+  lastIncrementDate: z.string().optional().nullable(),
+  skillUpgradeRequestDate: z.string().optional().nullable(),
 });
 
 // Sentinel for "inherit the branch from the department".
 const BRANCH_AUTO = "auto";
+
+// ISO timestamp → yyyy-mm-dd for <Input type="date">
+function toDateInput(d: any): string {
+  if (!d) return "";
+  try {
+    return new Date(d).toISOString().split("T")[0];
+  } catch {
+    return "";
+  }
+}
 
 type EmployeeForEdit = z.infer<typeof employeeSchema> & { id: string };
 
@@ -114,6 +135,16 @@ export function EditEmployeeModal({ employee }: { employee: EmployeeForEdit }) {
         branchId: (employee as any).branchId || BRANCH_AUTO,
         departmentId: (employee as any).departmentId || ((employee as any).department?.id) || "",
         designationId: (employee as any).designationId || ((employee as any).designation?.id) || "",
+        dateOfBirth: toDateInput((employee as any).dateOfBirth),
+        pastExperience: (employee as any).pastExperience || "",
+        qualification: (employee as any).qualification || "",
+        technicalQualifications: (employee as any).technicalQualifications || "",
+        areaOfExpertise: (employee as any).areaOfExpertise || "",
+        dateOfMarriage: toDateInput((employee as any).dateOfMarriage),
+        promotionDate: toDateInput((employee as any).promotionDate),
+        lastAppraisalDate: toDateInput((employee as any).lastAppraisalDate),
+        lastIncrementDate: toDateInput((employee as any).lastIncrementDate),
+        skillUpgradeRequestDate: toDateInput((employee as any).skillUpgradeRequestDate),
       });
     }
   }, [employee, form, open]);
@@ -163,6 +194,17 @@ export function EditEmployeeModal({ employee }: { employee: EmployeeForEdit }) {
         departmentId: values.departmentId === "none" || !values.departmentId ? null : values.departmentId,
         reportingManagerId: values.reportingManagerId === "none" || !values.reportingManagerId ? null : values.reportingManagerId,
         designationId: values.designationId === "none" || !values.designationId ? null : values.designationId,
+        // Employment profile: blank dates clear the stored value (null)
+        dateOfBirth: values.dateOfBirth || null,
+        pastExperience: values.pastExperience?.trim() || null,
+        qualification: values.qualification?.trim() || null,
+        technicalQualifications: values.technicalQualifications?.trim() || null,
+        areaOfExpertise: values.areaOfExpertise?.trim() || null,
+        dateOfMarriage: values.dateOfMarriage || null,
+        promotionDate: values.promotionDate || null,
+        lastAppraisalDate: values.lastAppraisalDate || null,
+        lastIncrementDate: values.lastIncrementDate || null,
+        skillUpgradeRequestDate: values.skillUpgradeRequestDate || null,
       };
       await employeesApi.update(employee.id, payload);
       setOpen(false);
@@ -461,6 +503,87 @@ export function EditEmployeeModal({ employee }: { employee: EmployeeForEdit }) {
                             ))}
                           </SelectContent>
                         </Select>
+                        <FormMessage />
+                      </FormItem>
+                    )} />
+                  </div>
+                </div>
+
+                {/* SECTION: Employment Profile (v3.10.0) */}
+                <div className="border-t border-slate-100 pt-4 space-y-4">
+                  <div className="flex items-center gap-2">
+                    <Briefcase className="h-4 w-4 text-emerald-600" />
+                    <h4 className="text-sm font-semibold text-slate-800">Employment Profile</h4>
+                    <span className="text-[11px] text-slate-400">— career dates, qualifications & expertise</span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                    <FormField control={form.control} name="dateOfBirth" render={({ field }) => (
+                      <FormItem>
+                        <FormLabel className="text-xs font-semibold text-slate-600">Date of Birth</FormLabel>
+                        <FormControl><Input type="date" {...field} value={field.value ?? ""} className="h-9 text-sm border-slate-200 rounded-lg bg-white" /></FormControl>
+                        <FormMessage />
+                      </FormItem>
+                    )} />
+                    <FormField control={form.control} name="dateOfMarriage" render={({ field }) => (
+                      <FormItem>
+                        <FormLabel className="text-xs font-semibold text-slate-600">Date of Marriage</FormLabel>
+                        <FormControl><Input type="date" {...field} value={field.value ?? ""} className="h-9 text-sm border-slate-200 rounded-lg bg-white" /></FormControl>
+                        <FormMessage />
+                      </FormItem>
+                    )} />
+                    <FormField control={form.control} name="promotionDate" render={({ field }) => (
+                      <FormItem>
+                        <FormLabel className="text-xs font-semibold text-slate-600">Promotion Date</FormLabel>
+                        <FormControl><Input type="date" {...field} value={field.value ?? ""} className="h-9 text-sm border-slate-200 rounded-lg bg-white" /></FormControl>
+                        <FormMessage />
+                      </FormItem>
+                    )} />
+                    <FormField control={form.control} name="lastAppraisalDate" render={({ field }) => (
+                      <FormItem>
+                        <FormLabel className="text-xs font-semibold text-slate-600">Last Appraisal On</FormLabel>
+                        <FormControl><Input type="date" {...field} value={field.value ?? ""} className="h-9 text-sm border-slate-200 rounded-lg bg-white" /></FormControl>
+                        <FormMessage />
+                      </FormItem>
+                    )} />
+                    <FormField control={form.control} name="lastIncrementDate" render={({ field }) => (
+                      <FormItem>
+                        <FormLabel className="text-xs font-semibold text-slate-600">Salary Increment Date</FormLabel>
+                        <FormControl><Input type="date" {...field} value={field.value ?? ""} className="h-9 text-sm border-slate-200 rounded-lg bg-white" /></FormControl>
+                        <FormMessage />
+                      </FormItem>
+                    )} />
+                    <FormField control={form.control} name="skillUpgradeRequestDate" render={({ field }) => (
+                      <FormItem>
+                        <FormLabel className="text-xs font-semibold text-slate-600">Skill Upgradation Request Date</FormLabel>
+                        <FormControl><Input type="date" {...field} value={field.value ?? ""} className="h-9 text-sm border-slate-200 rounded-lg bg-white" /></FormControl>
+                        <FormMessage />
+                      </FormItem>
+                    )} />
+                    <FormField control={form.control} name="qualification" render={({ field }) => (
+                      <FormItem>
+                        <FormLabel className="text-xs font-semibold text-slate-600">Qualification</FormLabel>
+                        <FormControl><Input {...field} value={field.value ?? ""} className="h-9 text-sm border-slate-200 rounded-lg bg-white" placeholder="e.g. B.Com, DU 2019" /></FormControl>
+                        <FormMessage />
+                      </FormItem>
+                    )} />
+                    <FormField control={form.control} name="pastExperience" render={({ field }) => (
+                      <FormItem>
+                        <FormLabel className="text-xs font-semibold text-slate-600">Past Experience</FormLabel>
+                        <FormControl><Input {...field} value={field.value ?? ""} className="h-9 text-sm border-slate-200 rounded-lg bg-white" placeholder="e.g. 5 years at ABC Corp" /></FormControl>
+                        <FormMessage />
+                      </FormItem>
+                    )} />
+                    <FormField control={form.control} name="technicalQualifications" render={({ field }) => (
+                      <FormItem>
+                        <FormLabel className="text-xs font-semibold text-slate-600">Technical Qualifications</FormLabel>
+                        <FormControl><Input {...field} value={field.value ?? ""} className="h-9 text-sm border-slate-200 rounded-lg bg-white" placeholder="e.g. Tally, AWS CCP" /></FormControl>
+                        <FormMessage />
+                      </FormItem>
+                    )} />
+                    <FormField control={form.control} name="areaOfExpertise" render={({ field }) => (
+                      <FormItem>
+                        <FormLabel className="text-xs font-semibold text-slate-600">Area of Operation / Expertise</FormLabel>
+                        <FormControl><Input {...field} value={field.value ?? ""} className="h-9 text-sm border-slate-200 rounded-lg bg-white" placeholder="e.g. Payroll operations" /></FormControl>
                         <FormMessage />
                       </FormItem>
                     )} />

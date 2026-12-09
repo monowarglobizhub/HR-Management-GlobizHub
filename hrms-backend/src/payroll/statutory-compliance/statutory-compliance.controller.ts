@@ -24,6 +24,7 @@ import { StatutoryEstablishmentService } from './common/statutory-establishment.
 import { StatutoryRulesService } from './common/statutory-rules.service';
 import { StatutoryCalculatorService } from './common/statutory-calculator.service';
 import { StatutoryReturnService } from './returns/statutory-return.service';
+import { StatutoryChallanService } from './returns/statutory-challan.service';
 import { StatutoryReconciliationService } from './reconciliation/statutory-reconciliation.service';
 import {
   CreateEstablishmentDto,
@@ -48,6 +49,7 @@ export class StatutoryComplianceController {
     private readonly rulesService: StatutoryRulesService,
     private readonly calculatorService: StatutoryCalculatorService,
     private readonly returnService: StatutoryReturnService,
+    private readonly challanService: StatutoryChallanService,
     private readonly reconciliationService: StatutoryReconciliationService,
   ) {}
 
@@ -170,6 +172,34 @@ export class StatutoryComplianceController {
   }
 
   // 6. Submissions & Challans
+  // v3.10.0: A/c-wise EPFO + ESIC challan preview, ready to key into the
+  // portal payment screens, plus transparent per-employee calculations.
+  @Post('challan-preview')
+  @RequirePermissions('payroll.view')
+  async previewChallans(@Request() req, @Body() dto: GenerateStatutoryFileDto) {
+    return this.challanService.previewChallans(req.user.companyId, dto);
+  }
+
+  @Post('calculation-details')
+  @RequirePermissions('payroll.view')
+  async calculationDetails(@Request() req, @Body() dto: GenerateStatutoryFileDto) {
+    return this.challanService.getCalculationDetails(req.user.companyId, dto);
+  }
+
+  // v3.11.0 — yearly coverage + financial summary for the Reports tab
+  @Post('reports/summary')
+  @RequirePermissions('payroll.view')
+  async reportsSummary(
+    @Request() req,
+    @Body() dto: { establishmentId: string; year: number },
+  ) {
+    return this.challanService.getYearSummary(
+      req.user.companyId,
+      dto.establishmentId,
+      dto.year,
+    );
+  }
+
   @Post('submit')
   @RequirePermissions('payroll.manage')
   async recordPortalSubmission(

@@ -23,6 +23,8 @@ import {
 } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
+import { btn, PageHeader, SectionCard } from "@/components/ui/kit";
+import { DonutChart, HBars } from "@/components/ui/charts";
 import { Input } from "@/components/ui/input";
 import { useBranchStore } from "@/store/useBranchStore";
 import { Label } from "@/components/ui/label";
@@ -42,6 +44,7 @@ import {
   AssetDetail,
   AssetStats,
   AssetCategory,
+  MaintenanceLog,
   MyAssets,
   AssetEmployee,
 } from "@/lib/api/assets";
@@ -132,6 +135,9 @@ function AssetsPageInner() {
   const [showDetail, setShowDetail] = useState(false);
   const [showCategory, setShowCategory] = useState(false);
   const [newCategory, setNewCategory] = useState({ name: "", description: "" });
+  const [editCat, setEditCat] = useState<AssetCategory | null>(null);
+  const [maintAction, setMaintAction] = useState<MaintenanceLog | null>(null);
+  const [maintDone, setMaintDone] = useState({ date: "", cost: "", outcome: "" });
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -408,48 +414,152 @@ function AssetsPageInner() {
     }
   };
 
+  const saveCategoryEdit = async () => {
+    if (!editCat || !editCat.name.trim()) return;
+    try {
+      await assetsApi.updateCategory(editCat.id, {
+        name: editCat.name,
+        description: editCat.description || undefined,
+      });
+      toast({ title: "Category updated" });
+      setEditCat(null);
+      load();
+    } catch (e: any) {
+      toast({
+        title: "Could not update category",
+        description: e?.response?.data?.message ?? e?.message,
+        variant: "destructive",
+      });
+    }
+  };
+
+  const deleteCategory = async (c: AssetCategory) => {
+    if (!confirm(`Delete category "${c.name}"? Categories still in use are blocked by the server.`)) return;
+    try {
+      await assetsApi.deleteCategory(c.id);
+      toast({ title: "Category deleted" });
+      load();
+    } catch (e: any) {
+      toast({
+        title: "Could not delete category",
+        description:
+          e?.response?.data?.message ?? e?.message ?? "It may still be assigned to assets.",
+        variant: "destructive",
+      });
+    }
+  };
+
+  const submitMaintenanceAction = async () => {
+    if (!maintAction) return;
+    setBusy(true);
+    try {
+      await assetsApi.completeMaintenance(maintAction.id, {
+        completedDate: maintDone.date || undefined,
+        cost: maintDone.cost ? Number(maintDone.cost) : undefined,
+        outcome: maintDone.outcome || undefined,
+      });
+      toast({ title: "Maintenance completed" });
+      setMaintAction(null);
+      load();
+      if (detail) {
+        try {
+          setDetail(await assetsApi.detail(detail.id));
+        } catch {
+          /* keep the current detail view */
+        }
+      }
+    } catch (e: any) {
+      toast({
+        title: "Could not complete maintenance",
+        description: e?.response?.data?.message ?? e?.message,
+        variant: "destructive",
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const cancelMaintenance = async (m: MaintenanceLog) => {
+    if (!confirm("Cancel this maintenance record?")) return;
+    try {
+      await assetsApi.cancelMaintenance(m.id);
+      toast({ title: "Maintenance cancelled" });
+      load();
+      if (detail) {
+        try {
+          setDetail(await assetsApi.detail(detail.id));
+        } catch {
+          /* keep the current detail view */
+        }
+      }
+    } catch (e: any) {
+      toast({
+        title: "Could not cancel maintenance",
+        description: e?.response?.data?.message ?? e?.message,
+        variant: "destructive",
+      });
+    }
+  };
+
   const statusCounts = useMemo(() => {
     const m: Record<string, number> = {};
     (stats?.byStatus || []).forEach((s) => (m[s.status] = s.count));
     return m;
   }, [stats]);
 
+  // v3.14.0: register visuals derived from the already-loaded stats payload
+  const assetsByStatus = useMemo(
+    () =>
+      (stats?.byStatus || []).map((s) => ({
+        label: s.status.replace(/_/g, " ").toLowerCase(),
+        value: s.count,
+      })),
+    [stats],
+  );
+
+  const assetsByCategory = useMemo(
+    () =>
+      (stats?.byCategory || []).map((c) => ({
+        label: c.category || "Uncategorised",
+        value: c.count,
+      })),
+    [stats],
+  );
+
   return (
     <ModuleGate moduleKey="assets">
       <div className="p-4 md:p-8 max-w-6xl mx-auto space-y-5">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <div className="rounded-xl bg-primary/10 p-2.5">
-              <Boxes className="h-5 w-5 text-primary" />
-            </div>
-            <div>
-              <h1 className="text-xl font-semibold tracking-tight">Asset Management</h1>
-              <p className="text-sm text-muted-foreground flex items-center gap-1.5 flex-wrap">
-                Company asset register, assignments and maintenance
-                <span
-                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-muted border border-border text-[10px] font-semibold text-foreground"
-                  title="Branch scope — change it from the navbar selector"
-                >
-                  <Building2 className="h-3 w-3 text-primary" />
-                  {selectedBranchId === "all" ? "All Branches" : selectedBranchName}
-                </span>
-              </p>
-            </div>
-          </div>
-          {isAdmin && (
-            <div className="flex gap-2">
-              <Button variant="outline" size="sm" onClick={exportCsv} title="Download the full asset register as CSV">
-                <Download className="mr-1.5 h-4 w-4" /> Export CSV
-              </Button>
-              <Button variant="outline" size="sm" onClick={() => setShowCategory(true)}>
-                <Tag className="mr-1.5 h-4 w-4" /> Categories
-              </Button>
-              <Button size="sm" onClick={openCreate}>
-                <Plus className="mr-1.5 h-4 w-4" /> Add asset
-              </Button>
-            </div>
-          )}
-        </div>
+        <PageHeader
+          icon={Boxes}
+          title="Asset Management"
+          description={
+            <>
+              Company asset register, assignments and maintenance
+              <span
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-muted border border-border text-[10px] font-semibold text-foreground"
+                title="Branch scope — change it from the navbar selector"
+              >
+                <Building2 className="h-3 w-3 text-indigo-600" />
+                {selectedBranchId === "all" ? "All Branches" : selectedBranchName}
+              </span>
+            </>
+          }
+          actions={
+            isAdmin && (
+              <>
+                <button className={btn.outline} onClick={exportCsv} title="Download the full asset register as CSV">
+                  <Download className="h-4 w-4" /> Export CSV
+                </button>
+                <button className={btn.outline} onClick={() => setShowCategory(true)}>
+                  <Tag className="h-4 w-4" /> Categories
+                </button>
+                <button className={btn.primary} onClick={openCreate}>
+                  <Plus className="h-4 w-4" /> Add asset
+                </button>
+              </>
+            )
+          }
+        />
 
         {loading ? (
           <div className="flex items-center justify-center py-24">
@@ -469,6 +579,26 @@ function AssetsPageInner() {
                 value={money(stats?.totalValue ?? 0)}
               />
             </div>
+
+            {/* Register visuals (v3.14.0) — derived from the loaded stats payload */}
+            {stats && (assetsByStatus.length > 0 || assetsByCategory.length > 0) && (
+              <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+                {assetsByStatus.length > 0 && (
+                  <SectionCard title="Assets by status" subtitle={`${stats.total} asset(s) in the register`}>
+                    <DonutChart
+                      data={assetsByStatus}
+                      centerValue={String(stats.total)}
+                      centerLabel="assets"
+                    />
+                  </SectionCard>
+                )}
+                {assetsByCategory.length > 0 && (
+                  <SectionCard title="Assets by category" subtitle="Distribution across categories">
+                    <HBars data={assetsByCategory} />
+                  </SectionCard>
+                )}
+              </div>
+            )}
 
             {stats && stats.overdueReturns > 0 && (
               <div className="flex items-center gap-2 rounded-lg border border-red-500/30 bg-red-500/10 px-3.5 py-2.5 text-sm text-red-600">
@@ -967,15 +1097,41 @@ function AssetsPageInner() {
                   <h3 className="mb-1.5 font-medium">Maintenance log</h3>
                   <ul className="space-y-1.5">
                     {detail.maintenanceLogs.map((m) => (
-                      <li key={m.id} className="flex items-center justify-between rounded-md border px-3 py-2">
-                        <span>
+                      <li key={m.id} className="flex items-center justify-between gap-2 rounded-md border px-3 py-2">
+                        <span className="min-w-0">
                           {m.type}
                           {m.vendor ? ` · ${m.vendor}` : ""} {m.cost != null ? `· ${money(m.cost)}` : ""}
+                          <span className="block text-xs text-muted-foreground">
+                            {m.status}
+                            {m.completedDate ? ` · done ${dateFmt(m.completedDate)}` : ""}
+                          </span>
                         </span>
-                        <span className="text-xs text-muted-foreground">
-                          {m.status}
-                          {m.completedDate ? ` · done ${dateFmt(m.completedDate)}` : ""}
-                        </span>
+                        {["SCHEDULED", "IN_PROGRESS"].includes(m.status) && (
+                          <span className="flex shrink-0 gap-1">
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() => {
+                                setMaintAction(m);
+                                setMaintDone({
+                                  date: new Date().toISOString().slice(0, 10),
+                                  cost: m.cost != null ? String(m.cost) : "",
+                                  outcome: "",
+                                });
+                              }}
+                            >
+                              Complete
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              className="text-red-600"
+                              onClick={() => cancelMaintenance(m)}
+                            >
+                              Cancel
+                            </Button>
+                          </span>
+                        )}
                       </li>
                     ))}
                   </ul>
@@ -994,12 +1150,22 @@ function AssetsPageInner() {
           </DialogHeader>
           <div className="space-y-1.5">
             {categories.map((c) => (
-              <div key={c.id} className="flex items-center justify-between rounded-md border px-3 py-2 text-sm">
-                <span>
-                  {c.name}
-                  {c._count ? <span className="ml-1.5 text-xs text-muted-foreground">({c._count.assets})</span> : null}
+              <div key={c.id} className="flex items-center justify-between gap-2 rounded-md border px-3 py-2 text-sm">
+                <span className="min-w-0">
+                  <span>
+                    {c.name}
+                    {c._count ? <span className="ml-1.5 text-xs text-muted-foreground">({c._count.assets})</span> : null}
+                  </span>
+                  <span className="block truncate text-xs text-muted-foreground">{c.description || ""}</span>
                 </span>
-                <span className="text-xs text-muted-foreground">{c.description || ""}</span>
+                <span className="flex shrink-0 gap-1">
+                  <Button variant="ghost" size="icon" title="Edit category" onClick={() => setEditCat({ ...c })}>
+                    <Pencil className="h-4 w-4" />
+                  </Button>
+                  <Button variant="ghost" size="icon" title="Delete category" onClick={() => deleteCategory(c)}>
+                    <Trash2 className="h-4 w-4 text-red-500" />
+                  </Button>
+                </span>
               </div>
             ))}
             {categories.length === 0 && (
@@ -1018,6 +1184,85 @@ function AssetsPageInner() {
               onChange={(e) => setNewCategory({ ...newCategory, description: e.target.value })}
             />
             <Button onClick={saveCategory}>Add</Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* Category edit dialog (updateCategory) */}
+      <Dialog open={!!editCat} onOpenChange={(v) => !v && setEditCat(null)}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Edit category</DialogTitle>
+          </DialogHeader>
+          {editCat && (
+            <div className="space-y-3">
+              <div className="space-y-1">
+                <Label>Name</Label>
+                <Input value={editCat.name} onChange={(e) => setEditCat({ ...editCat, name: e.target.value })} />
+              </div>
+              <div className="space-y-1">
+                <Label>Description</Label>
+                <Input
+                  value={editCat.description || ""}
+                  onChange={(e) => setEditCat({ ...editCat, description: e.target.value })}
+                />
+              </div>
+            </div>
+          )}
+          <div className="flex justify-end gap-2">
+            <Button variant="outline" onClick={() => setEditCat(null)}>
+              Cancel
+            </Button>
+            <Button onClick={saveCategoryEdit} disabled={busy || !editCat?.name.trim()}>
+              {busy && <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />}
+              Save
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* Complete maintenance dialog (completeMaintenance) */}
+      <Dialog open={!!maintAction} onOpenChange={(v) => !v && setMaintAction(null)}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Complete maintenance</DialogTitle>
+          </DialogHeader>
+          {maintAction && (
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <Label>Completed date</Label>
+                <Input
+                  type="date"
+                  value={maintDone.date}
+                  onChange={(e) => setMaintDone({ ...maintDone, date: e.target.value })}
+                />
+              </div>
+              <div className="space-y-1">
+                <Label>Final cost (₹)</Label>
+                <Input
+                  type="number"
+                  min="0"
+                  value={maintDone.cost}
+                  onChange={(e) => setMaintDone({ ...maintDone, cost: e.target.value })}
+                />
+              </div>
+              <div className="col-span-2 space-y-1">
+                <Label>Outcome / remarks</Label>
+                <Input
+                  value={maintDone.outcome}
+                  onChange={(e) => setMaintDone({ ...maintDone, outcome: e.target.value })}
+                />
+              </div>
+            </div>
+          )}
+          <div className="flex justify-end gap-2">
+            <Button variant="outline" onClick={() => setMaintAction(null)}>
+              Cancel
+            </Button>
+            <Button onClick={submitMaintenanceAction} disabled={busy}>
+              {busy && <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />}
+              Mark completed
+            </Button>
           </div>
         </DialogContent>
       </Dialog>

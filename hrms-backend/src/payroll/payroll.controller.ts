@@ -15,6 +15,10 @@ import {
 } from '@nestjs/common';
 import type { Response as ExpressResponse } from 'express';
 import { PayrollService } from './payroll.service';
+import { PayrollRegisterXlsxService, MONTH_NAMES } from './payroll-register-xlsx.service';
+import { PayrollDetailedReportXlsxService } from './payroll-detailed-report-xlsx.service';
+import { PayrollChallanXlsxService } from './payroll-challan-xlsx.service';
+import { BulkStatusDto } from './dto/bulk-status.dto';
 import { AuthGuard } from '../auth/auth.guard';
 import { PermissionsGuard } from '../auth/guards/permissions.guard';
 import { RequirePermissions } from '../auth/decorators/require-permissions.decorator';
@@ -24,6 +28,7 @@ import {
   PayrollFeatureTier,
 } from './guards/payroll-tier.guard';
 import { UpsertSalaryStructureDto } from './dto/upsert-salary-structure.dto';
+import { BulkAssignTemplateDto } from './dto/bulk-assign-template.dto';
 import { GenerateBatchPayrollDto } from './dto/generate-batch-payroll.dto';
 import { CalculateCtcDto } from './dto/calculate-ctc.dto';
 import { FinalSettlementDto } from './dto/final-settlement.dto';
@@ -32,11 +37,18 @@ import {
   VerifyTaxDeclarationDto,
 } from './dto/tax-declaration.dto';
 import { CreateLoanDto, UpdateLoanStatusDto } from './dto/employee-loan.dto';
+import { GratuityService } from './gratuity.service';
 
 @Controller('payroll')
 @UseGuards(AuthGuard, PermissionsGuard, PayrollTierGuard)
 export class PayrollController {
-  constructor(private readonly payrollService: PayrollService) {}
+  constructor(
+    private readonly payrollService: PayrollService,
+    private readonly payrollRegisterXlsxService: PayrollRegisterXlsxService,
+    private readonly payrollDetailedReportXlsxService: PayrollDetailedReportXlsxService,
+    private readonly payrollChallanXlsxService: PayrollChallanXlsxService,
+    private readonly gratuityService: GratuityService,
+  ) {}
 
   // HR/Admin: Generate payroll for a single employee
   @Post('generate')
@@ -176,6 +188,155 @@ export class PayrollController {
     return res.status(200).send(csvContent);
   }
 
+  // v3.12.0 — Gratuity per the Payment of Gratuity Act, 1972 (India):
+  // per-employee eligibility, 15/26 estimate, ₹20L cap and 4.81% provision
+  @Get('gratuity/summary')
+  @RequirePermissions('payroll.view')
+  async gratuitySummary(@Request() req) {
+    return this.gratuityService.getGratuitySummary(req.user.companyId);
+  }
+
+  // v3.13.0 — Payroll insights for the graphical console: 12-month payout
+  // trend, department-wise cost split and YTD totals for the selected year
+  @Get('insights')
+  @RequirePermissions('payroll.view')
+  async payrollInsights(@Request() req, @Query('year', ParseIntPipe) year: number) {
+    return this.payrollService.getPayrollInsights(req.user.companyId, year);
+  }
+
+  // HR/Admin: Download the statutory Register of Wages (Excel) — v3.11.0 mirrors the
+  // ZNS LABS business template (Tamil Nadu Contract Labour Rules Rule 78(1)(a))
+  @Get('salary-register-xlsx')
+  @RequirePermissions('payroll.manage')
+  async downloadSalaryRegisterXlsx(
+    @Request() req,
+    @Query('month', ParseIntPipe) month: number,
+    @Query('year', ParseIntPipe) year: number,
+    @Response() res: ExpressResponse,
+  ) {
+    const workbookBuffer =
+      await this.payrollRegisterXlsxService.generateSalaryRegisterWorkbook(
+        req.user.companyId,
+        month,
+        year,
+      );
+
+    const monthName = MONTH_NAMES[month - 1] || String(month);
+    const filename = `Payroll_Register_${monthName}_${year}.xlsx`;
+    res.setHeader(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    );
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    return res.status(200).send(workbookBuffer);
+  }
+
+  // HR/Admin: Detailed Payroll Report (Excel) — every earnings / statutory /
+  // other-deduction column on one sheet + a challan-ready statutory summary
+  // sheet. Mirrors the customer's own PF-sheet layout (CEO req, Dec 2026).
+  @Get('detailed-report-xlsx')
+  @RequirePermissions('payroll.view')
+  async downloadDetailedPayrollXlsx(
+    @Request() req,
+    @Query('month', ParseIntPipe) month: number,
+    @Query('year', ParseIntPipe) year: number,
+    @Response() res: ExpressResponse,
+  ) {
+    const workbookBuffer =
+      await this.payrollDetailedReportXlsxService.generateDetailedPayrollWorkbook(
+        req.user.companyId,
+        month,
+        year,
+      );
+
+    const monthName = MONTH_NAMES[month - 1] || String(month);
+    const filename = `Detailed_Payroll_Report_${monthName}_${year}.xlsx`;
+    res.setHeader(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    );
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    return res.status(200).send(workbookBuffer);
+  }
+
+  // HR/Admin: EPF challan workbook (Excel) — TRRN-style A/c-wise summary
+  // (A/c 1 / 10 / 2 / 21 / 22, total remittance) + register-style per-employee
+  // ECR rows (UAN, name, EPF wages, EE, EPS, ER). Register-of-Wages math.
+  @Get('pf-challan-xlsx')
+  @RequirePermissions('payroll.view')
+  async downloadPfChallanXlsx(
+    @Request() req,
+    @Query('month', ParseIntPipe) month: number,
+    @Query('year', ParseIntPipe) year: number,
+    @Query('establishmentId') establishmentId: string | undefined,
+    @Response() res: ExpressResponse,
+  ) {
+    const workbookBuffer =
+      await this.payrollChallanXlsxService.generatePfChallanWorkbook(
+        req.user.companyId,
+        month,
+        year,
+        establishmentId || undefined,
+      );
+
+    const monthName = MONTH_NAMES[month - 1] || String(month);
+    const filename = `PF_Challan_${monthName}_${year}.xlsx`;
+    res.setHeader(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    );
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    return res.status(200).send(workbookBuffer);
+  }
+
+  // HR/Admin: ESIC challan workbook (Excel) — employer code, wage/ESIC totals,
+  // IP count, EE 0.75% / ER 3.25% contribution summary + per-employee rows.
+  @Get('esic-challan-xlsx')
+  @RequirePermissions('payroll.view')
+  async downloadEsicChallanXlsx(
+    @Request() req,
+    @Query('month', ParseIntPipe) month: number,
+    @Query('year', ParseIntPipe) year: number,
+    @Query('establishmentId') establishmentId: string | undefined,
+    @Response() res: ExpressResponse,
+  ) {
+    const workbookBuffer =
+      await this.payrollChallanXlsxService.generateEsicChallanWorkbook(
+        req.user.companyId,
+        month,
+        year,
+        establishmentId || undefined,
+      );
+
+    const monthName = MONTH_NAMES[month - 1] || String(month);
+    const filename = `ESIC_Challan_${monthName}_${year}.xlsx`;
+    res.setHeader(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    );
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    return res.status(200).send(workbookBuffer);
+  }
+
+  // HR/Admin: Bulk status transition (DRAFT -> APPROVED -> PAID) for a list of
+  // payroll records. Each record goes through the SAME validation as
+  // updatePayrollStatus; invalid transitions are skipped (not fatal) and
+  // reported back per-id. All valid updates commit in ONE transaction.
+  @Post('bulk-status')
+  @RequirePermissions('payroll.manage')
+  async bulkUpdateStatus(
+    @Request() req,
+    @Body() dto: BulkStatusDto,
+  ) {
+    return this.payrollService.bulkUpdatePayrollStatus(
+      req.user.companyId,
+      dto.ids,
+      dto.status,
+      req.user.role,
+      req.user.sub,
+    );
+  }
+
   // HR/Admin: Dispatch payslip summary email to employee (P-18)
   @Post(':id/send-email')
   @RequirePermissions('payroll.manage')
@@ -276,6 +437,29 @@ export class PayrollController {
   @RequirePermissions('payroll.manage')
   async getTemplates(@Request() req) {
     return this.payrollService.getSalaryTemplates(req.user.companyId);
+  }
+
+  // HR/Admin: employeeId → assigned salary-structure summary (with a
+  // best-effort matched template name) for showing which employees already
+  // have a salary template/structure (CEO req, Dec 2026).
+  @Get('templates/assignments')
+  @RequirePermissions('payroll.view')
+  async getTemplateAssignments(@Request() req) {
+    return this.payrollService.getSalaryTemplateAssignments(
+      req.user.companyId,
+    );
+  }
+
+  // HR/Admin: assign ONE salary template to MANY employees with a COMMON CTC
+  // or per-employee INDIVIDUAL CTCs (CEO req, Dec 2026).
+  @Post('templates/bulk-assign')
+  @RequirePermissions('payroll.manage')
+  async bulkAssignTemplate(@Request() req, @Body() dto: BulkAssignTemplateDto) {
+    return this.payrollService.bulkAssignSalaryTemplate(
+      req.user.companyId,
+      dto,
+      req.user.sub,
+    );
   }
 
   @Patch('templates/:id')

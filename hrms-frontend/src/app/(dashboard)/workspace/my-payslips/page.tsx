@@ -1,7 +1,7 @@
 "use client";
 
 import api, { API_BASE_URL } from "@/lib/api";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import axios from "axios";
 import {
@@ -18,6 +18,9 @@ import {
   Clock,
   Printer,
   ChevronRight,
+  HeartPulse,
+  Plus,
+  Ban,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -35,13 +38,18 @@ import { Badge } from "@/components/ui/badge";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { CardGridSkeleton } from "@/components/skeletons";
 import { EmptyState } from "@/components/ui/empty-state";
+import { SectionCard, StatusChip, btn } from "@/components/ui/kit";
+import { AreaTrend, DonutChart, compact } from "@/components/ui/charts";
 import { payrollApi } from "@/lib/api/payroll";
+import { insuranceApi } from "@/lib/api/insurance";
+import { useToast } from "@/components/ToastProvider";
 import { generatePayslipPdf, downloadPdf, loadLogoDataUrl } from "@/lib/pdf";
 import { usePdfBranding } from "@/lib/use-pdf-branding";
 import { getCompanyCurrency } from "@/lib/currency";
 
 export default function EmployeePayslipPage() {
   const queryClient = useQueryClient();
+  const { toast } = useToast();
   const [activeTab, setActiveTab] = useState<"payslips" | "tax" | "form16" | "loans">("payslips");
   const [selectedPayslip, setSelectedPayslip] = useState<any>(null);
   const [payslipDownloading, setPayslipDownloading] = useState(false);
@@ -106,6 +114,12 @@ export default function EmployeePayslipPage() {
         },
         earnings,
         deductions,
+        employerContribs: {
+          epfEr: Number(emp.salaryStructure?.pfContribution ?? 0) || undefined,
+          eps: Number(emp.salaryStructure?.pfContribution ?? 0) ? Math.round(Number(emp.salaryStructure.pfContribution) * 8.33 / 12) : undefined,
+          edli: Number(emp.salaryStructure?.basicSalary ?? 0) ? Math.round(Math.min(Number(emp.salaryStructure.basicSalary), 25000) * 0.005) : undefined,
+          esicEr: Number(emp.salaryStructure) && Number(payslip.basicPay ?? 0) + Number(payslip.allowances ?? 0) <= 21000 ? Math.ceil((Number(payslip.basicPay ?? 0) + Number(payslip.allowances ?? 0)) * 0.0325) : undefined,
+        },
         grossEarnings: Number(payslip.grossEarnings ?? (Number(payslip.basicPay ?? 0) + Number(payslip.allowances ?? 0))),
         totalDeductions: Number(payslip.deductions ?? 0),
         netSalary: Number(payslip.netSalary ?? 0),
@@ -217,6 +231,168 @@ export default function EmployeePayslipPage() {
     },
   });
 
+  // ── v3.18.0 — My Insurance & Tax (employee self-service) ───────────────────
+  // GET /insurance/mine → { enrollments: [...], monthlyTotal }. Fails soft.
+  const { data: insuranceMine, isLoading: insuranceMineLoading } = useQuery({
+    queryKey: ["insuranceMine"],
+    queryFn: async () => {
+      try {
+        return await insuranceApi.getMine();
+      } catch {
+        return null;
+      }
+    },
+  });
+
+  // Scheme catalogue for the self-request dialog (public GET /insurance/schemes;
+  // if employees are not allowed, we fall back to the schemes already on the
+  // employee's own enrollments or plain policy fields).
+  const { data: schemeCatalog, isLoading: schemeCatalogLoading } = useQuery({
+    queryKey: ["insuranceSchemeCatalog"],
+    queryFn: async () => {
+      try {
+        return await insuranceApi.listSchemes();
+      } catch {
+        return null;
+      }
+    },
+  });
+
+  const myEnrollments: any[] = Array.isArray(insuranceMine?.enrollments)
+    ? insuranceMine.enrollments
+    : [];
+  const myMonthlyTotal = Number(insuranceMine?.monthlyTotal) || myEnrollments.reduce(
+    (sum, e) => sum + (Number(e.monthlyPremium) || 0),
+    0
+  );
+
+  const INSURANCE_STATUS_TONES: Record<string, "warning" | "success" | "neutral"> = {
+    REQUESTED: "warning",
+    ACTIVE: "success",
+    CANCELLED: "neutral",
+  };
+
+  const schemeTypeTone = (t?: string) =>
+    t === "HEALTH" ? "success" : t === "NPS" ? "violet" : t === "LIC" ? "info" : "neutral";
+
+  // Self-request dialog state
+  const [requestOpen, setRequestOpen] = useState(false);
+  const [requestForm, setRequestForm] = useState({
+    schemeId: "",
+    policyNumber: "",
+    monthlyPremium: 0,
+  });
+
+  // Catalogue available? Otherwise rebuild options from the employee's own
+  // enrollments (re-request an existing scheme with a new policy number).
+  const hasCatalog = Array.isArray(schemeCatalog) && schemeCatalog.length > 0;
+  const fallbackSchemeOptions = (() => {
+    const seen = new Set<string>();
+    const list: Array<{ schemeId: string; label: string; premium?: number }> = [];
+    myEnrollments.forEach((e: any) => {
+      const key = e.schemeId || e.schemeName;
+      if (!key || seen.has(String(key))) return;
+      seen.add(String(key));
+      list.push({
+        schemeId: e.schemeId || "",
+        label: e.schemeName || String(key),
+        premium: Number(e.monthlyPremium) || undefined,
+      });
+    });
+    return list;
+  })();
+  const schemeOptions: Array<{ schemeId: string; label: string; premium?: number }> = hasCatalog
+    ? (schemeCatalog as any[]).map((s) => ({
+        schemeId: s.id,
+        label: `${s.name}${s.taxSection ? ` (Tax ${s.taxSection})` : ""}`,
+        premium: Number(s.defaultPremium) || undefined,
+      }))
+    : fallbackSchemeOptions;
+
+  // Submit a self-request (POST /insurance/mine)
+  const requestMutation = useMutation({
+    mutationFn: async () => {
+      if (!requestForm.schemeId) throw new Error("Pick a scheme to request.");
+      return insuranceApi.requestEnrollment({
+        schemeId: requestForm.schemeId,
+        policyNumber: requestForm.policyNumber.trim() || undefined,
+        monthlyPremium: Number(requestForm.monthlyPremium) || 0,
+      });
+    },
+    onSuccess: () => {
+      setRequestOpen(false);
+      toast({
+        title: "Enrollment request submitted.",
+        description: "HR will approve it — the status shows REQUESTED until then.",
+      });
+      queryClient.invalidateQueries({ queryKey: ["insuranceMine"] });
+    },
+    onError: (err: any) => {
+      toast(
+        err?.message || err?.response?.data?.message || "Failed to submit the request.",
+        "error"
+      );
+    },
+  });
+
+  // Cancel a REQUESTED self-request (PATCH /insurance/mine/:id)
+  const cancelMineMutation = useMutation({
+    mutationFn: (id: string) => insuranceApi.cancelMine(id),
+    onSuccess: () => {
+      toast({ title: "Request cancelled." });
+      queryClient.invalidateQueries({ queryKey: ["insuranceMine"] });
+    },
+    onError: (err: any) => {
+      toast(err?.response?.data?.message || "Failed to cancel the request.", "error");
+    },
+  });
+
+  // ── Tax regime switch (PATCH /employees/me/tax-regime) ─────────────────────
+  const regimeMutation = useMutation({
+    mutationFn: (regime: "OLD" | "NEW") => insuranceApi.updateTaxRegime(regime),
+    onSuccess: (_d, regime) => {
+      toast({
+        title: `Tax regime switched to ${regime}.`,
+        description: "Future payslips compute TDS under the selected regime.",
+      });
+      queryClient.invalidateQueries({ queryKey: ["myPayslips"] });
+      queryClient.invalidateQueries({ queryKey: ["myTaxDeclaration"] });
+    },
+    onError: (err: any) => {
+      toast(err?.response?.data?.message || "Failed to update the tax regime.", "error");
+    },
+  });
+
+  // ── v3.18.0 — payslip detail statutory extras (render only when present) ───
+  const detailBd = (selectedPayslip as any)?.breakdown || {};
+  const detailEmployerPf =
+    (selectedPayslip as any)?.employerPf ?? detailBd?.employerPf ?? detailBd?.meta?.employerPf;
+  const detailEmployerEsi =
+    (selectedPayslip as any)?.employerEsi ?? detailBd?.employerEsi ?? detailBd?.meta?.employerEsi;
+  const detailInsuranceItems: any[] =
+    detailBd?.insurance?.items ??
+    (selectedPayslip as any)?.insuranceItems ??
+    detailBd?.insuranceItems ??
+    [];
+  const detailInsuranceTotal =
+    detailBd?.insurance?.total ??
+    (selectedPayslip as any)?.insuranceTotal ??
+    detailBd?.insuranceTotal;
+  const detailIncomeTax =
+    (selectedPayslip as any)?.incomeTax ??
+    (selectedPayslip as any)?.monthlyTds ??
+    detailBd?.incomeTax ??
+    detailBd?.monthlyTds;
+  const detailPfWages =
+    (selectedPayslip as any)?.pfWages ?? detailBd?.pfWages ?? detailBd?.meta?.pfWages;
+  const detailEsiWages =
+    (selectedPayslip as any)?.esiWages ?? detailBd?.esiWages ?? detailBd?.meta?.esiWages;
+  const detailRegime =
+    (selectedPayslip as any)?.regime ??
+    detailBd?.regime ??
+    detailBd?.meta?.regime ??
+    (selectedPayslip as any)?.taxRegime;
+
   // 5. Load Form 16
   const loadForm16 = async () => {
     setIsForm16Loading(true);
@@ -244,6 +420,49 @@ export default function EmployeePayslipPage() {
     date.setMonth(monthNum - 1);
     return date.toLocaleString("default", { month: "long" });
   };
+
+  // v3.14.0: salary visuals derived from the already-loaded payslip history
+  const MONTHS_SHORT = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  const sortedPayslips = useMemo(
+    () =>
+      [...(payslips || [])].sort(
+        (a: any, b: any) => a.year - b.year || a.month - b.month,
+      ),
+    [payslips],
+  );
+
+  const netPayTrend = useMemo(
+    () =>
+      sortedPayslips.map((p: any) => ({
+        label: `${MONTHS_SHORT[(p.month - 1) % 12]} ${String(p.year).slice(2)}`,
+        value: Number(p.netSalary ?? 0),
+      })),
+    [sortedPayslips],
+  );
+
+  const latestPayslip = sortedPayslips.length > 0 ? sortedPayslips[sortedPayslips.length - 1] : null;
+
+  const latestComposition = useMemo(() => {
+    if (!latestPayslip) return [];
+    const parts = [
+      { label: "Basic pay", value: Number(latestPayslip.basicPay ?? 0) },
+      { label: "Allowances", value: Number(latestPayslip.allowances ?? 0) },
+      { label: "Arrears", value: Number(latestPayslip.arrearsPay ?? 0) },
+    ].filter((p) => p.value > 0);
+    return parts;
+  }, [latestPayslip]);
+
+  // v3.18.0 — current tax regime: latest payslip's regime, else the IT
+  // declaration's (defaults to NEW, the statutory default).
+  const currentRegime: "OLD" | "NEW" =
+    ((latestPayslip as any)?.regime ??
+    (latestPayslip as any)?.breakdown?.meta?.regime ??
+    (latestPayslip as any)?.breakdown?.regime ??
+    (latestPayslip as any)?.taxRegime ??
+    taxDeclaration?.regime ??
+    "NEW") === "OLD"
+      ? "OLD"
+      : "NEW";
 
   return (
     <div className="max-w-[1200px] mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 space-y-8">
@@ -279,6 +498,169 @@ export default function EmployeePayslipPage() {
 
         {/* TAB 1: PAYSLIPS */}
         <TabsContent value="payslips" className="space-y-6 pt-4">
+          {/* v3.18.0 — MY INSURANCE & TAX (employee self-service) */}
+          <SectionCard
+            title="My Insurance & Tax"
+            subtitle="Your group insurance enrollments and the income-tax regime your TDS follows"
+            icon={HeartPulse}
+            actions={
+              <button className={btn.outline} onClick={() => setRequestOpen(true)}>
+                <Plus className="h-4 w-4" /> Request enrollment
+              </button>
+            }
+          >
+            <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+              {/* LEFT: my enrollments */}
+              <div className="min-w-0">
+                {insuranceMineLoading ? (
+                  <div className="flex items-center justify-center py-6 text-sm text-slate-400">
+                    <Loader2 className="mr-2 h-4 w-4 animate-spin" /> Loading your enrollments…
+                  </div>
+                ) : insuranceMine === null ? (
+                  <div className="rounded-lg border border-slate-200 bg-slate-50 py-5 text-center">
+                    <p className="text-sm font-semibold text-slate-700">
+                      Insurance enrollments are unavailable right now
+                    </p>
+                    <p className="mt-1 text-xs text-slate-400">
+                      The service did not respond — try again shortly.
+                    </p>
+                  </div>
+                ) : myEnrollments.length === 0 ? (
+                  <div className="rounded-lg border border-dashed border-slate-200 py-5 text-center">
+                    <HeartPulse className="mx-auto mb-1.5 h-7 w-7 text-slate-300" />
+                    <p className="text-sm font-semibold text-slate-700">No insurance enrollments yet</p>
+                    <p className="mt-1 text-xs text-slate-400">
+                      Use "Request enrollment" to ask HR to add you to a group scheme.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {myEnrollments.map((e: any) => (
+                      <div
+                        key={e.id}
+                        className="flex flex-col gap-2 rounded-lg border border-slate-200 p-3 sm:flex-row sm:items-center sm:justify-between"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <p className="text-sm font-semibold text-slate-900">{e.schemeName || "Scheme"}</p>
+                            {e.schemeType && (
+                              <StatusChip tone={schemeTypeTone(e.schemeType)}>{e.schemeType}</StatusChip>
+                            )}
+                            {e.taxSection && <StatusChip tone="violet">Tax {e.taxSection}</StatusChip>}
+                          </div>
+                          <p className="mt-0.5 text-[11px] text-slate-500">
+                            {e.policyNumber ? `Policy ${e.policyNumber} · ` : ""}
+                            {e.startDate
+                              ? `from ${new Date(e.startDate).toLocaleDateString("en-IN")}`
+                              : ""}
+                            {e.endDate
+                              ? ` to ${new Date(e.endDate).toLocaleDateString("en-IN")}`
+                              : ""}
+                          </p>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-2">
+                          <span className="text-sm font-bold tabular-nums text-slate-900">
+                            {formatCurrency(Number(e.monthlyPremium) || 0)}
+                            <span className="ml-0.5 text-[10px] font-medium text-slate-400">/mo</span>
+                          </span>
+                          <StatusChip tone={INSURANCE_STATUS_TONES[e.status] || "neutral"}>
+                            {e.status}
+                          </StatusChip>
+                          {e.status === "REQUESTED" && (
+                            <button
+                              className={btn.danger}
+                              onClick={() => cancelMineMutation.mutate(e.id)}
+                              disabled={cancelMineMutation.isPending}
+                              title="Cancel this pending request"
+                            >
+                              <Ban className="h-3.5 w-3.5" /> Cancel
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                    <div className="flex items-center justify-between rounded-lg bg-indigo-50 px-3 py-2 text-sm font-bold text-indigo-900">
+                      <span>Total deducted per month</span>
+                      <span className="tabular-nums">{formatCurrency(myMonthlyTotal)}</span>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* RIGHT: tax regime selector */}
+              <div className="min-w-0 rounded-lg border border-slate-200 bg-slate-50/60 p-3">
+                <div className="mb-2 flex items-center justify-between">
+                  <p className="text-sm font-bold text-slate-800">Tax regime</p>
+                  <StatusChip tone={currentRegime === "NEW" ? "info" : "violet"}>
+                    Current: {currentRegime}
+                  </StatusChip>
+                </div>
+                <div className="space-y-2">
+                  {(["NEW", "OLD"] as const).map((regime) => (
+                    <label
+                      key={regime}
+                      className={`flex cursor-pointer items-start gap-2.5 rounded-lg border-2 bg-white p-3 transition-all ${
+                        currentRegime === regime
+                          ? "border-indigo-600 ring-1 ring-indigo-200"
+                          : "border-slate-200 hover:border-slate-300"
+                      }`}
+                    >
+                      <input
+                        type="radio"
+                        name="my-tax-regime"
+                        className="mt-0.5 h-4 w-4 accent-indigo-600"
+                        checked={currentRegime === regime}
+                        onChange={() => {
+                          if (regime !== currentRegime) regimeMutation.mutate(regime);
+                        }}
+                        disabled={regimeMutation.isPending}
+                      />
+                      <span className="min-w-0">
+                        <span className="block text-sm font-bold text-slate-900">
+                          {regime === "NEW" ? "NEW regime" : "OLD regime"}
+                        </span>
+                        <span className="mt-0.5 block text-[11px] leading-snug text-slate-500">
+                          {regime === "NEW"
+                            ? "NEW regime: lower slabs, standard deduction ₹75,000, insurance premiums do NOT reduce tax."
+                            : "OLD regime: higher slabs but insurance (80C/80D) and HRA reduce tax."}
+                        </span>
+                      </span>
+                      {regimeMutation.isPending && regimeMutation.variables === regime && (
+                        <Loader2 className="mt-0.5 h-4 w-4 shrink-0 animate-spin text-indigo-600" />
+                      )}
+                    </label>
+                  ))}
+                </div>
+                <p className="mt-2 text-[11px] text-slate-400">
+                  Switching applies to future payroll runs — already-processed payslips are unchanged.
+                </p>
+              </div>
+            </div>
+          </SectionCard>
+
+          {/* Salary visuals (v3.14.0) — derived from the loaded payslip history */}
+          {payslips && payslips.length >= 2 && (
+            <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+              <SectionCard title="Net take-home trend" subtitle={`${sortedPayslips.length} payslip(s) on record`}>
+                <AreaTrend data={netPayTrend} format={(n) => `₹${compact(n)}`} />
+              </SectionCard>
+              {latestComposition.length > 0 && latestPayslip && (
+                <SectionCard
+                  title="Latest payslip composition"
+                  subtitle={`${getMonthName(latestPayslip.month)} ${latestPayslip.year} gross split`}
+                >
+                  <DonutChart
+                    data={latestComposition}
+                    format={(n) => `₹${compact(n)}`}
+                    centerValue={formatCurrency(
+                      Number(latestPayslip.grossEarnings ?? (Number(latestPayslip.basicPay ?? 0) + Number(latestPayslip.allowances ?? 0))),
+                    )}
+                    centerLabel="gross"
+                  />
+                </SectionCard>
+              )}
+            </div>
+          )}
           {isPayslipsLoading ? (
             <CardGridSkeleton count={6} columns={3} showAvatar={false} />
           ) : payslips?.length === 0 ? (
@@ -789,6 +1171,95 @@ export default function EmployeePayslipPage() {
         </DialogContent>
       </Dialog>
 
+      {/* v3.18.0 — SELF-REQUEST ENROLLMENT DIALOG */}
+      <Dialog open={requestOpen} onOpenChange={setRequestOpen}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>Request insurance enrollment</DialogTitle>
+            <DialogDescription>
+              Pick a group scheme and confirm the monthly premium — HR reviews the request before it
+              goes ACTIVE.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3 pt-2">
+            <div className="space-y-1">
+              <label className="text-xs font-semibold text-slate-700">Scheme</label>
+              {hasCatalog || fallbackSchemeOptions.length > 0 ? (
+                <select
+                  className="h-9 w-full rounded-lg border border-slate-200 bg-white px-2 text-sm text-slate-800"
+                  value={requestForm.schemeId}
+                  onChange={(e) => {
+                    const picked = schemeOptions.find((o) => o.schemeId === e.target.value);
+                    setRequestForm({
+                      ...requestForm,
+                      schemeId: e.target.value,
+                      monthlyPremium:
+                        picked?.premium && picked.premium > 0
+                          ? picked.premium
+                          : requestForm.monthlyPremium,
+                    });
+                  }}
+                >
+                  <option value="">Select scheme…</option>
+                  {schemeOptions.map((o) => (
+                    <option key={o.schemeId || o.label} value={o.schemeId}>
+                      {o.label}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <p className="rounded-lg border border-amber-200 bg-amber-50 p-2 text-xs text-amber-800">
+                  The scheme catalogue is not available for your account — please ask HR to enroll you.
+                </p>
+              )}
+              {schemeCatalogLoading && (
+                <p className="text-[11px] text-slate-400">Loading schemes…</p>
+              )}
+              {!hasCatalog && fallbackSchemeOptions.length > 0 && (
+                <p className="text-[11px] text-slate-400">
+                  Showing schemes from your existing enrollments (catalogue unavailable).
+                </p>
+              )}
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <label className="text-xs font-semibold text-slate-700">Policy number</label>
+                <Input
+                  placeholder="Policy / member id"
+                  value={requestForm.policyNumber}
+                  onChange={(e) => setRequestForm({ ...requestForm, policyNumber: e.target.value })}
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-xs font-semibold text-slate-700">Monthly premium (₹)</label>
+                <Input
+                  type="number"
+                  value={requestForm.monthlyPremium}
+                  onChange={(e) =>
+                    setRequestForm({ ...requestForm, monthlyPremium: Number(e.target.value) })
+                  }
+                />
+              </div>
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setRequestOpen(false)}>
+              Cancel
+            </Button>
+            <Button
+              className="bg-indigo-600 text-white hover:bg-indigo-700"
+              onClick={() => requestMutation.mutate()}
+              disabled={requestMutation.isPending || !requestForm.schemeId}
+            >
+              {requestMutation.isPending ? (
+                <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+              ) : null}
+              Submit request
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
       {/* MODAL: PAYSLIP PREVIEW (EXISTING) */}
       <Dialog
         open={selectedPayslip !== null}
@@ -846,6 +1317,15 @@ export default function EmployeePayslipPage() {
                 <div>
                   <h4 className="font-bold text-slate-800 border-b pb-1 mb-2">Deductions</h4>
                   <div className="space-y-1">
+                    {/* v3.18.0: TDS row (only when the payslip carries it) */}
+                    {detailIncomeTax != null && (
+                      <div className="flex justify-between">
+                        <span className="text-slate-600">Income Tax (TDS):</span>
+                        <span className="font-semibold text-rose-600">
+                          {formatCurrency(Number(detailIncomeTax) || 0)}
+                        </span>
+                      </div>
+                    )}
                     <div className="flex justify-between">
                       <span className="text-slate-600">Total Deductions:</span>
                       <span className="font-semibold text-rose-600">{formatCurrency(selectedPayslip.deductions)}</span>
@@ -853,6 +1333,88 @@ export default function EmployeePayslipPage() {
                   </div>
                 </div>
               </div>
+
+              {/* v3.18.0 — EMPLOYER CONTRIBUTIONS (rendered only when present) */}
+              {(detailEmployerPf != null || detailEmployerEsi != null) && (
+                <div className="rounded-lg border border-emerald-100 bg-emerald-50/60 p-3">
+                  <h4 className="mb-2 border-b border-emerald-100 pb-1 font-bold text-emerald-900">
+                    Employer Contributions <span className="font-medium text-emerald-700">(paid by the company — not deducted from you)</span>
+                  </h4>
+                  <div className="space-y-1">
+                    {detailEmployerPf != null && (
+                      <div className="flex justify-between">
+                        <span className="text-slate-600">Employer PF:</span>
+                        <span className="font-semibold">{formatCurrency(Number(detailEmployerPf) || 0)}</span>
+                      </div>
+                    )}
+                    {detailEmployerEsi != null && (
+                      <div className="flex justify-between">
+                        <span className="text-slate-600">Employer ESI:</span>
+                        <span className="font-semibold">{formatCurrency(Number(detailEmployerEsi) || 0)}</span>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* v3.18.0 — INSURANCE (EMPLOYEE-PAID) (rendered only when present) */}
+              {(detailInsuranceItems.length > 0 || detailInsuranceTotal != null) && (
+                <div className="rounded-lg border border-violet-100 bg-violet-50/60 p-3">
+                  <h4 className="mb-2 border-b border-violet-100 pb-1 font-bold text-violet-900">
+                    Insurance (employee-paid)
+                  </h4>
+                  <div className="space-y-1">
+                    {detailInsuranceItems.map((it: any, idx: number) => (
+                      <div key={it.id || idx} className="flex justify-between">
+                        <span className="text-slate-600">
+                          {it.label || it.name || it.schemeName || "Insurance"}
+                          {it.taxSection ? ` (${it.taxSection})` : ""}
+                          :
+                        </span>
+                        <span className="font-semibold">
+                          {formatCurrency(Number(it.amount ?? it.premium ?? it.monthlyPremium ?? 0))}
+                        </span>
+                      </div>
+                    ))}
+                    {detailInsuranceTotal != null && (
+                      <div className="flex justify-between border-t border-violet-100 pt-1 font-bold text-violet-900">
+                        <span>Insurance total:</span>
+                        <span className="tabular-nums">
+                          {formatCurrency(Number(detailInsuranceTotal) || 0)}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* v3.18.0 — STATUTORY SUMMARY (EPF/ESI wages + regime) */}
+              {(detailPfWages != null || detailEsiWages != null || detailRegime) && (
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 rounded-lg bg-slate-50 px-3 py-2 text-[11px] text-slate-500">
+                  <span className="font-semibold uppercase tracking-wide text-slate-400">Statutory:</span>
+                  {detailPfWages != null && (
+                    <span>
+                      EPF wages:{" "}
+                      <strong className="tabular-nums text-slate-700">
+                        {formatCurrency(Number(detailPfWages) || 0)}
+                      </strong>
+                    </span>
+                  )}
+                  {detailEsiWages != null && (
+                    <span>
+                      ESI wages:{" "}
+                      <strong className="tabular-nums text-slate-700">
+                        {formatCurrency(Number(detailEsiWages) || 0)}
+                      </strong>
+                    </span>
+                  )}
+                  {detailRegime && (
+                    <span>
+                      Regime: <strong className="text-slate-700">{String(detailRegime)}</strong>
+                    </span>
+                  )}
+                </div>
+              )}
 
               <div className="p-3 bg-indigo-50 rounded-lg flex justify-between items-center font-bold text-sm text-indigo-900">
                 <span>Net Salary Payable:</span>

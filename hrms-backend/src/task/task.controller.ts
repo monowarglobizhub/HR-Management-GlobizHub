@@ -9,12 +9,14 @@ import {
   UseGuards,
   Request,
 } from '@nestjs/common';
+import { RequirePlanModule } from '../platform/subscriptions/guards/module-entitlement.guard';
 import { TaskService } from './task.service';
 import { AuthGuard } from '../auth/auth.guard';
 import { PermissionsGuard } from '../auth/guards/permissions.guard';
 import { RequirePermissions } from '../auth/decorators/require-permissions.decorator';
 
 @Controller('tasks')
+@RequirePlanModule('tasks')
 @UseGuards(AuthGuard, PermissionsGuard)
 export class TaskController {
   constructor(private readonly taskService: TaskService) {}

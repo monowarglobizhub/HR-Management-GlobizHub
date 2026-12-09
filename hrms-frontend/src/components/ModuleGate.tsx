@@ -3,27 +3,15 @@
 import Link from "next/link";
 import { Lock, Sparkles, ArrowRight } from "lucide-react";
 import { usePlanModules } from "@/context/PlanModulesContext";
-
-const MODULE_LABELS: Record<string, string> = {
-  payroll: "Payroll & statutory compliance",
-  recruitment: "Recruitment ATS",
-  training: "Training & competency",
-  credentials: "Professional credentials",
-  india: "India statutory (EPF/ESI/PT)",
-  loans: "Loans & advances",
-  reports: "Reports & exports",
-  employees: "Employee directory",
-  attendance: "Attendance",
-  leave: "Leave management",
-  messaging: "Staff messaging & file sharing",
-  assets: "Asset management",
-  appraisal: "Performance & appraisal",
-};
+import { moduleDisplayName } from "@/lib/plan-modules";
 
 /**
  * Wrap any plan-gated page. Renders an upgrade prompt when the module is
  * not included in the tenant's current plan instead of letting the API
  * 403 land as an unexplained error.
+ *
+ * v3.14.0: labels come from the canonical plan-module registry
+ * (src/lib/plan-modules.ts) so every gate names the module consistently.
  */
 export default function ModuleGate({
   moduleKey,
@@ -45,7 +33,7 @@ export default function ModuleGate({
           <Lock className="h-7 w-7 text-primary" />
         </div>
         <h2 className="text-lg font-bold text-foreground">
-          {MODULE_LABELS[moduleKey] ?? moduleKey} is not in your plan
+          {moduleDisplayName(moduleKey)} is not in your plan
         </h2>
         <p className="mt-2 text-sm text-muted-foreground leading-relaxed">
           Your current plan

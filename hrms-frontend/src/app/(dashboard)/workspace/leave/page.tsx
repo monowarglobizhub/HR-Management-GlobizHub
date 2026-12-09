@@ -1,31 +1,40 @@
 "use client";
 
-import { useState } from "react";
+import ModuleGate from "@/components/ModuleGate";
+
+import { useMemo, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { leavesApi } from "@/lib/api";
-import { 
-  Calendar, Clock, CheckCircle2, XCircle, 
-  Plus, Loader2, CalendarDays, Activity, Briefcase
+import {
+  Calendar, Clock, CheckCircle2, XCircle,
+  Plus, Loader2, CalendarDays, Activity, Briefcase, BarChart3
 } from "lucide-react";
-import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
-import { Badge } from "@/components/ui/badge";
-import { 
-  Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogDescription 
+import {
+  Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogDescription
 } from "@/components/ui/dialog";
-import { 
-  Select, SelectContent, SelectItem, SelectTrigger, SelectValue 
+import {
+  Select, SelectContent, SelectItem, SelectTrigger, SelectValue
 } from "@/components/ui/select";
-import { 
-  Table, TableBody, TableCell, TableHead, TableHeader, TableRow 
-} from "@/components/ui/table";
 import { Skeleton } from "@/components/ui/skeleton";
 import { TableSkeleton } from "@/components/skeletons";
 import { EmptyState } from "@/components/ui/empty-state";
 import { useToast } from "@/components/ToastProvider";
+import {
+  btn,
+  PageHeader,
+  StatCard,
+  StatusChip,
+  SectionCard,
+  DataTableShell,
+  th,
+  td,
+  twoCol,
+} from "@/components/ui/kit";
+import { HBars } from "@/components/ui/charts";
 
-export default function EmployeeLeavePage() {
+function EmployeeLeavePageInner() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const [isApplyModalOpen, setIsApplyModalOpen] = useState(false);
@@ -95,21 +104,33 @@ export default function EmployeeLeavePage() {
     },
   });
 
-  // Apple HIG Semantic Status Badges
+  // Unified status chips
   const getStatusBadge = (status: string) => {
     switch(status) {
       case "APPROVED":
-        return <Badge variant="success">Approved</Badge>;
+        return <StatusChip tone="success">Approved</StatusChip>;
       case "PENDING":
-        return <Badge variant="warning">Pending</Badge>;
+        return <StatusChip tone="warning">Pending</StatusChip>;
       case "REJECTED":
-        return <Badge variant="destructive">Rejected</Badge>;
+        return <StatusChip tone="danger">Rejected</StatusChip>;
       case "WITHDRAWN":
-        return <Badge variant="secondary">Withdrawn</Badge>;
+        return <StatusChip tone="neutral">Withdrawn</StatusChip>;
       default:
-        return <Badge variant="outline">{status}</Badge>;
+        return <StatusChip tone="info">{status}</StatusChip>;
     }
   };
+
+  // Chart data — my leave requests grouped by type
+  const myTypeCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const l of leaveHistory || []) {
+      const label = (l.type || "—").replace(/_/g, " ");
+      counts.set(label, (counts.get(label) || 0) + 1);
+    }
+    return Array.from(counts.entries())
+      .map(([label, value]) => ({ label, value }))
+      .sort((a, b) => b.value - a.value);
+  }, [leaveHistory]);
 
   const calculateDays = (start: string, end: string) => {
     if (!start || !end) return 0;
@@ -126,79 +147,64 @@ export default function EmployeeLeavePage() {
   return (
     <div className="max-w-[1200px] mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 space-y-8">
       {/* HEADER */}
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
-        <div>
-          <h1 className="type-large-title font-bold text-foreground tracking-tight">Leave Management</h1>
-          <p className="type-subhead text-label-secondary mt-1">Manage your leave balances and upcoming time off.</p>
-        </div>
-        <Button 
-          variant="default"
-          size="default"
-          onClick={() => setIsApplyModalOpen(true)}
-          className="gap-2 shrink-0"
-        >
-          <Plus className="size-4 stroke-[1.5]" /> Request Time Off
-        </Button>
-      </div>
+      <PageHeader
+        icon={CalendarDays}
+        title="Leave Management"
+        description="Manage your leave balances and upcoming time off."
+        actions={
+          <button className={`${btn.primary} shrink-0`} onClick={() => setIsApplyModalOpen(true)}>
+            <Plus className="size-4" /> Request Time Off
+          </button>
+        }
+      />
 
       {/* BALANCE CARDS */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 sm:gap-6">
         {loadingBalance ? (
           Array.from({ length: 3 }).map((_, i) => (
-            <div key={`bal-skel-${i}`} className="bg-card rounded-[20px] p-5 sm:p-6 apple-shadow-card space-y-4">
-              <div className="flex items-center justify-between">
-                <Skeleton className="h-5 w-28" />
-                <Skeleton className="size-9 rounded-[10px]" />
-              </div>
-              <div className="space-y-1">
-                <Skeleton className="h-8 w-16" />
-                <Skeleton className="h-3.5 w-24" />
-              </div>
+            <div key={`bal-skel-${i}`} className="bg-white rounded-xl p-4 border border-slate-200 shadow-xs space-y-3">
+              <Skeleton className="h-5 w-28" />
+              <Skeleton className="h-8 w-16" />
+              <Skeleton className="h-3 w-24" />
             </div>
           ))
         ) : (
           <>
-            <div className="bg-card rounded-[20px] p-5 sm:p-6 apple-shadow-card border-0 dark:border dark:border-hairline dark:border-separator flex flex-col justify-between hover:scale-[1.01] transition-transform">
-              <div className="flex items-center justify-between mb-4">
-                <h3 className="type-headline font-semibold text-foreground">Casual Leave</h3>
-                <div className="p-2.5 bg-primary/12 rounded-[12px] text-primary">
-                  <CalendarDays className="size-5 stroke-[1.5]" />
-                </div>
-              </div>
-              <div className="flex items-baseline gap-2">
-                <span className="type-title-1 font-bold text-foreground tabular-nums">{balance?.casual || 0}</span>
-                <span className="type-subhead text-label-secondary">days available</span>
-              </div>
-            </div>
-
-            <div className="bg-card rounded-[20px] p-5 sm:p-6 apple-shadow-card border-0 dark:border dark:border-hairline dark:border-separator flex flex-col justify-between hover:scale-[1.01] transition-transform">
-              <div className="flex items-center justify-between mb-4">
-                <h3 className="type-headline font-semibold text-foreground">Medical Leave</h3>
-                <div className="p-2.5 bg-[rgba(255,59,48,0.15)] rounded-[12px] text-destructive">
-                  <Activity className="size-5 stroke-[1.5]" />
-                </div>
-              </div>
-              <div className="flex items-baseline gap-2">
-                <span className="type-title-1 font-bold text-foreground tabular-nums">{balance?.medical || 0}</span>
-                <span className="type-subhead text-label-secondary">days available</span>
-              </div>
-            </div>
-
-            <div className="bg-card rounded-[20px] p-5 sm:p-6 apple-shadow-card border-0 dark:border dark:border-hairline dark:border-separator flex flex-col justify-between hover:scale-[1.01] transition-transform">
-              <div className="flex items-center justify-between mb-4">
-                <h3 className="type-headline font-semibold text-foreground">Earned Leave</h3>
-                <div className="p-2.5 bg-[rgba(52,199,89,0.15)] rounded-[12px] text-status-green">
-                  <Briefcase className="size-5 stroke-[1.5]" />
-                </div>
-              </div>
-              <div className="flex items-baseline gap-2">
-                <span className="type-title-1 font-bold text-foreground tabular-nums">{balance?.earned || 0}</span>
-                <span className="type-subhead text-label-secondary">days available</span>
-              </div>
-            </div>
+            <StatCard
+              label="Casual Leave"
+              value={balance?.casual || 0}
+              hint="days available"
+              icon={CalendarDays}
+              tone="indigo"
+            />
+            <StatCard
+              label="Medical Leave"
+              value={balance?.medical || 0}
+              hint="days available"
+              icon={Activity}
+              tone="rose"
+            />
+            <StatCard
+              label="Earned Leave"
+              value={balance?.earned || 0}
+              hint="days available"
+              icon={Briefcase}
+              tone="emerald"
+            />
           </>
         )}
       </div>
+
+      {/* MY LEAVE USAGE — chart computed from the loaded history */}
+      {!loadingHistory && myTypeCounts.length > 0 && (
+        <SectionCard
+          title="My Leave Usage"
+          subtitle="Requests by leave type"
+          icon={BarChart3}
+        >
+          <HBars data={myTypeCounts} />
+        </SectionCard>
+      )}
 
       {/* LEAVE HISTORY TABLE */}
       {loadingHistory ? (
@@ -222,18 +228,18 @@ export default function EmployeeLeavePage() {
             />
           ) : (
             <div className="overflow-x-auto" tabIndex={0} aria-label="Leave history table. Scroll horizontally to view all columns.">
-              <Table className="min-w-[750px]">
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Type</TableHead>
-                    <TableHead>Date Range</TableHead>
-                    <TableHead>Days</TableHead>
-                    <TableHead>Reason</TableHead>
-                    <TableHead>Status</TableHead>
-                    <TableHead className="text-right">Action</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
+              <DataTableShell className="border-0 shadow-none">
+                <thead>
+                  <tr>
+                    <th className={th}>Type</th>
+                    <th className={th}>Date Range</th>
+                    <th className={th}>Days</th>
+                    <th className={th}>Reason</th>
+                    <th className={th}>Status</th>
+                    <th className={`${th} text-right`}>Action</th>
+                  </tr>
+                </thead>
+                <tbody>
                   {leaveHistory?.map((leave: any) => {
                     const isWithdrawable =
                       leave.status === "PENDING" ||
@@ -241,21 +247,21 @@ export default function EmployeeLeavePage() {
                         new Date(leave.endDate) >= new Date());
 
                     return (
-                      <TableRow key={leave.id}>
-                        <TableCell className="font-medium text-foreground">
+                      <tr key={leave.id} className="transition-colors hover:bg-slate-50/70">
+                        <td className={`${td} font-medium text-slate-900 capitalize`}>
                           {leave.type.replace("_", " ")}
-                        </TableCell>
-                        <TableCell className="text-label-secondary tabular-nums">
-                          {new Date(leave.startDate).toLocaleDateString()} -{" "}
-                          {new Date(leave.endDate).toLocaleDateString()}
-                        </TableCell>
-                        <TableCell className="text-foreground font-medium tabular-nums">
+                        </td>
+                        <td className={`${td} text-slate-500 tabular-nums whitespace-nowrap`}>
+                          {new Date(leave.startDate).toLocaleDateString("en-IN")} -{" "}
+                          {new Date(leave.endDate).toLocaleDateString("en-IN")}
+                        </td>
+                        <td className={`${td} font-medium text-slate-900 tabular-nums`}>
                           {leave.totalDays !== undefined
                             ? `${leave.totalDays} day${leave.totalDays !== 1 ? "s" : ""}`
                             : calculateDays(leave.startDate, leave.endDate)}
-                        </TableCell>
-                        <TableCell className="max-w-[240px]">
-                          <p className="text-label-secondary truncate">
+                        </td>
+                        <td className={`${td} max-w-[240px]`}>
+                          <p className="text-slate-500 truncate">
                             {leave.reason}
                           </p>
                           {leave.rejectionReason && (
@@ -266,26 +272,24 @@ export default function EmployeeLeavePage() {
                               Rejected: {leave.rejectionReason}
                             </p>
                           )}
-                        </TableCell>
-                        <TableCell>{getStatusBadge(leave.status)}</TableCell>
-                        <TableCell className="text-right">
+                        </td>
+                        <td className={td}>{getStatusBadge(leave.status)}</td>
+                        <td className={`${td} text-right`}>
                           {isWithdrawable && (
-                            <Button
-                              variant="ghost"
-                              size="sm"
+                            <button
+                              className={btn.danger}
                               onClick={() => withdrawMutation.mutate(leave.id)}
                               disabled={withdrawMutation.isPending}
-                              className="text-xs text-rose-600 hover:text-rose-700 hover:bg-rose-50 dark:hover:bg-rose-950/40 h-8 px-2.5 font-medium"
                             >
                               {leave.status === "PENDING" ? "Withdraw" : "Cancel"}
-                            </Button>
+                            </button>
                           )}
-                        </TableCell>
-                      </TableRow>
+                        </td>
+                      </tr>
                     );
                   })}
-                </TableBody>
-              </Table>
+                </tbody>
+              </DataTableShell>
             </div>
           )}
         </div>
@@ -414,18 +418,27 @@ export default function EmployeeLeavePage() {
           </div>
 
           <DialogFooter>
-            <Button variant="outline" size="default" onClick={() => setIsApplyModalOpen(false)}>Cancel</Button>
-            <Button 
-              variant="default"
-              size="default"
+            <button className={btn.outline} onClick={() => setIsApplyModalOpen(false)}>Cancel</button>
+            <button
+              className={btn.primary}
               onClick={() => applyMutation.mutate(leaveForm)}
               disabled={!leaveForm.startDate || (!leaveForm.isHalfDay && !leaveForm.endDate) || !leaveForm.reason || applyMutation.isPending || requestedDays <= 0}
             >
               {applyMutation.isPending ? "Submitting..." : "Submit Request"}
-            </Button>
+            </button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
     </div>
+  );
+}
+
+// v3.14.0: plan gate — upgrade prompt when "leave" is not in the
+// tenant's plan. Key mirrors src/lib/plan-modules.ts and the backend registry.
+export default function EmployeeLeavePage() {
+  return (
+    <ModuleGate moduleKey="leave">
+      <EmployeeLeavePageInner />
+    </ModuleGate>
   );
 }

@@ -135,6 +135,8 @@ const SECTIONS: PlatformNavSection[] = [
     title: "Communication",
     items: [
       { name: "Announcements", href: "/platform-admin/communication/announcements", icon: Megaphone },
+      // v3.16.0 — Platform-wide marquee ticker management (superadmin)
+      { name: "Marquee Ticker", href: "/platform-admin/marquee", icon: Megaphone },
       { name: "Notification Engine", href: "/platform-admin/communication/notifications", icon: Bell },
       { name: "Email Delivery Log", href: "/platform-admin/communication/templates", icon: Mail },
     ],

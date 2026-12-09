@@ -16,6 +16,32 @@ export const DEFAULT_STATUTORY_RATES: Record<string, number> = {
 export class StatutoryRulesService {
   constructor(private readonly prisma: PrismaService) {}
 
+  /**
+   * v3.12.0 — bring every statutory change to the Finance Head / Management
+   * without fail (CEO requirement): OWNER + HR_HEAD get a PAYROLL notification.
+   */
+  private async notifyLeaders(companyId: string, title: string, message: string) {
+    try {
+      const recipients = await this.prisma.employee.findMany({
+        where: { companyId, role: { in: ['OWNER', 'HR_HEAD'] as any } },
+        select: { id: true },
+      });
+      if (recipients.length === 0) return;
+      await this.prisma.notification.createMany({
+        data: recipients.map((r) => ({
+          userId: r.id,
+          companyId,
+          title,
+          message,
+          type: 'PAYROLL',
+          link: '/workspace/payroll/statutory',
+        })),
+      });
+    } catch {
+      // notifications must never break the statutory operation
+    }
+  }
+
   async getActiveRules(establishmentId: string, asOfDate: Date = new Date()) {
     const rules = await this.prisma.statutoryRule.findMany({
       where: {
@@ -44,7 +70,7 @@ export class StatutoryRulesService {
     const effectiveFrom = new Date(dto.effectiveFrom);
     const effectiveTo = dto.effectiveTo ? new Date(dto.effectiveTo) : null;
 
-    return this.prisma.statutoryRule.upsert({
+    const rule = await this.prisma.statutoryRule.upsert({
       where: {
         establishmentId_category_effectiveFrom: {
           establishmentId: dto.establishmentId,
@@ -64,6 +90,15 @@ export class StatutoryRulesService {
         effectiveTo,
       },
     });
+
+    // v3.12.0: statutory rate change → Finance Head & Management, without fail
+    await this.notifyLeaders(
+      companyId,
+      'Statutory rule updated — Finance review',
+      `${dto.category} rate for "${establishment.name}" set to ${Number(dto.rate) * 100}% w.e.f. ${effectiveFrom.toLocaleDateString('en-IN')}. Please review payroll impact.`,
+    );
+
+    return rule;
   }
 
   async listRules(companyId: string, establishmentId: string) {

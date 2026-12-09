@@ -84,6 +84,10 @@ export class StatutoryCalculatorService {
         ) || record.employee.statutoryProfiles?.[0];
       const basicPay = record.basicPay;
       const grossSalary = record.basicPay + record.allowances;
+      // Earned DA from the payroll run snapshot — EPF wages = basic + DA
+      // earned per the customer Register of Wages (Form XXVII).
+      const breakdownDa =
+        Number((record.breakdown as any)?.earnings?.dearnessAllowance) || 0;
 
       // --- EPFO Calculation ---
       if (dto.type === 'ALL' || dto.type === 'PF') {
@@ -94,6 +98,7 @@ export class StatutoryCalculatorService {
             memberName: `${record.employee.firstName} ${record.employee.lastName}`,
             grossSalary,
             basicSalary: basicPay,
+            dearnessAllowance: breakdownDa,
             unpaidLeaves: record.unpaidLeaves,
             totalWorkingDays: record.totalWorkingDays,
             rates: activeRates,
