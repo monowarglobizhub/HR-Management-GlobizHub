@@ -72,5 +72,12 @@ export type {
   MarqueeAdminPayload,
   MarqueePlatformPayload,
 } from "./api/marquee";
+export { legalApi } from "./api/legal";
+export type {
+  LegalPageSummary,
+  LegalPageDetail,
+  LegalPlatformPage,
+  LegalUpsertPayload,
+} from "./api/legal";
 
 export default api;

@@ -17,4 +17,11 @@ export type {
   MarqueeAdminPayload,
   MarqueePlatformPayload,
 } from "./marquee";
+export { legalApi } from "./legal";
+export type {
+  LegalPageSummary,
+  LegalPageDetail,
+  LegalPlatformPage,
+  LegalUpsertPayload,
+} from "./legal";
 

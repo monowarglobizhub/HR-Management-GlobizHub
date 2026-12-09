@@ -4,6 +4,7 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
+import Link from "next/link";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import * as z from "zod";
@@ -200,6 +201,23 @@ export default function LoginPage() {
             />
           </div>
         )}
+
+        {/* v3.19.0: public legal pages footer — rendered by the (public)/legal viewer */}
+        <div className="mt-6 pt-5 border-t border-border/60">
+          <p className="type-footnote text-[11px] leading-relaxed text-muted-foreground/80 text-center">
+            <Link href="/legal/terms-of-service" className="hover:text-foreground hover:underline underline-offset-2">
+              Terms of Service
+            </Link>
+            <span className="mx-1.5" aria-hidden="true">·</span>
+            <Link href="/legal/privacy-policy" className="hover:text-foreground hover:underline underline-offset-2">
+              Privacy Policy
+            </Link>
+            <span className="mx-1.5" aria-hidden="true">·</span>
+            <Link href="/legal/refund-policy" className="hover:text-foreground hover:underline underline-offset-2">
+              Refund Policy
+            </Link>
+          </p>
+        </div>
       </div>
     </div>
   );

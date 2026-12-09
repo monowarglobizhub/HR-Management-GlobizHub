@@ -25,6 +25,7 @@ import {
   Printer,
   ReceiptText,
   ChevronDown,
+  ListChecks,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -116,6 +117,16 @@ export default function StatutoryCompliancePage() {
   // null = "auto": every step collapsed, except when NO step is completed yet
   // (fresh organisation) where the first step opens by default as an invite.
   const [guideOpenStep, setGuideOpenStep] = useState<number | null>(null);
+  // v3.19.2 — the Guided Setup itself is a COLLAPSIBLE banner, collapsed by
+  // default; whether it is open is remembered in localStorage.
+  const [guideExpanded, setGuideExpanded] = useState<boolean>(() => {
+    if (typeof window === "undefined") return false;
+    try {
+      return localStorage.getItem("statutory_guide_expanded") === "1";
+    } catch {
+      return false;
+    }
+  });
 
   // Form states
   const [estForm, setEstForm] = useState({
@@ -400,8 +411,10 @@ export default function StatutoryCompliancePage() {
 
   return (
     <div className="max-w-[1240px] mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 space-y-8">
-      {/* HEADER — title block left; Guided Setup + floating period pill right */}
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)] lg:items-end">
+      {/* HERO — full-width title block. The Guided Setup lives in a slim
+          collapsible banner below (collapsed by default), not inside the
+          header. */}
+      <div>
         {/* LEFT: back link, big title with shield tile + India badge, description */}
         <div>
           <Link
@@ -415,7 +428,7 @@ export default function StatutoryCompliancePage() {
               <ShieldCheck className="h-7 w-7" />
             </span>
             <div className="min-w-0">
-              <h1 className="text-4xl sm:text-5xl font-extrabold leading-[1.08] tracking-tight text-foreground">
+              <h1 className="text-3xl sm:text-4xl font-extrabold leading-[1.08] tracking-tight text-foreground">
                 Statutory Compliance (PF &amp; ESI)
                 <span className="ml-3 inline-flex items-center whitespace-nowrap rounded-full bg-emerald-100 text-emerald-800 text-[11px] font-semibold px-2.5 py-1 border border-emerald-200 align-middle">
                   🇮🇳 India
@@ -428,12 +441,13 @@ export default function StatutoryCompliancePage() {
           </div>
         </div>
 
-        {/* RIGHT: Guided Setup card + floating Month/Year pill (bottom-right) */}
-        <div className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-end">
-          {/* v3.16.0 — GUIDED SETUP: collapsed accordion. Each step is one row
-              (number circle + title + chevron + "Open …" action); clicking a
-              row expands ONLY that step's instructions, one open at a time. */}
-          {(() => {
+      </div>
+
+      {/* v3.19.2 — GUIDED SETUP: slim collapsible banner, COLLAPSED by default.
+          Clicking the bar expands the 5-step checklist; each step is one row
+          (number circle + title + chevron + "Open …" action) expanding only
+          its own instructions, one open at a time. */}
+      {(() => {
             const hasPf = (establishments || []).some((e: any) => !!e.epfoEstablishmentCode);
             const hasEsic = (establishments || []).some((e: any) => !!e.esicEmployerCode);
             const hasRates = (rules || []).length > 0;
@@ -455,16 +469,57 @@ export default function StatutoryCompliancePage() {
                   ? null
                   : guideOpenStep;
             return (
-              <div className="w-full rounded-xl border border-indigo-200 bg-white p-4 shadow-sm lg:w-auto lg:flex-1">
-                <div className="flex items-center justify-between gap-2">
-                  <h3 className="text-sm font-bold text-indigo-900 sm:text-base">
-                    Guided Setup — get PF &amp; ESIC filing-ready ({doneCount}/5)
-                  </h3>
-                  <span className="shrink-0 rounded-full bg-emerald-100 text-emerald-800 text-[11px] font-semibold px-2.5 py-1 border border-emerald-200">
-                    🇮🇳 India
+              <div className="w-full overflow-hidden rounded-xl border border-indigo-200 bg-white shadow-sm">
+                {/* The collapsible bar — the whole checklist hides behind it */}
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = !guideExpanded;
+                    setGuideExpanded(next);
+                    try {
+                      localStorage.setItem("statutory_guide_expanded", next ? "1" : "0");
+                    } catch {}
+                  }}
+                  aria-expanded={guideExpanded}
+                  className="flex w-full items-center gap-3 px-4 py-3 text-left transition hover:bg-indigo-50/60 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400"
+                >
+                  <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-indigo-50 text-indigo-600">
+                    <ListChecks className="h-4 w-4" />
                   </span>
-                </div>
-                <ol className="mt-1 divide-y divide-slate-100">
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-sm font-bold text-indigo-900">
+                      Guided Setup — get PF &amp; ESIC filing-ready
+                    </span>
+                    <span className="block text-[11px] text-slate-500">
+                      {doneCount} of 5 steps done · tap to {guideExpanded ? "hide" : "show"} the checklist
+                    </span>
+                  </span>
+                  {/* progress pips: green = step done */}
+                  <span className="hidden shrink-0 items-center gap-1 sm:flex" aria-hidden>
+                    {steps.map((s, i) => (
+                      <span
+                        key={i}
+                        className={`h-1.5 w-4 rounded-full transition-colors ${
+                          s.done ? "bg-emerald-500" : "bg-slate-200"
+                        }`}
+                      />
+                    ))}
+                  </span>
+                  <ChevronDown
+                    className={`h-4 w-4 shrink-0 text-slate-400 transition-transform duration-200 ${
+                      guideExpanded ? "rotate-180 text-indigo-600" : ""
+                    }`}
+                  />
+                </button>
+                {/* Collapsible body — same grid-rows trick as the step accordion */}
+                <div
+                  className={`grid transition-all duration-300 ease-in-out ${
+                    guideExpanded ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0"
+                  }`}
+                >
+                  <div className="overflow-hidden">
+                    <div className="border-t border-slate-100 px-4 pb-3 pt-1.5">
+                      <ol className="divide-y divide-slate-100">
                   {steps.map((s, i) => {
                     const isOpen = openIdx === i;
                     return (
@@ -534,46 +589,16 @@ export default function StatutoryCompliancePage() {
                       </li>
                     );
                   })}
-                </ol>
-                <p className="mt-1 text-[11px] text-slate-400">
-                  Tap a step to expand its instructions — only one stays open.
-                </p>
+                      </ol>
+                      <p className="mt-1 text-[11px] text-slate-400">
+                        Tap a step to expand its instructions — only one stays open.
+                      </p>
+                    </div>
+                  </div>
+                </div>
               </div>
             );
           })()}
-
-          {/* PERIOD SELECTOR — floating pill (calendar + December + 2026) */}
-          <div className="flex shrink-0 items-center gap-2 self-end rounded-2xl border border-slate-200 bg-card p-2 shadow-md">
-            <CalendarIcon className="ml-1 h-5 w-5 text-slate-400" />
-            <Select value={selectedMonth} onValueChange={(val) => setSelectedMonth(val || "")}>
-              <SelectTrigger className="w-[135px] border-none shadow-none focus:ring-0">
-                <SelectValue placeholder="Month" />
-              </SelectTrigger>
-              <SelectContent>
-                {[
-                  "January", "February", "March", "April", "May", "June",
-                  "July", "August", "September", "October", "November", "December",
-                ].map((m, idx) => (
-                  <SelectItem key={m} value={(idx + 1).toString()}>
-                    {m}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            <div className="h-6 w-px bg-slate-200" />
-            <Select value={selectedYear} onValueChange={(val) => setSelectedYear(val || "")}>
-              <SelectTrigger className="w-[95px] border-none shadow-none focus:ring-0">
-                <SelectValue placeholder="Year" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="2024">2024</SelectItem>
-                <SelectItem value="2025">2025</SelectItem>
-                <SelectItem value="2026">2026</SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-        </div>
-      </div>
 
       {/* ESTABLISHMENT SELECTOR & TABS */}
       <div className="flex flex-col justify-between items-stretch gap-3 border-b border-slate-200 pb-4 lg:flex-row lg:items-center">
@@ -595,6 +620,37 @@ export default function StatutoryCompliancePage() {
           <Button variant="outline" size="sm" onClick={() => setIsEstModalOpen(true)}>
             <Plus className="w-4 h-4 mr-1" /> New
           </Button>
+          {/* PERIOD SELECTOR — lives in the toolbar next to the establishment
+              picker (was a floating pill orphaned at the hero's bottom-right) */}
+          <div className="lg:ml-3 flex items-center gap-1.5 rounded-xl border border-slate-200 bg-card px-2 py-1.5">
+            <CalendarIcon className="h-4 w-4 text-slate-400" />
+            <Select value={selectedMonth} onValueChange={(val) => setSelectedMonth(val || "")}>
+              <SelectTrigger className="w-[135px] border-none shadow-none focus:ring-0">
+                <SelectValue placeholder="Month" />
+              </SelectTrigger>
+              <SelectContent>
+                {[
+                  "January", "February", "March", "April", "May", "June",
+                  "July", "August", "September", "October", "November", "December",
+                ].map((m, idx) => (
+                  <SelectItem key={m} value={(idx + 1).toString()}>
+                    {m}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <div className="h-5 w-px bg-slate-200" />
+            <Select value={selectedYear} onValueChange={(val) => setSelectedYear(val || "")}>
+              <SelectTrigger className="w-[85px] border-none shadow-none focus:ring-0">
+                <SelectValue placeholder="Year" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="2024">2024</SelectItem>
+                <SelectItem value="2025">2025</SelectItem>
+                <SelectItem value="2026">2026</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
         </div>
 
         {/* TAB BUTTONS — active tab white-on-rounded; horizontal scroll on mobile */}

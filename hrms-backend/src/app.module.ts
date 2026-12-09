@@ -39,6 +39,7 @@ import { SurveysModule } from './surveys/surveys.module';
 import { MarqueeModule } from './marquee/marquee.module';
 import { InsuranceModule } from './insurance/insurance.module';
 import { TdsModule } from './payroll/tax/tds.module';
+import { LegalModule } from './legal/legal.module';
 
 import { APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
 import { ThrottlerModule, ThrottlerGuard } from '@nestjs/throttler';
@@ -134,6 +135,7 @@ import { UserModule } from './user/user.module';
     MarqueeModule,
     InsuranceModule, // Insurance & Schemes (employee-paid, 80C/80D)
     TdsModule, // Monthly income-tax (TDS 192) per-payslip service
+    LegalModule, // Public legal pages (ToS, privacy, refunds) + platform CRUD
   ],
   controllers: [AppController],
   providers: [

@@ -4512,3 +4512,27 @@ model EmployeeInsurance {
   @@index([employeeId, status])
   @@index([schemeId])
 }
+
+// ==========================================
+// LEGAL PAGES (v3.19.0)
+// ==========================================
+// Platform-authored legal documents (Terms of Service, Privacy Policy,
+// Refund Policy, Acceptable Use Policy, Security Practice) served publicly
+// to anyone (employers, employees, candidates) without authentication.
+// Plain text with simple markdown-ish paragraphs (blank-line separated);
+// the frontend renders them as-is. Upserted by scripts/seed-legal.ts.
+
+model LegalPage {
+  id        String   @id @default(uuid())
+  slug      String   @unique // "terms-of-service", "privacy-policy", ...
+  title     String
+  content   String   @db.Text
+  // Bumped by the editor when published copy materially changes so the
+  // frontend can show "v2" and clients can detect updates.
+  version   Int      @default(1)
+  published Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([published])
+}

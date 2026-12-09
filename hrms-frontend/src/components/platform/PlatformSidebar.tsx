@@ -40,6 +40,7 @@ import {
   Mail,
   Globe,
   FileText,
+  Scale,
   type LucideIcon,
 } from "lucide-react";
 import { useState, useMemo } from "react";
@@ -147,6 +148,8 @@ const SECTIONS: PlatformNavSection[] = [
     items: [
       { name: "Landing Content Editor", href: "/platform-admin/cms", icon: Globe },
       { name: "Custom Pages", href: "/platform-admin/cms/pages", icon: FileText },
+      // v3.19.0 — Public legal pages editor (renders at /legal, no auth)
+      { name: "Legal Pages", href: "/platform-admin/legal", icon: Scale },
     ],
   },
   {

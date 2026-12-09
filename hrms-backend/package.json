@@ -1,6 +1,6 @@
 {
   "name": "hrms-backend-v1",
-  "version": "3.18.0",
+  "version": "3.19.2",
   "description": "",
   "author": "",
   "private": true,
@@ -22,7 +22,10 @@
     "test:e2e": "jest --config ./test/jest-e2e.json",
     "superadmin": "node scripts/manage-superadmin.js",
     "seed": "node scripts/seed.js",
-    "seed:demo": "node scripts/seed.js --with-demo"
+    "seed:demo": "node scripts/seed.js --with-demo",
+    "seed:legal": "bun scripts/seed-legal.ts",
+    "seed:master": "bun scripts/seed-master.ts",
+    "seed:all": "bash scripts/seed-all.sh"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1107.0",
