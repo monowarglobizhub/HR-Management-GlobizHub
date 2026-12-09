@@ -9,6 +9,11 @@ export class QueryAttendanceRecordsDto {
   @IsString()
   departmentId?: string;
 
+  /** Optional branch scope — filters employees by their branch or their department's branch. */
+  @IsOptional()
+  @IsString()
+  branchId?: string;
+
   @IsOptional()
   @IsString()
   status?: string;

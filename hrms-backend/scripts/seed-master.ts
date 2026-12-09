@@ -30,7 +30,7 @@
  *                            UPDATE when it is still the schema default
  *                            ("UTC") — never over a deliberate choice.
  *
- * Run:   bun scripts/seed-master.ts [--company <companyId>]    (from hrms-backend/)
+ * Run:   npm run seed:master [--company <companyId>]    (from hrms-backend/)
  * Env:   reads hrms-backend/.env (DATABASE_URL) — same convention as
  *        scripts/seed.js / prisma/master-seed.ts. Requires `prisma generate`.
  */
@@ -213,6 +213,69 @@ const INDIA_SETTINGS_DEFAULTS = {
 
 // ── Seeding helpers (guarded find-first-then-create, app-convention keys) ────
 
+// v3.20.0 — designation-based permissions (v3.17 system). Vocabulary mirrors
+// hrms-frontend/src/lib/permissions.ts (PERMISSION_ACTIONS = view/create/edit/
+// delete + "manage"; sidebarModules & dashboardWidgets keys).
+const SELF_MODULES = [
+  'dashboard', 'attendance', 'leave', 'payslips', 'expenses', 'tasks',
+  'documents', 'messages', 'performance_monthly', 'surveys', 'org_chart',
+  'shift_swaps', 'shift_swaps_request', 'loans', 'my_profile',
+];
+const MANAGER_MODULES = [
+  ...SELF_MODULES, 'employees', 'leave_approvals', 'leave_policies', 'reports',
+  'schedules', 'manage_schedules', 'appraisal', 'onboarding', 'assets',
+  'payroll_console', 'documents_admin',
+];
+const HR_MODULES = [
+  ...MANAGER_MODULES, 'recruitment', 'training', 'payroll', 'designations',
+  'user_access', 'outsource', 'resignation', 'settings', 'ai_studio',
+  'ocr_assistant',
+];
+const OWNER_MODULES = [...HR_MODULES, 'billing'];
+const CRUD_FULL = ['view', 'create', 'edit', 'delete'];
+
+function seedMasterPermissionProfile(name: string, baseRole: string): {
+  sidebarModules: string[];
+  modulePermissions: Record<string, string[]>;
+  dashboardWidgets: string[];
+} {
+  const modulePermissions: Record<string, string[]> =
+    baseRole === 'OWNER' || baseRole === 'HR_HEAD'
+      ? {
+          employees: CRUD_FULL, attendance: CRUD_FULL, leave: CRUD_FULL,
+          payroll: CRUD_FULL, expenses: CRUD_FULL, documents: CRUD_FULL,
+          schedules: CRUD_FULL, resignation: CRUD_FULL, settings: CRUD_FULL,
+          reports: ['view', 'create', 'edit'], tasks: CRUD_FULL,
+        }
+      : baseRole === 'MANAGER'
+        ? {
+            attendance: CRUD_FULL, leave: CRUD_FULL, schedules: CRUD_FULL,
+            tasks: CRUD_FULL, employees: ['view', 'edit'], expenses: ['view', 'edit'],
+            reports: ['view'], documents: ['view', 'create', 'edit'],
+          }
+        : name === 'Accounts Executive'
+          ? {
+              payroll: ['view', 'edit'], expenses: CRUD_FULL, reports: ['view'],
+              documents: ['view'], tasks: ['view', 'edit'],
+            }
+          : {
+              attendance: ['view', 'create'], leave: ['view', 'create'],
+              expenses: ['view', 'create'], documents: ['view'], tasks: ['view', 'edit'],
+              payslips: ['view'],
+            };
+  const sidebarModules =
+    baseRole === 'OWNER' ? OWNER_MODULES
+      : baseRole === 'HR_HEAD' ? HR_MODULES
+        : baseRole === 'MANAGER' ? MANAGER_MODULES
+          : name === 'Accounts Executive' ? [...SELF_MODULES, 'payroll', 'reports']
+            : SELF_MODULES;
+  const dashboardWidgets =
+    baseRole === 'EMPLOYEE'
+      ? ['welcome_banner', 'clock_in_widget', 'attendance_stats', 'leave_balance', 'team_overview', 'quick_reports', 'announcements', 'quick_actions']
+      : ['welcome_banner', 'clock_in_widget', 'attendance_stats', 'employee_stats', 'leave_balance', 'leave_balances_table', 'team_activity', 'announcements', 'quick_actions', 'team_overview', 'quick_reports', 'payroll_summary'];
+  return { sidebarModules, modulePermissions, dashboardWidgets };
+}
+
 async function seedDesignations(companyId: string, companyName: string) {
   let created = 0;
   let skipped = 0;
@@ -225,6 +288,7 @@ async function seedDesignations(companyId: string, companyName: string) {
       skipped++;
       continue;
     }
+    const permissions = seedMasterPermissionProfile(d.name, d.baseRole);
     await prisma.designation.create({
       data: {
         companyId,
@@ -233,12 +297,15 @@ async function seedDesignations(companyId: string, companyName: string) {
         baseRole: d.baseRole,
         color: d.color,
         isDefault: d.isDefault,
+        sidebarModules: permissions.sidebarModules,
+        modulePermissions: permissions.modulePermissions as object,
+        dashboardWidgets: permissions.dashboardWidgets,
       },
     });
     created++;
   }
   console.log(
-    `  ✓ Designations ....... ${companyName}: ${created} created, ${skipped} already present (${DEFAULT_DESIGNATIONS.length} defaults)`,
+    `  ✓ Designations ....... ${companyName}: ${created} created, ${skipped} already present (${DEFAULT_DESIGNATIONS.length} defaults, v3.17 permission sets included)`,
   );
 }
 
@@ -367,7 +434,7 @@ async function main() {
   const companyIdx = process.argv.indexOf('--company');
   const companyIdArg = companyIdx !== -1 ? process.argv[companyIdx + 1] : undefined;
   if (companyIdx !== -1 && !companyIdArg) {
-    console.error('--company requires a company id: bun scripts/seed-master.ts --company <id>');
+    console.error('--company requires a company id: npm run seed:master -- --company <id>');
     process.exit(1);
   }
 

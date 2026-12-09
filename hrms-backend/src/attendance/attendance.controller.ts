@@ -295,6 +295,10 @@ export class AttendanceController {
     @Request() req,
     @Query() query: QueryAttendanceRecordsDto,
   ) {
+    if (query.branchId) {
+      const viewer = await loadViewer(this.prisma, req.user.sub);
+      assertBranchAllowed(viewer, query.branchId);
+    }
     return this.attendanceService.getCompanyAttendanceRecords(
       req.user.companyId,
       query,
@@ -308,6 +312,10 @@ export class AttendanceController {
     @Res() res: Response,
     @Query() query: QueryAttendanceRecordsDto,
   ) {
+    if (query.branchId) {
+      const viewer = await loadViewer(this.prisma, req.user.sub);
+      assertBranchAllowed(viewer, query.branchId);
+    }
     const csv = await this.attendanceService.exportCompanyAttendanceCsv(
       req.user.companyId,
       query,
@@ -420,6 +428,66 @@ export class AttendanceController {
       query.year ? Number(query.year) : undefined,
       query.branchId || undefined,
     );
+  }
+
+  // ==========================================
+  // ATTENDANCE DETAIL REPORT (monthly, per-day punches with clock-in/out —
+  // CEO req, Dec 2026: "report page attendance view not showing clock in
+  // clock out all details"). One row per attendance day: employee, shift,
+  // punch times in tenant timezone, hours, late/OT, OD/deputation context.
+  // ==========================================
+  @Get('detail-report')
+  @RequirePermissions('attendance.manage')
+  async getAttendanceDetailReport(
+    @Request() req,
+    @Query() query: LateReportQueryDto & QueryAttendanceRecordsDto,
+  ) {
+    if (query.branchId) {
+      const viewer = await loadViewer(this.prisma, req.user.sub);
+      assertBranchAllowed(viewer, query.branchId);
+    }
+    return this.attendanceService.getCompanyAttendanceDetail(
+      req.user.companyId,
+      {
+        month: query.month ? Number(query.month) : undefined,
+        year: query.year ? Number(query.year) : undefined,
+        branchId: query.branchId || undefined,
+        departmentId: query.departmentId || undefined,
+        status: query.status || undefined,
+        search: query.search || undefined,
+      },
+    );
+  }
+
+  @Get('detail-report/csv')
+  @RequirePermissions('attendance.manage')
+  async exportAttendanceDetailReportCsv(
+    @Request() req,
+    @Res() res: Response,
+    @Query() query: LateReportQueryDto & QueryAttendanceRecordsDto,
+  ) {
+    if (query.branchId) {
+      const viewer = await loadViewer(this.prisma, req.user.sub);
+      assertBranchAllowed(viewer, query.branchId);
+    }
+    const csv = await this.attendanceService.exportCompanyAttendanceDetailCsv(
+      req.user.companyId,
+      {
+        month: query.month ? Number(query.month) : undefined,
+        year: query.year ? Number(query.year) : undefined,
+        branchId: query.branchId || undefined,
+        departmentId: query.departmentId || undefined,
+        status: query.status || undefined,
+        search: query.search || undefined,
+      },
+    );
+    const stamp = `${query.year || ''}${query.month ? `-${String(query.month).padStart(2, '0')}` : ''}`;
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="attendance_detail_report_${stamp || 'latest'}.csv"`,
+    );
+    res.send(csv);
   }
 
   // ==========================================

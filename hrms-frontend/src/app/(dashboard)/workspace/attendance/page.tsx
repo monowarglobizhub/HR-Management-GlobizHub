@@ -4,6 +4,8 @@ import { useEffect, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useSearchParams } from "next/navigation";
 import { attendanceApi, adminAttendanceApi } from "@/lib/api/attendance";
+import api from "@/lib/api";
+import { useBranchStore } from "@/store/useBranchStore";
 import {
   CalendarClock,
   Clock,
@@ -241,7 +243,11 @@ export default function AttendanceHubPage() {
     queryFn: attendanceApi.getMyStats,
   });
 
-  // 3. Fetch Company Attendance Register (Admin / HR)
+  // 3. Fetch Company Attendance Register (Admin / HR). The navbar branch
+  // selector (HeaderBranchControl → useBranchStore) drives the scope: changing
+  // branch changes the queryKey → refetch with branchId (v3.20.1 fix — the
+  // page previously ignored the selector entirely).
+  const { selectedBranchId } = useBranchStore();
   const {
     data: companyData,
     isLoading: registerLoading,
@@ -253,14 +259,31 @@ export default function AttendanceHubPage() {
       selectedDepartment,
       selectedStatus,
       searchTerm,
+      selectedBranchId,
     ],
     queryFn: () =>
       attendanceApi.getCompanyRecords({
         date: selectedDate,
         departmentId: selectedDepartment || undefined,
+        branchId: selectedBranchId !== "all" ? selectedBranchId : undefined,
         status: selectedStatus !== "ALL" ? selectedStatus : undefined,
         search: searchTerm || undefined,
       }),
+    enabled: isPrivileged,
+  });
+
+  // 3a'. Real department list for the filter dropdown — ids as values so the
+  // backend FK filter matches (v3.20.1 fix: the dropdown previously sent the
+  // department NAME as departmentId, wiping the register).
+  const { data: deptList = [] } = useQuery({
+    queryKey: ["organizationDepartments"],
+    queryFn: async () => {
+      try {
+        return ((await api.get("/organization/departments")).data) || [];
+      } catch {
+        return [];
+      }
+    },
     enabled: isPrivileged,
   });
 
@@ -549,6 +572,7 @@ export default function AttendanceHubPage() {
       const blob = await attendanceApi.exportAttendanceCsv({
         date: selectedDate,
         departmentId: selectedDepartment || undefined,
+        branchId: selectedBranchId !== "all" ? selectedBranchId : undefined,
         status: selectedStatus !== "ALL" ? selectedStatus : undefined,
         search: searchTerm || undefined,
       });
@@ -613,14 +637,9 @@ export default function AttendanceHubPage() {
     setSelectedDate(current.toISOString().split("T")[0]);
   };
 
-  // Unique departments for filter
-  const departments = Array.from(
-    new Set(
-      (companyData?.records || [])
-        .map((r: any) => r.department)
-        .filter((d: string) => d && d !== "Unassigned")
-    )
-  );
+  // Department filter options come from the org department list (stable —
+  // not derived from the current register rows, which collapse once filtered).
+  const departments = deptList;
 
   // ── Shift-aware register derivation ────────────────────────────────────────
   // Client-side prefilter for the ?shift=<shiftId> cross-link: rows carry the
@@ -1023,8 +1042,8 @@ export default function AttendanceHubPage() {
                   >
                     <option value="">All Departments</option>
                     {departments.map((dept: any) => (
-                      <option key={dept} value={dept}>
-                        {dept}
+                      <option key={dept.id} value={dept.id}>
+                        {dept.name}
                       </option>
                     ))}
                   </select>

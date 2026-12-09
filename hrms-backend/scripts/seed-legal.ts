@@ -11,7 +11,7 @@
  * unchanged the page is skipped (version preserved); if the copy in this file
  * has been edited, the stored page is updated and its version auto-increments.
  *
- * Run:   bun scripts/seed-legal.ts        (from hrms-backend/)
+ * Run:   npm run seed:legal        (from hrms-backend/)
  * Env:   reads hrms-backend/.env (DATABASE_URL) — same convention as
  *        scripts/seed.js / prisma/master-seed.ts. Requires `prisma generate`.
  */
@@ -234,7 +234,7 @@ async function main() {
   await seedLegalPages();
 }
 
-// Only run when executed directly (`bun scripts/seed-legal.ts`); importing the
+// Only run when executed directly (`npm run seed:legal`); importing the
 // file (e.g. to verify word counts) must not touch the database.
 if (process.argv[1]?.endsWith('seed-legal.ts')) {
   main()

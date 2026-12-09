@@ -56,6 +56,8 @@ import { useCurrency } from "@/lib/currency";
 import { generateTablePdf, downloadPdf } from "@/lib/pdf";
 import { usePdfBranding } from "@/lib/use-pdf-branding";
 import { organizationApi } from "@/lib/api";
+import { payrollApi } from "@/lib/api/payroll";
+import { attendanceApi } from "@/lib/api/attendance";
 
 const PRESETS: Array<{ key: PeriodPreset; label: string }> = [
   { key: "today", label: "Today" },
@@ -67,11 +69,13 @@ const PRESETS: Array<{ key: PeriodPreset; label: string }> = [
   { key: "this_year", label: "This year" },
 ];
 
-// Extended dataset keys — "late", "leave_balance" and "expenses" are served by
+// Extended dataset keys — "late", "leave_balance", "expenses" are served by
 // the dedicated month/year/branch endpoints (late-report, leaves/report,
 // expenses/report) rather than the generic period-based reports API.
-type DatasetKey = ReportDataset | "late" | "leave_balance" | "expenses";
-const MONTH_DATASETS: DatasetKey[] = ["late", "leave_balance", "expenses"];
+// "attendance_detail" (per-day punches with clock-in/out) and "payroll_detail"
+// (component-level payroll) were added in v3.20.1 — CEO requirement.
+type DatasetKey = ReportDataset | "late" | "leave_balance" | "expenses" | "attendance_detail" | "payroll_detail";
+const MONTH_DATASETS: DatasetKey[] = ["late", "leave_balance", "expenses", "attendance_detail", "payroll_detail"];
 
 const DATASETS: Array<{
   key: DatasetKey;
@@ -83,6 +87,8 @@ const DATASETS: Array<{
   { key: "attendance", label: "Attendance", icon: CalendarCheck, description: "Per-employee presence, late marks & hours" },
   { key: "leave", label: "Leave", icon: CalendarDays, description: "Leave requests and approvals" },
   { key: "payroll", label: "Payroll", icon: Banknote, description: "Run register with gross, deductions & net pay" },
+  { key: "attendance_detail", label: "Attendance Detail", icon: CalendarCheck, description: "Every punch — clock-in/out times, shift, late minutes & OT" },
+  { key: "payroll_detail", label: "Payroll Details", icon: FileSpreadsheet, description: "Component-level payroll with statutory PF / ESI columns" },
   { key: "loans", label: "Loans & advances", icon: PiggyBank, description: "Disbursements & repayment collections" },
   { key: "late", label: "Late Arrival", icon: CalendarClock, description: "Late check-ins, minutes lost & habitual late markers" },
   { key: "leave_balance", label: "Leave Balances", icon: CalendarRange, description: "Entitled vs availed vs balance per leave type" },
@@ -238,6 +244,104 @@ interface ExpenseReportData {
   };
 }
 
+// v3.20.1 — Attendance detail (per-day punches) + Payroll detail (component rows)
+interface AttendanceDetailRow {
+  id: string;
+  employeeId: string;
+  employeeCode: string;
+  name: string;
+  department: string;
+  branch: string;
+  designation: string;
+  date: string;
+  checkInTime: string | null;
+  checkOutTime: string | null;
+  shiftName: string;
+  status: string;
+  workingHours: number;
+  overtimeHours: number;
+  isLate: boolean;
+  lateMinutes: number | null;
+  isHalfDay: boolean;
+  verificationMethod: string;
+  fieldApprovalStatus: string;
+  deputationPoint: string | null;
+  clockInAddress: string | null;
+  sessions: Array<{
+    sessionIndex: number;
+    checkInTime: string | null;
+    checkOutTime: string | null;
+    workingHours: number;
+    verificationMethod: string;
+  }>;
+}
+
+interface AttendanceDetailData {
+  month: number;
+  year: number;
+  rows: AttendanceDetailRow[];
+  summary: {
+    employees: number;
+    totalDays: number;
+    present: number;
+    late: number;
+    halfDay: number;
+    absent: number;
+    onLeave: number;
+    totalHours: number;
+    totalOvertime: number;
+  };
+}
+
+interface PayrollDetailRow {
+  employeeCode: string | null;
+  name: string;
+  department: string;
+  designation: string;
+  location: string;
+  uan: string | null;
+  esicIp: string | null;
+  pan: string | null;
+  bankName: string | null;
+  bankAccount: string | null;
+  daysWorked: number;
+  daysInPeriod: number;
+  unpaidLeaves: number;
+  basic: number;
+  da: number;
+  hra: number;
+  conveyance: number;
+  medical: number;
+  special: number;
+  otherAllowances: number;
+  overtime: number;
+  nightShift: number;
+  arrears: number;
+  gross: number;
+  pfWages: number | null;
+  pfEe: number | null;
+  eps: number | null;
+  pfEr: number | null;
+  esiEe: number | null;
+  esiEr: number | null;
+  profTax: number;
+  tds: number;
+  insurance: number;
+  lwf: number;
+  loanEmi: number;
+  salaryAdvance: number;
+  otherDeductions: number;
+  totalDeductions: number;
+  netPay: number;
+}
+
+interface PayrollDetailData {
+  month: number;
+  year: number;
+  rows: PayrollDetailRow[];
+  summary: Record<string, number>;
+}
+
 const prettyStatus = (s: string) => String(s || "").replace(/_/g, " ");
 
 function SummaryChip({ label, value }: { label: string; value: string | number }) {
@@ -384,10 +488,37 @@ function ReportsPageInner() {
     enabled: dataset === "expenses",
   });
 
+  // v3.20.1 — Attendance detail: one row per punch day with clock-in/out
+  const { data: attendanceDetail, isLoading: attendanceDetailLoading } = useQuery({
+    queryKey: ["attendanceDetailReport", repParams],
+    queryFn: async () => {
+      const res = await api.get("/attendance/detail-report", { params: repParams });
+      return res.data as AttendanceDetailData;
+    },
+    enabled: dataset === "attendance_detail",
+  });
+
+  // v3.20.1 — Payroll detail: component-level rows (same engine as the
+  // Detailed Payroll Excel workbook)
+  const { data: payrollDetail, isLoading: payrollDetailLoading } = useQuery({
+    queryKey: ["payrollDetailReport", repParams],
+    queryFn: async () => {
+      const data = await payrollApi.getDetailedReport(
+        parseInt(repMonth, 10),
+        parseInt(repYear, 10),
+      );
+      return data as PayrollDetailData;
+    },
+    enabled: dataset === "payroll_detail",
+    retry: false,
+  });
+
   const monthLoading =
     (dataset === "late" && lateLoading) ||
     (dataset === "leave_balance" && leaveLoading) ||
-    (dataset === "expenses" && expenseLoading);
+    (dataset === "expenses" && expenseLoading) ||
+    (dataset === "attendance_detail" && attendanceDetailLoading) ||
+    (dataset === "payroll_detail" && payrollDetailLoading);
 
   // ----- Exports -----
 
@@ -401,6 +532,27 @@ function ReportsPageInner() {
     link.click();
     link.remove();
     window.URL.revokeObjectURL(blobUrl);
+  };
+
+  /** Save an already-fetched Blob (Excel workbook downloads). */
+  const saveBlob = (data: Blob, filename: string) => {
+    const blobUrl = window.URL.createObjectURL(data);
+    const link = document.createElement("a");
+    link.href = blobUrl;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.URL.revokeObjectURL(blobUrl);
+  };
+
+  /** Build a CSV string client-side (for datasets without a server CSV endpoint). */
+  const makeCsv = (headers: string[], rows: (string | number | null | undefined)[][]): string => {
+    const esc = (v: string | number | null | undefined) => {
+      if (v === null || v === undefined) return '""';
+      return `"${String(v).replace(/"/g, '""')}"`;
+    };
+    return "\uFEFF" + [headers.map(esc).join(","), ...rows.map((r) => r.map(esc).join(","))].join("\r\n");
   };
 
   const doExport = async (format: "csv" | "excel" | "pdf") => {
@@ -531,6 +683,146 @@ function ReportsPageInner() {
               prettyStatus(r.status),
             ]),
             footerRow: ["Totals", "", "", total, "", ""],
+          });
+          downloadPdf(doc, `${filename}.pdf`);
+        }
+        toast({ title: `${format.toUpperCase()} export downloaded` });
+        return;
+      }
+
+      // v3.20.1 — Attendance detail: per-day punch rows (clock-in/out, shift,
+      // late, OT). Excel = the detailed monthly register workbook.
+      if (dataset === "attendance_detail") {
+        const filename = `attendance-detail-${repMonth}-${repYear}`;
+        if (format === "csv") {
+          await downloadBlobCsv("/attendance/detail-report/csv", repParams, `${filename}.csv`);
+        } else if (format === "excel") {
+          const res = await attendanceApi.getReportXlsx(
+            parseInt(repMonth, 10),
+            parseInt(repYear, 10),
+            repBranchId !== "all" ? repBranchId : undefined,
+          );
+          saveBlob(res.data as Blob, `Attendance_Register_${monthLabel}.xlsx`);
+        } else if (format === "pdf") {
+          const rows = attendanceDetail?.rows || [];
+          const sum = (pick: (r: AttendanceDetailRow) => number) =>
+            rows.reduce((a, r) => a + Number(pick(r) || 0), 0);
+          const doc = generateTablePdf({
+            title: "Attendance Detail Report",
+            orgName,
+            logoDataUrl: branding.logoDataUrl,
+            poweredBy: branding.poweredBy,
+            subtitle: `${monthLabel} — clock-in / clock-out with shift, late & overtime`,
+            filename: `${filename}.pdf`,
+            columns: [
+              { header: "Date", width: 1.2 },
+              { header: "Code", width: 1 },
+              { header: "Employee", width: 1.9 },
+              { header: "Dept", width: 1.4 },
+              { header: "Branch", width: 1.3 },
+              { header: "Shift", width: 1.1 },
+              { header: "In", width: 0.9 },
+              { header: "Out", width: 0.9 },
+              { header: "Hrs", width: 0.8, align: "right" },
+              { header: "OT", width: 0.7, align: "right" },
+              { header: "Late", width: 0.8, align: "right" },
+              { header: "Status", width: 1.1 },
+            ],
+            rows: rows.map((r) => [
+              r.date || "—",
+              r.employeeCode || "—",
+              r.name || "—",
+              r.department || "—",
+              r.branch || "—",
+              r.shiftName || "—",
+              r.checkInTime || "--:--",
+              r.checkOutTime || "--:--",
+              r.workingHours ?? 0,
+              r.overtimeHours ?? 0,
+              r.lateMinutes ?? 0,
+              prettyStatus(r.status),
+            ]),
+            footerRow: [
+              "Totals", "", `${attendanceDetail?.summary.employees ?? rows.length} emp`, "", "",
+              "", "", "", sum((r) => r.workingHours), sum((r) => r.overtimeHours), "", "",
+            ],
+          });
+          downloadPdf(doc, `${filename}.pdf`);
+        }
+        toast({ title: `${format.toUpperCase()} export downloaded` });
+        return;
+      }
+
+      // v3.20.1 — Payroll detail: component rows. Excel = the Detailed Payroll
+      // workbook (earnings + statutory sheets); CSV/PDF built from the rows.
+      if (dataset === "payroll_detail") {
+        const filename = `payroll-detail-${repMonth}-${repYear}`;
+        const rows = payrollDetail?.rows || [];
+        const sum = (pick: (r: PayrollDetailRow) => number | null) =>
+          rows.reduce((a, r) => a + Number(pick(r) || 0), 0);
+        if (format === "excel") {
+          const res = await payrollApi.getDetailedReportXlsx(
+            parseInt(repMonth, 10),
+            parseInt(repYear, 10),
+          );
+          saveBlob(res.data as Blob, `Detailed_Payroll_Report_${monthLabel}.xlsx`);
+        } else if (format === "csv") {
+          const csv = makeCsv(
+            ["Code", "Employee", "Department", "Designation", "Days Worked", "Days in Period", "LOP",
+              "Basic", "DA", "HRA", "Conveyance", "Medical", "Special", "Other", "OT", "Night Shift", "Arrears", "GROSS",
+              "PF Wages", "PF Employee", "EPS", "PF Employer", "ESI Employee", "ESI Employer", "Prof Tax", "TDS", "Insurance", "LWF",
+              "Loan EMI", "Salary Advance", "Other Deductions", "TOTAL Deductions", "NET PAY"],
+            rows.map((r) => [
+              r.employeeCode, r.name, r.department, r.designation, r.daysWorked, r.daysInPeriod, r.unpaidLeaves,
+              r.basic, r.da, r.hra, r.conveyance, r.medical, r.special, r.otherAllowances, r.overtime, r.nightShift, r.arrears, r.gross,
+              r.pfWages, r.pfEe, r.eps, r.pfEr, r.esiEe, r.esiEr, r.profTax, r.tds, r.insurance, r.lwf,
+              r.loanEmi, r.salaryAdvance, r.otherDeductions, r.totalDeductions, r.netPay,
+            ]),
+          );
+          saveBlob(new Blob([csv], { type: "text/csv;charset=utf-8" }), `${filename}.csv`);
+        } else if (format === "pdf") {
+          const doc = generateTablePdf({
+            title: "Detailed Payroll Report",
+            orgName,
+            logoDataUrl: branding.logoDataUrl,
+            poweredBy: branding.poweredBy,
+            subtitle: `${monthLabel} — earnings, statutory deductions & net pay`,
+            filename: `${filename}.pdf`,
+            currency: companyCurrency,
+            columns: [
+              { header: "Code", width: 1 },
+              { header: "Employee", width: 1.9 },
+              { header: "Dept", width: 1.4 },
+              { header: "Days", width: 0.8, align: "right" },
+              { header: "Gross", width: 1.2, align: "right" },
+              { header: "PF EE", width: 1, align: "right" },
+              { header: "EPS", width: 1, align: "right" },
+              { header: "ESI EE", width: 1, align: "right" },
+              { header: "PT", width: 0.9, align: "right" },
+              { header: "TDS", width: 1, align: "right" },
+              { header: "Deductions", width: 1.2, align: "right" },
+              { header: "Net Pay", width: 1.3, align: "right" },
+            ],
+            moneyCols: [4, 5, 6, 7, 8, 9, 10, 11],
+            rows: rows.map((r) => [
+              r.employeeCode || "—",
+              r.name || "—",
+              r.department || "—",
+              r.daysWorked ?? 0,
+              r.gross ?? 0,
+              r.pfEe ?? 0,
+              r.eps ?? 0,
+              r.esiEe ?? 0,
+              r.profTax ?? 0,
+              r.tds ?? 0,
+              r.totalDeductions ?? 0,
+              r.netPay ?? 0,
+            ]),
+            footerRow: [
+              "Totals", "", "", "", sum((r) => r.gross), sum((r) => r.pfEe), sum((r) => r.eps),
+              sum((r) => r.esiEe), sum((r) => r.profTax), sum((r) => r.tds),
+              sum((r) => r.totalDeductions), sum((r) => r.netPay),
+            ],
           });
           downloadPdf(doc, `${filename}.pdf`);
         }
@@ -794,6 +1086,12 @@ function ReportsPageInner() {
                 {exporting === "csv" ? <Loader2 className="h-4 w-4 animate-spin mr-1.5" /> : <Download className="h-4 w-4 mr-1.5" />}
                 CSV
               </Button>
+              {(dataset === "attendance_detail" || dataset === "payroll_detail") && (
+                <Button variant="outline" size="sm" disabled={!!exporting} onClick={() => doExport("excel")}>
+                  {exporting === "excel" ? <Loader2 className="h-4 w-4 animate-spin mr-1.5" /> : <FileSpreadsheet className="h-4 w-4 mr-1.5" />}
+                  Excel
+                </Button>
+              )}
               <Button size="sm" disabled={!!exporting} onClick={() => doExport("pdf")}>
                 {exporting === "pdf" ? <Loader2 className="h-4 w-4 animate-spin mr-1.5" /> : <FileText className="h-4 w-4 mr-1.5" />}
                 PDF
@@ -1135,6 +1433,198 @@ function ReportsPageInner() {
               )}
             </div>
           )}
+        </>
+      )}
+
+      {/* ==================== v3.20.1: Attendance DETAIL report (per-day punches) ==================== */}
+      {dataset === "attendance_detail" && (
+        <>
+          {attendanceDetail && (
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+              <SummaryChip label="Employees" value={attendanceDetail.summary.employees} />
+              <SummaryChip label="Punch days" value={attendanceDetail.summary.totalDays} />
+              <SummaryChip label="Present" value={attendanceDetail.summary.present} />
+              <SummaryChip label="Late" value={attendanceDetail.summary.late} />
+              <SummaryChip label="Total hours" value={attendanceDetail.summary.totalHours} />
+              <SummaryChip label="Overtime hrs" value={attendanceDetail.summary.totalOvertime} />
+              <SummaryChip label="Absent" value={attendanceDetail.summary.absent} />
+              <SummaryChip label="On leave" value={attendanceDetail.summary.onLeave} />
+              <SummaryChip label="Half days" value={attendanceDetail.summary.halfDay} />
+            </div>
+          )}
+          <Card>
+            <CardContent className="p-0">
+              {monthLoading ? (
+                <div className="py-16 flex justify-center">
+                  <Loader2 className="h-8 w-8 animate-spin text-primary" />
+                </div>
+              ) : !attendanceDetail || attendanceDetail.rows.length === 0 ? (
+                <div className="py-16 text-center text-sm text-muted-foreground">
+                  No attendance punches for {monthLabel}.
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <Table>
+                    <TableHeader>
+                      <TableRow className="text-left text-[10px] sm:text-[11px] uppercase tracking-wide text-muted-foreground">
+                        <TableHead>Date</TableHead>
+                        <TableHead>Employee</TableHead>
+                        <TableHead>Department</TableHead>
+                        <TableHead>Branch</TableHead>
+                        <TableHead>Shift</TableHead>
+                        <TableHead>Clock In</TableHead>
+                        <TableHead>Clock Out</TableHead>
+                        <TableHead className="text-right">Hours</TableHead>
+                        <TableHead className="text-right">OT</TableHead>
+                        <TableHead className="text-right">Late Min</TableHead>
+                        <TableHead>Status</TableHead>
+                        <TableHead>Verification</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {attendanceDetail.rows.map((r) => (
+                        <TableRow key={r.id} className="border-b border-border/50 hover:bg-muted/30">
+                          <TableCell className="whitespace-nowrap text-xs">{r.date}</TableCell>
+                          <TableCell>
+                            <span className="font-medium text-foreground">{r.name}</span>
+                            <span className="ml-2 text-[10px] font-mono text-muted-foreground">{r.employeeCode}</span>
+                          </TableCell>
+                          <TableCell className="whitespace-nowrap text-xs">{r.department}</TableCell>
+                          <TableCell className="whitespace-nowrap text-xs">{r.branch}</TableCell>
+                          <TableCell className="whitespace-nowrap text-xs">{r.shiftName}</TableCell>
+                          <TableCell className="whitespace-nowrap font-mono text-xs">
+                            {r.checkInTime || <span className="text-muted-foreground">--:--</span>}
+                            {r.deputationPoint && (
+                              <span className="ml-1.5 text-[10px] text-amber-700">OD: {r.deputationPoint}</span>
+                            )}
+                          </TableCell>
+                          <TableCell className="whitespace-nowrap font-mono text-xs">
+                            {r.checkOutTime || <span className="text-muted-foreground">--:--</span>}
+                          </TableCell>
+                          <TableCell className="text-right tabular-nums text-xs">{r.workingHours}</TableCell>
+                          <TableCell className="text-right tabular-nums text-xs">{r.overtimeHours || "—"}</TableCell>
+                          <TableCell className="text-right tabular-nums text-xs">
+                            {r.isLate ? <span className="text-red-600 font-semibold">{r.lateMinutes ?? 0}</span> : "—"}
+                          </TableCell>
+                          <TableCell>
+                            <Badge
+                              variant="outline"
+                              className={`whitespace-nowrap text-[10px] font-medium ${
+                                r.status === "ABSENT"
+                                  ? "border-red-200 bg-red-50 text-red-800"
+                                  : r.status === "ON_LEAVE"
+                                    ? "border-blue-200 bg-blue-50 text-blue-800"
+                                    : r.status === "LATE"
+                                      ? "border-amber-200 bg-amber-50 text-amber-800"
+                                      : "border-emerald-200 bg-emerald-50 text-emerald-800"
+                              }`}
+                            >
+                              {prettyStatus(r.status)}
+                            </Badge>
+                          </TableCell>
+                          <TableCell className="whitespace-nowrap text-[11px] text-muted-foreground">
+                            {r.verificationMethod === "NONE" ? "—" : r.verificationMethod}
+                            {r.fieldApprovalStatus === "PENDING" && <span className="ml-1 text-amber-700">• field approval</span>}
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                </div>
+              )}
+            </CardContent>
+          </Card>
+          <p className="text-[11px] text-muted-foreground">
+            Every attendance day of the month with the actual punch times (tenant timezone), assigned shift, late minutes, overtime and
+            verification method. The Excel download is the full monthly register workbook (Time In / Time Out pairs per day).
+          </p>
+        </>
+      )}
+
+      {/* ==================== v3.20.1: Payroll DETAIL report (component rows) ==================== */}
+      {dataset === "payroll_detail" && (
+        <>
+          {payrollDetail && (
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+              <SummaryChip label="Employees" value={payrollDetail.summary.employees ?? 0} />
+              <SummaryChip label="Gross" value={format(payrollDetail.summary.gross ?? 0)} />
+              <SummaryChip label="Net pay" value={format(payrollDetail.summary.netPay ?? 0)} />
+              <SummaryChip label="PF (EE+ER+EPS)" value={format((payrollDetail.summary.pfEe ?? 0) + (payrollDetail.summary.eps ?? 0) + (payrollDetail.summary.pfEr ?? 0))} />
+              <SummaryChip label="ESI (EE+ER)" value={format((payrollDetail.summary.esiEe ?? 0) + (payrollDetail.summary.esiEr ?? 0))} />
+              <SummaryChip label="Prof. tax" value={format(payrollDetail.summary.profTax ?? 0)} />
+              <SummaryChip label="TDS" value={format(payrollDetail.summary.tds ?? 0)} />
+              <SummaryChip label="Total deductions" value={format(payrollDetail.summary.totalDeductions ?? 0)} />
+            </div>
+          )}
+          <Card>
+            <CardContent className="p-0">
+              {monthLoading ? (
+                <div className="py-16 flex justify-center">
+                  <Loader2 className="h-8 w-8 animate-spin text-primary" />
+                </div>
+              ) : !payrollDetail || payrollDetail.rows.length === 0 ? (
+                <div className="py-16 text-center text-sm text-muted-foreground">
+                  No payroll records for {monthLabel} — process payroll first.
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <Table>
+                    <TableHeader>
+                      <TableRow className="text-left text-[10px] sm:text-[11px] uppercase tracking-wide text-muted-foreground">
+                        <TableHead>Employee</TableHead>
+                        <TableHead>Dept / Desig</TableHead>
+                        <TableHead className="text-right">Days</TableHead>
+                        <TableHead className="text-right">Basic</TableHead>
+                        <TableHead className="text-right">HRA</TableHead>
+                        <TableHead className="text-right">Gross</TableHead>
+                        <TableHead className="text-right">PF (EE)</TableHead>
+                        <TableHead className="text-right">EPS</TableHead>
+                        <TableHead className="text-right">ESI (EE)</TableHead>
+                        <TableHead className="text-right">PT</TableHead>
+                        <TableHead className="text-right">TDS</TableHead>
+                        <TableHead className="text-right">Loan</TableHead>
+                        <TableHead className="text-right">Deductions</TableHead>
+                        <TableHead className="text-right">Net Pay</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {payrollDetail.rows.map((r, i) => (
+                        <TableRow key={`${r.employeeCode}-${i}`} className="border-b border-border/50 hover:bg-muted/30">
+                          <TableCell>
+                            <span className="font-medium text-foreground">{r.name}</span>
+                            <span className="ml-2 text-[10px] font-mono text-muted-foreground">{r.employeeCode}</span>
+                          </TableCell>
+                          <TableCell className="whitespace-nowrap text-xs">
+                            {r.department} · {r.designation}
+                          </TableCell>
+                          <TableCell className="text-right tabular-nums text-xs">
+                            {r.daysWorked}/{r.daysInPeriod}
+                            {r.unpaidLeaves > 0 && <span className="ml-1 text-red-600">(-{r.unpaidLeaves})</span>}
+                          </TableCell>
+                          <TableCell className="text-right tabular-nums text-xs">{r.basic}</TableCell>
+                          <TableCell className="text-right tabular-nums text-xs">{r.hra}</TableCell>
+                          <TableCell className="text-right tabular-nums font-semibold text-xs">{r.gross}</TableCell>
+                          <TableCell className="text-right tabular-nums text-xs">{r.pfEe ?? "—"}</TableCell>
+                          <TableCell className="text-right tabular-nums text-xs">{r.eps ?? "—"}</TableCell>
+                          <TableCell className="text-right tabular-nums text-xs">{r.esiEe ?? "—"}</TableCell>
+                          <TableCell className="text-right tabular-nums text-xs">{r.profTax}</TableCell>
+                          <TableCell className="text-right tabular-nums text-xs">{r.tds}</TableCell>
+                          <TableCell className="text-right tabular-nums text-xs">{r.loanEmi || "—"}</TableCell>
+                          <TableCell className="text-right tabular-nums text-xs">{r.totalDeductions}</TableCell>
+                          <TableCell className="text-right tabular-nums font-semibold text-xs">{r.netPay}</TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                </div>
+              )}
+            </CardContent>
+          </Card>
+          <p className="text-[11px] text-muted-foreground">
+            Component-level payroll for the month — the same computation as the Detailed Payroll Excel workbook (its Excel download includes
+            every earnings column, statutory PF / ESI breakdowns, loan EMIs, a totals row with live SUM formulas and a challan-ready
+            statutory summary sheet). UAN / ESIC IP / PAN / bank columns are included in the workbook.
+          </p>
         </>
       )}
 

@@ -61,6 +61,7 @@ export const attendanceApi = {
   getCompanyRecords: async (params?: {
     date?: string;
     departmentId?: string;
+    branchId?: string;
     status?: string;
     search?: string;
   }) => {
@@ -99,10 +100,43 @@ export const attendanceApi = {
   exportAttendanceCsv: async (params?: {
     date?: string;
     departmentId?: string;
+    branchId?: string;
     status?: string;
     search?: string;
   }) => {
     const res = await api.get("/attendance/export", {
+      params,
+      responseType: "blob",
+    });
+    return res.data;
+  },
+
+  // ==========================================
+  // ATTENDANCE DETAIL REPORT (monthly, per-day punches with clock-in/out) —
+  // Reports → Attendance detail tab (CEO req, Dec 2026: the report view must
+  // show clock in / clock out and every punch detail).
+  // ==========================================
+  getDetailReport: async (params?: {
+    month?: number;
+    year?: number;
+    branchId?: string;
+    departmentId?: string;
+    status?: string;
+    search?: string;
+  }) => {
+    const res = await api.get("/attendance/detail-report", { params });
+    return res.data;
+  },
+
+  exportDetailReportCsv: async (params?: {
+    month?: number;
+    year?: number;
+    branchId?: string;
+    departmentId?: string;
+    status?: string;
+    search?: string;
+  }) => {
+    const res = await api.get("/attendance/detail-report/csv", {
       params,
       responseType: "blob",
     });

@@ -231,6 +231,23 @@ export class PayrollController {
     return res.status(200).send(workbookBuffer);
   }
 
+  // HR/Admin: Detailed Payroll rows as JSON (Reports → Payroll details view).
+  // Same computation as the Excel workbook — the reports page renders this
+  // table and its Excel button downloads the workbook itself.
+  @Get('detailed-report')
+  @RequirePermissions('payroll.view')
+  async getDetailedPayrollReport(
+    @Request() req,
+    @Query('month', ParseIntPipe) month: number,
+    @Query('year', ParseIntPipe) year: number,
+  ) {
+    return this.payrollDetailedReportXlsxService.getDetailedPayrollRows(
+      req.user.companyId,
+      month,
+      year,
+    );
+  }
+
   // HR/Admin: Detailed Payroll Report (Excel) — every earnings / statutory /
   // other-deduction column on one sheet + a challan-ready statutory summary
   // sheet. Mirrors the customer's own PF-sheet layout (CEO req, Dec 2026).

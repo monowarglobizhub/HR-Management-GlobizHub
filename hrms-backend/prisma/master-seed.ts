@@ -1,47 +1,62 @@
 // ============================================================================
 // GlobizHR — MASTER DEMO SEED (prisma/master-seed.ts)
 // "Full in details master seed file with everything from payroll to attendance
-//  and everything demo data" — CEO requirement, Dec 2026.
+//  and everything demo data" — CEO requirement, Dec 2026. v3.20.0: FULL-SYSTEM
+//  demo — every module testable end-to-end with heavy volumes.
 //
 // Seeds ONE complete demo tenant modeled on the real customer:
 //   Company      "ZN Synergies Pvt Ltd" (Tamil Nadu / Chennai)
 //   Branches     "MAA — Chennai" (HQ), "AMBUR", "AIR — Airport"
 //   Departments  Production, HR, Finance, Admin, Sales, Quality
 //   Shifts       General 09:00-18:00 · Morning 06:00-14:00 · Night 22:00-06:00
-//   24 employees across branches/departments/shifts with codes, joining
-//     dates, bank (HDFC-style), PAN, UAN, ESIC IP (PII encrypted with the
-//     same AES-256-GCM helper the app uses), SalaryStructures (some gross
-//     ≤ ₹21,000 so ESIC applies, some above so it does not)
-//   FULL attendance for the PREVIOUS calendar month for every employee ×
-//     every day: on-time ~09:00 punches, late +12..40m days, ABSENT rows,
-//     ON_LEAVE days matching LeaveRequests, HALF_DAYs, night-shift punches
-//     crossing midnight (22:00 → 06:00), OD/outdoor days for field staff
-//   Leave: 4 policies, allocations + balances, approved AND pending requests
-//   Payroll: previous-month PayrollRecord for ALL employees (same computation
-//     shape as PayrollService.generateMonthlyPayroll incl. the breakdown
-//     snapshot) — 3 PAID / 8 APPROVED / 13 DRAFT
-//   Plus: 5 expense claims, 2 loans w/ EMI + repayment, 6 assets (3
-//     assigned), documents w/ verification states, 2 training programs +
-//     plan + sessions + enrollments + assessments + competencies, 6 tasks
-//     (open/overdue/done), 3 appraisal cycles with reviews, onboarding
-//     cases, 2 job requisitions + 3 candidates + applications, announcements
+//   60 employees (ZN-001..060) across branches/departments/shifts with codes,
+//     joining dates, bank (HDFC-style), PAN, UAN, ESIC IP (PII encrypted with
+//     the same AES-256-GCM helper the app uses), SalaryStructures, User-hub
+//     login rows, and designation-based permissions (sidebarModules /
+//     modulePermissions / dashboardWidgets — the v3.17 permission system)
+//   Attendance for the LAST TWO FULL months + current month MTD: on-time
+//     punches, late days, ABSENT rows, ON_LEAVE days matching LeaveRequests,
+//     HALF_DAYs, night-shift cross-midnight punches, OD/outdoor field days
+//   Payroll for THREE months (history PAID → last month APPROVED/PAID →
+//     current month DRAFT console run) incl. statutory snapshot columns
+//     (pfWages/employeePf/employerPf/employeeEsi/employerEsi) + PayrollBatchRun
+//   STATUTORY COMPLIANCE CHAIN: establishment, configuration, rate rules,
+//     per-employee contributions (PF/EPS/ESI), ECR returns + submissions +
+//     challans + payments + reconciliation (MATCHED / PENDING)
+//   Leave: 4 policies, allocations + transactions + balances, approved AND
+//     pending requests
+//   Recruitment DEEP: manpower requisitions with approval trail, 4 jobs,
+//     15 candidates, applications across every stage, interview rounds +
+//     scorecards + evaluations, offers with versions, activity trail, one
+//     candidate converted into an employee (ZN-025)
+//   Appraisal depth: cycles with goals, 360° feedback and outcomes
+//   Plus: expense claims, loans w/ EMI + repayments, 18 assets w/ assignment
+//     and maintenance logs, documents, training (materials, certificates,
+//     evaluation, expense, approval), tasks, announcements, surveys with
+//     responses, messaging, schedules + shift swaps + corrections,
+//     insurance, tax declarations, salary revisions, resignation case,
+//     onboarding template + cases, email templates, notifications,
+//     emergency contacts, skills, employment history, devices, audit log,
+//     marquees
 //
 // IDEMPOTENT: every write is an upsert or a guarded find-first-then-create.
 // Employee passwords are only written on CREATE so app-level password
 // changes survive re-seeding. Safe to re-run any number of times.
 //
-// Run:   bun prisma/master-seed.ts        (from hrms-backend/)
+// Run:   npm run seed:all -- --with-demo   (from hrms-backend/; node + ts-node)
 // Env:   reads hrms-backend/.env (DATABASE_URL), same convention as
 //        scripts/seed.js / prisma.config.ts. Requires `prisma generate`.
+// Credentials: see CREDENTIALS.md at the repository root — every account and
+//        password is documented there.
 // ============================================================================
 
 import * as dotenv from 'dotenv';
 import { resolve } from 'path';
-dotenv.config({ override: true, path: resolve(__dirname, '.env') });
+dotenv.config({ override: true, path: resolve(__dirname, '../.env') });
 
 // Seeded PII (PAN / bank / UAN) is encrypted with the SAME helper the app
 // uses. If the deployment does not define ENCRYPTION_KEY we fall back to a
-// documented demo key so `bun prisma/master-seed.ts` works out of the box —
+// documented demo key so `npm run seed:all -- --with-demo` works out of the box —
 // run the backend with the same key to decrypt these fields.
 process.env.ENCRYPTION_KEY ||= '4f1c9a2b7e6d3c8f0a5b4c9d8e7f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f';
 
@@ -62,6 +77,7 @@ import { encrypt } from '../src/common/utils/encryption.util';
 import {
   calculateStateProfessionalTax,
 } from '../src/payroll/statutory-compliance/common/state-statutory.util';
+import { seedExtras } from './master-seed-extras';
 
 const prisma = new PrismaClient({
   adapter: new PrismaPg({ connectionString: process.env.DATABASE_URL }),
@@ -76,6 +92,18 @@ const TODAY = new Date();
 const PREV_MONTH = TODAY.getMonth() === 0 ? 12 : TODAY.getMonth();
 const PREV_YEAR = TODAY.getMonth() === 0 ? TODAY.getFullYear() - 1 : TODAY.getFullYear();
 const DAYS_IN_PREV_MONTH = new Date(Date.UTC(PREV_YEAR, PREV_MONTH, 0)).getUTCDate();
+// Month before the previous one (history month) + current month-to-date
+const M2_YEAR = PREV_MONTH === 1 ? PREV_YEAR - 1 : PREV_YEAR;
+const M2_MONTH = PREV_MONTH === 1 ? 12 : PREV_MONTH - 1;
+const DAYS_IN_M2 = new Date(Date.UTC(M2_YEAR, M2_MONTH, 0)).getUTCDate();
+const CUR_YEAR = TODAY.getFullYear();
+const CUR_MONTH = TODAY.getMonth() + 1;
+const CUR_LAST_DAY = Math.max(1, TODAY.getDate() - 1); // MTD: up to yesterday
+
+/** Days in a given month. */
+function daysIn(year: number, month: number): number {
+  return new Date(Date.UTC(year, month, 0)).getUTCDate();
+}
 
 // ── Time helpers ────────────────────────────────────────────────────────────
 // Attendance convention (must line up with attendance.service.ts's
@@ -85,21 +113,27 @@ const DAYS_IN_PREV_MONTH = new Date(Date.UTC(PREV_YEAR, PREV_MONTH, 0)).getUTCDa
 const IST_OFFSET_MIN = 330; // UTC+5:30
 
 /** UTC midnight of an Indian calendar day (the Attendance.date value). */
-function istDayDate(day: number): Date {
-  return new Date(Date.UTC(PREV_YEAR, PREV_MONTH - 1, day, 0, 0, 0));
+function istDayDate(day: number, year: number = PREV_YEAR, month: number = PREV_MONTH): Date {
+  return new Date(Date.UTC(year, month - 1, day, 0, 0, 0));
 }
 
 /** UTC instant whose IST wall clock reads hh:mm on the given day. */
-function istPunch(day: number, hour: number, minute: number): Date {
+function istPunch(
+  day: number,
+  hour: number,
+  minute: number,
+  year: number = PREV_YEAR,
+  month: number = PREV_MONTH,
+): Date {
   return new Date(
-    Date.UTC(PREV_YEAR, PREV_MONTH - 1, day, 0, 0, 0) +
+    Date.UTC(year, month - 1, day, 0, 0, 0) +
       (hour * 60 + minute - IST_OFFSET_MIN) * 60_000,
   );
 }
 
 /** Calendar day is a Sunday (IST)? */
-function isSunday(day: number): boolean {
-  return istDayDate(day).getUTCDay() === 0;
+function isSunday(day: number, year: number = PREV_YEAR, month: number = PREV_MONTH): boolean {
+  return istDayDate(day, year, month).getUTCDay() === 0;
 }
 
 /** Deterministic pseudo-random 0..99 per (employee index, day). */
@@ -143,12 +177,86 @@ const DESIGNATIONS = [
   { name: 'Finance Executive', baseRole: 'EMPLOYEE', color: '#14B8A6' },
   { name: 'Accounts Executive', baseRole: 'EMPLOYEE', color: '#0EA5E9' },
   { name: 'Sales Executive', baseRole: 'EMPLOYEE', color: '#EC4899' },
-  { name: 'Production Supervisor', baseRole: 'EMPLOYEE', color: '#F59E0B' },
+  { name: 'Production Supervisor', baseRole: 'MANAGER', color: '#F59E0B' },
   { name: 'Machine Operator', baseRole: 'EMPLOYEE', color: '#78716C' },
   { name: 'QA Inspector', baseRole: 'EMPLOYEE', color: '#22C55E' },
   { name: 'Field Officer', baseRole: 'EMPLOYEE', color: '#A855F7' },
   { name: 'Security Officer', baseRole: 'EMPLOYEE', color: '#64748B' },
 ];
+
+// ── Designation-based permissions (v3.17 system) ────────────────────────────
+// Exact vocabulary of hrms-frontend/src/lib/permissions.ts:
+//   PERMISSION_ACTIONS = view | create | edit | delete (+ "manage" switches)
+//   sidebarModules / dashboardWidgets keys match SIDEBAR_MODULES & WIDGETS.
+const SELF_MODULES = [
+  'dashboard', 'attendance', 'leave', 'payslips', 'expenses', 'tasks',
+  'documents', 'messages', 'performance_monthly', 'surveys', 'org_chart',
+  'shift_swaps', 'shift_swaps_request', 'loans', 'my_profile',
+];
+const MANAGER_MODULES = [
+  ...SELF_MODULES, 'employees', 'leave_approvals', 'leave_policies', 'reports',
+  'schedules', 'manage_schedules', 'appraisal', 'onboarding', 'assets',
+  'payroll_console', 'documents_admin',
+];
+const HR_MODULES = [
+  ...MANAGER_MODULES, 'recruitment', 'training', 'payroll', 'designations',
+  'user_access', 'outsource', 'resignation', 'settings', 'ai_studio',
+  'ocr_assistant',
+];
+const OWNER_MODULES = [...HR_MODULES, 'billing'];
+const SELF_WIDGETS = ['welcome_banner', 'clock_in_widget', 'attendance_stats', 'leave_balance', 'team_overview', 'quick_reports', 'announcements', 'quick_actions'];
+const ADMIN_WIDGETS = [
+  'welcome_banner', 'clock_in_widget', 'attendance_stats', 'employee_stats',
+  'leave_balance', 'leave_balances_table', 'team_activity', 'announcements',
+  'quick_actions', 'team_overview', 'quick_reports', 'payroll_summary',
+];
+const CRUD_FULL = ['view', 'create', 'edit', 'delete'];
+
+/** modulePermissions for a designation (frontend `Record<string, string[]>`). */
+function modulePermissionsFor(name: string, baseRole: string): Record<string, string[]> {
+  if (baseRole === 'OWNER' || name === 'HR Head') {
+    return {
+      employees: CRUD_FULL, attendance: CRUD_FULL, leave: CRUD_FULL,
+      payroll: CRUD_FULL, expenses: CRUD_FULL, documents: CRUD_FULL,
+      schedules: CRUD_FULL, resignation: CRUD_FULL, settings: CRUD_FULL,
+      reports: ['view', 'create', 'edit'], tasks: CRUD_FULL,
+    };
+  }
+  if (baseRole === 'MANAGER') {
+    return {
+      attendance: CRUD_FULL, leave: CRUD_FULL, schedules: CRUD_FULL,
+      tasks: CRUD_FULL, employees: ['view', 'edit'], expenses: ['view', 'edit'],
+      reports: ['view'], documents: ['view', 'create', 'edit'],
+    };
+  }
+  if (name === 'Accounts Executive' || name === 'Finance Executive') {
+    return {
+      payroll: ['view', 'edit'], expenses: CRUD_FULL, reports: ['view'],
+      documents: ['view'], tasks: ['view', 'edit'],
+    };
+  }
+  // Self-service (EMPLOYEE base)
+  return {
+    attendance: ['view', 'create'], leave: ['view', 'create'],
+    expenses: ['view', 'create'], documents: ['view'], tasks: ['view', 'edit'],
+    payslips: ['view'],
+  };
+}
+
+/** sidebarModules + dashboardWidgets for a designation. */
+function sidebarModulesFor(name: string, baseRole: string): string[] {
+  if (baseRole === 'OWNER') return OWNER_MODULES;
+  if (baseRole === 'HR_HEAD') return HR_MODULES;
+  if (baseRole === 'MANAGER') return MANAGER_MODULES;
+  if (name === 'Accounts Executive' || name === 'Finance Executive') {
+    return [...SELF_MODULES, 'payroll', 'reports'];
+  }
+  return SELF_MODULES;
+}
+
+function dashboardWidgetsFor(baseRole: string): string[] {
+  return baseRole === 'EMPLOYEE' ? SELF_WIDGETS : ADMIN_WIDGETS;
+}
 
 interface EmpSeed {
   code: string;
@@ -193,8 +301,59 @@ const EMPLOYEES: EmpSeed[] = [
   { code: 'ZN-021', first: 'Arun', last: 'Prasad', role: 'EMPLOYEE', designation: 'Sales Executive', dept: 'Sales', branch: 'AMBUR', shift: 'General', gross: 21000, isFieldStaff: true, field: true, joining: '2023-06-12' },
   { code: 'ZN-022', first: 'Divya', last: 'Bharathi', role: 'EMPLOYEE', designation: 'HR Executive', dept: 'HR', branch: 'MAA', shift: 'General', gross: 22500, joining: '2026-10-05' },
   { code: 'ZN-023', first: 'Naveen', last: 'Kumar', role: 'EMPLOYEE', designation: 'Accounts Executive', dept: 'Finance', branch: 'MAA', shift: 'General', gross: 23000, joining: '2024-02-01' },
-  { code: 'ZN-024', first: 'Kali', last: 'Moorthi', role: 'EMPLOYEE', designation: 'Security Officer', dept: 'Admin', branch: 'MAA', shift: 'Night', gross: 16500, email: null, loginUsername: 'guard001', joining: '2023-11-01' },
+  { code: 'ZN-024', first: 'Kali', last: 'Moorthi', role: 'EMPLOYEE', designation: 'Security Officer', dept: 'Admin', branch: 'MAA', shift: 'Night', gross: 16500, email: null, loginUsername: 'zn-guard001', joining: '2023-11-01' },
 ];
+
+// ── ZN-025..060 — volume batch for full-system testing (deterministic) ──────
+// 36 more employees: ~20 of them ≤ ₹21,000 gross (ESIC covered), spread over
+// branches/departments/shifts, several field staff with OD days.
+type ExtraSeed = [string, string, string, 'MAA' | 'AMBUR' | 'AIR', 'General' | 'Morning' | 'Night', number, string, boolean, string];
+const EXTRA_EMPLOYEES: ExtraSeed[] = [
+  ['Muthu', 'Karthik', 'Production', 'AMBUR', 'Morning', 18500, 'Machine Operator', false, '2024-01-08'],
+  ['Siva', 'Brindha', 'Production', 'AMBUR', 'Morning', 16800, 'Machine Operator', false, '2024-02-05'],
+  ['Bala', 'Ganesh', 'Production', 'AIR', 'Night', 19500, 'Machine Operator', false, '2024-03-11'],
+  ['Vignesh', 'K', 'Production', 'MAA', 'General', 21000, 'Machine Operator', false, '2024-04-01'],
+  ['Prabhu', 'Deva', 'Production', 'AMBUR', 'Morning', 17500, 'Machine Operator', false, '2024-05-13'],
+  ['Kalaivani', 'S', 'Quality', 'MAA', 'General', 22000, 'QA Inspector', false, '2024-06-10'],
+  ['Revathi', 'R', 'Quality', 'MAA', 'General', 26500, 'QA Inspector', false, '2024-07-08'],
+  ['Tamilselvan', 'V', 'Production', 'AIR', 'Night', 20500, 'Machine Operator', false, '2024-08-05'],
+  ['Chandru', 'M', 'Production', 'AMBUR', 'Night', 16800, 'Machine Operator', false, '2024-09-09'],
+  ['Gowtham', 'S', 'Sales', 'MAA', 'General', 28500, 'Sales Executive', true, '2024-10-07'],
+  ['Nithya', 'Devi', 'HR', 'MAA', 'General', 24500, 'HR Executive', false, '2024-11-11'],
+  ['Vimala', 'K', 'Finance', 'MAA', 'General', 25500, 'Accounts Executive', false, '2024-12-02'],
+  ['Rajendran', 'P', 'Production', 'MAA', 'General', 19000, 'Machine Operator', false, '2025-01-06'],
+  ['Senthil', 'Kumar', 'Production', 'AMBUR', 'Morning', 17200, 'Machine Operator', false, '2025-02-10'],
+  ['Kavitha', 'L', 'Admin', 'MAA', 'General', 18000, 'Field Officer', true, '2025-03-17'],
+  ['Dinesh', 'G', 'Sales', 'AMBUR', 'General', 26500, 'Sales Executive', true, '2025-04-14'],
+  ['Mahalakshmi', 'B', 'Finance', 'MAA', 'General', 33000, 'Finance Executive', false, '2025-05-12'],
+  ['Esakki', 'M', 'Production', 'AIR', 'Night', 17800, 'Machine Operator', false, '2025-06-09'],
+  ['Pandian', 'R', 'Production', 'AMBUR', 'Morning', 20500, 'Production Supervisor', false, '2025-07-07'],
+  ['Uma', 'Devi', 'Quality', 'MAA', 'General', 24000, 'QA Inspector', false, '2025-08-11'],
+  ['Bharath', 'S', 'Sales', 'AIR', 'General', 21500, 'Sales Executive', true, '2025-09-15'],
+  ['Kalaiselvi', 'M', 'HR', 'MAA', 'General', 21500, 'HR Executive', false, '2025-10-06'],
+  ['Raghavan', 'T', 'Finance', 'MAA', 'General', 36000, 'Finance Executive', false, '2025-11-10'],
+  ['Jeeva', 'N', 'Admin', 'AMBUR', 'General', 18500, 'Security Officer', false, '2025-12-08'],
+  ['Sudha', 'K', 'Quality', 'MAA', 'General', 27500, 'QA Inspector', false, '2026-01-12'],
+  ['Vetrivel', 'M', 'Production', 'AIR', 'General', 19500, 'Field Officer', true, '2026-02-09'],
+  ['Anitha', 'R', 'Admin', 'MAA', 'General', 21000, 'Field Officer', true, '2026-03-09'],
+  ['Sekar', 'B', 'Production', 'AMBUR', 'Morning', 18800, 'Machine Operator', false, '2026-04-06'],
+  ['Ramya', 'S', 'Finance', 'MAA', 'General', 22500, 'Accounts Executive', false, '2026-05-11'],
+  ['Ilango', 'P', 'Sales', 'MAA', 'General', 32000, 'Sales Executive', false, '2026-06-08'],
+  ['Fathima', 'N', 'HR', 'MAA', 'General', 21000, 'HR Executive', false, '2026-07-06'],
+  ['Chandrasekar', 'V', 'Production', 'AMBUR', 'Morning', 25000, 'Production Supervisor', false, '2026-08-10'],
+  ['Bhuvana', 'K', 'Quality', 'AMBUR', 'General', 19500, 'QA Inspector', false, '2026-09-07'],
+  ['Yugendhar', 'S', 'Production', 'MAA', 'General', 20500, 'Machine Operator', false, '2026-10-12'],
+  ['Priyadharshini', 'M', 'Admin', 'MAA', 'General', 26000, 'Accounts Executive', false, '2026-11-02'],
+  ['Manikandan', 'G', 'Production', 'AIR', 'Night', 18200, 'Machine Operator', false, '2026-11-23'],
+];
+for (let i = 0; i < EXTRA_EMPLOYEES.length; i++) {
+  const [first, last, dept, branch, shift, gross, designation, isField, joining] = EXTRA_EMPLOYEES[i];
+  EMPLOYEES.push({
+    code: `ZN-${String(25 + i).padStart(3, '0')}`,
+    first, last, role: 'EMPLOYEE', designation, dept, branch, shift, gross,
+    isFieldStaff: isField, field: isField, joining,
+  });
+}
 
 // Deterministic PII per employee (demo-only data)
 function panFor(i: number): string {
@@ -329,21 +488,27 @@ async function seedOrgStructure(companyId: string) {
 
   const designationIds: Record<string, string> = {};
   for (const d of DESIGNATIONS) {
+    const permData = {
+      baseRole: d.baseRole as EmployeeRole,
+      color: d.color,
+      sidebarModules: sidebarModulesFor(d.name, d.baseRole),
+      modulePermissions: modulePermissionsFor(d.name, d.baseRole) as object,
+      dashboardWidgets: dashboardWidgetsFor(d.baseRole),
+    };
     const rec = await prisma.designation.upsert({
       where: { companyId_name: { companyId, name: d.name } },
       create: {
         companyId,
         name: d.name,
         description: `${d.name} — ZN Synergies demo designation`,
-        baseRole: d.baseRole as EmployeeRole,
-        color: d.color,
         isDefault: d.baseRole === 'EMPLOYEE',
+        ...permData,
       },
-      update: { baseRole: d.baseRole as EmployeeRole, color: d.color },
+      update: permData,
     });
     designationIds[d.name] = rec.id;
   }
-  console.log(`  Designations ......... ensured (${DESIGNATIONS.length})`);
+  console.log(`  Designations ......... ensured (${DESIGNATIONS.length} with v3.17 permission sets: sidebarModules, modulePermissions, dashboardWidgets)`);
 
   const shiftIds: Record<string, string> = {};
   for (const s of SHIFTS) {
@@ -424,7 +589,35 @@ async function seedEmployees(companyId: string, org: Awaited<ReturnType<typeof s
   await prisma.department.update({ where: { id: deptIds.Production }, data: { headId: employeeIds['ZN-002'] } });
   await prisma.department.update({ where: { id: deptIds.Finance }, data: { headId: employeeIds['ZN-007'] } });
 
-  console.log(`  Employees ............ ensured (${EMPLOYEES.length} codes ZN-001..ZN-024, 3 branch heads, 1 no-email guard "guard001")`);
+  // User hub (unified identity store): every email-holding employee gets a
+  // User row linked both ways, so /auth/login accepts the email AND the
+  // employee code. Password only written on CREATE (app changes survive).
+  const userRoleFor = (r: string): string =>
+    r === 'OWNER' ? 'OWNER' : r === 'HR_HEAD' ? 'HR_HEAD' : r === 'MANAGER' ? 'MANAGER' : 'EMPLOYEE';
+  let userRows = 0;
+  for (const e of EMPLOYEES) {
+    if (e.email === null) continue; // no-email guard logs in by username/employee code
+    const email = e.email ?? `${e.code.toLowerCase()}.demo@znsynergies.test`;
+    const userData = {
+      email,
+      scope: 'COMPANY' as const,
+      role: userRoleFor(e.role),
+      displayName: `${e.first} ${e.last}`,
+      companyId,
+      employeeId: employeeIds[e.code],
+      isActive: true,
+    };
+    const user = await prisma.user.upsert({
+      where: { email },
+      create: { ...userData, password: hashed },
+      update: userData,
+    });
+    await prisma.employee.update({ where: { id: employeeIds[e.code] }, data: { userId: user.id } });
+    userRows++;
+  }
+
+  console.log(`  Employees ............ ensured (${EMPLOYEES.length} codes ZN-001..ZN-060, 3 branch heads, no-email guard "zn-guard001" / ZN-024)`);
+  console.log(`  User hub ............. ensured (${userRows} login rows — email or employee-code + Test@12345)`);
   void managerIdByBranch;
   return employeeIds;
 }
@@ -649,11 +842,10 @@ async function seedLeave(companyId: string, employeeIds: Record<string, string>)
   console.log(`  Leave requests ....... ensured (5 APPROVED — drive "L" days in the register, 2 PENDING; ${createdRequests} newly created)`);
 }
 
-// ZN-002 approves AMBUR/AIR staff, ZN-003 approves MAA staff
+// Branch heads approve their own branch; the HR head approves MAA staff
 function znHeadFor(code: string): string {
-  return ['ZN-004', 'ZN-005', 'ZN-010', 'ZN-011', 'ZN-012', 'ZN-014', 'ZN-015', 'ZN-016', 'ZN-018', 'ZN-019', 'ZN-021'].includes(code)
-    ? 'ZN-002'
-    : 'ZN-003';
+  const emp = EMPLOYEES.find((e) => e.code === code);
+  return emp && (emp.branch === 'AMBUR' || emp.branch === 'AIR') ? 'ZN-002' : 'ZN-003';
 }
 
 // ── Approved-leave days per employee (must match seedLeave REQUESTS) ───────
@@ -679,137 +871,172 @@ async function seedAttendance(
   companyId: string,
   employeeIds: Record<string, string>,
   branchIds: Record<string, string>,
-) {
-  console.log(`\n── 6. Attendance — FULL previous month ${PREV_YEAR}-${String(PREV_MONTH).padStart(2, '0')} (${EMPLOYEES.length} × ${DAYS_IN_PREV_MONTH} days) ──`);
-  const firstDayUTC = istDayDate(1);
-  const lastDayUTC = istDayDate(DAYS_IN_PREV_MONTH);
-  const existingRows = await prisma.attendance.findMany({
-    where: { companyId, date: { gte: firstDayUTC, lte: lastDayUTC } },
-    select: { employeeId: true, date: true },
-  });
-  const existingKeys = new Set(
-    existingRows.map((r) => `${r.employeeId}:${r.date.toISOString().slice(0, 10)}`),
-  );
-
-  const leaveMap = approvedLeaveDays();
+): Promise<Record<string, Record<string, number>>> {
+  // Three months: history month (full), previous month (full, leave-aware),
+  // and the current month to date — feeds 3 payroll runs and the registers.
+  const MONTHS = [
+    { year: M2_YEAR, month: M2_MONTH, lastDay: DAYS_IN_M2, withLeaves: false },
+    { year: PREV_YEAR, month: PREV_MONTH, lastDay: DAYS_IN_PREV_MONTH, withLeaves: true },
+    { year: CUR_YEAR, month: CUR_MONTH, lastDay: CUR_LAST_DAY, withLeaves: false },
+  ];
+  const leaveMap = approvedLeaveDays(); // approved leaves live in the PREV month
   const branchById = Object.fromEntries(Object.entries(branchIds).map(([k, v]) => [v, k]));
-  const lopByCode: Record<string, number> = {};
+  const lopByMonth: Record<string, Record<string, number>> = {};
+  const createdPerMonth: Record<string, number> = {};
 
-  let created = 0;
-  for (let i = 0; i < EMPLOYEES.length; i++) {
-    const e = EMPLOYEES[i];
-    const employeeId = employeeIds[e.code];
-    const branchKey = branchById[branchIds[e.branch]] ?? 'MAA';
-    const branch = BRANCHES.find((b) => b.key === branchKey) || BRANCHES[0];
-    const shiftTimes =
-      e.shift === 'Morning'
-        ? { in: 6, out: 14, outMin: 30 }
-        : e.shift === 'Night'
-          ? { in: 22, out: 6, outMin: 5 } // next-day checkout
-          : { in: 9, out: 18, outMin: 5 };
+  for (const mi of MONTHS) {
+    const monthKey = `${mi.year}-${String(mi.month).padStart(2, '0')}`;
+    lopByMonth[monthKey] = {};
+    createdPerMonth[monthKey] = 0;
+    const firstDayUTC = istDayDate(1, mi.year, mi.month);
+    const lastDayUTC = istDayDate(mi.lastDay, mi.year, mi.month);
+    const existingRows = await prisma.attendance.findMany({
+      where: { companyId, date: { gte: firstDayUTC, lte: lastDayUTC } },
+      select: { employeeId: true, date: true },
+    });
+    const existingKeys = new Set(
+      existingRows.map((r) => `${r.employeeId}:${r.date.toISOString().slice(0, 10)}`),
+    );
 
-    let lop = 0;
-    for (let d = 1; d <= DAYS_IN_PREV_MONTH; d++) {
-      const key = `${employeeId}:${istDayDate(d).toISOString().slice(0, 10)}`;
-      if (existingKeys.has(key)) continue;
-      if (isSunday(d)) continue; // weekly off — no row (register shows NA)
-
-      const onLeave = (leaveMap[e.code] || []).includes(d);
-      const absent = !onLeave && h(i, d, 1) % 17 === 3;
-      const halfDay = !onLeave && !absent && h(i, d, 2) % 23 === 5;
-      const od = !!e.field && !onLeave && !absent && !halfDay && h(i, d, 3) % 5 === 2;
-      const lateMinutes =
-        !onLeave && !absent && !halfDay && h(i, d, 4) % 11 === 7
-          ? 12 + ((h(i, d, 5) % 29) as number)
-          : 0;
-
-      const checkIn = istPunch(d, shiftTimes.in, shiftTimes.in === 22 ? 0 : 2 + (h(i, d, 6) % 6) + lateMinutes);
-      const checkOut =
-        e.shift === 'Night'
-          ? istPunch(d + 1, shiftTimes.out, shiftTimes.outMin + (h(i, d, 7) % 10)) // crosses into the next calendar day
-          : istPunch(d, shiftTimes.out, shiftTimes.outMin + (h(i, d, 7) % 15) + (od ? 25 : 0));
-
-      const status = onLeave
-        ? 'ON_LEAVE'
-        : absent
-          ? 'ABSENT'
-          : halfDay
-            ? 'HALF_DAY'
-            : lateMinutes > 0
-              ? 'LATE'
-              : 'PRESENT';
-
-      await prisma.attendance.create({
-        data: {
-          date: istDayDate(d),
-          employeeId,
-          companyId,
-          branchId: branchIds[e.branch],
-          checkInTime: onLeave || absent ? null : checkIn,
-          checkOutTime: onLeave || absent ? null : checkOut,
-          checkInLatitude: branch.latitude,
-          checkInLongitude: branch.longitude,
-          checkOutLatitude: branch.latitude,
-          checkOutLongitude: branch.longitude,
-          verificationMethod: 'GPS_OR_WIFI',
-          status,
-          workingHours: onLeave || absent ? 0 : Number(((checkOut.getTime() - checkIn.getTime()) / 3600000).toFixed(2)),
-          overtimeHours: !onLeave && !absent && !halfDay && h(i, d, 8) % 13 === 0 ? 1 : 0,
-          isLate: lateMinutes > 0,
-          lateMinutes: lateMinutes > 0 ? lateMinutes : null,
-          isHalfDay: halfDay,
-          isCrossMidnight: e.shift === 'Night',
-          shiftId: null,
-          fieldApprovalStatus: od ? 'APPROVED' : 'NOT_REQUIRED',
-          deputationPoint: od ? OD_SITES[h(i, d, 9) % OD_SITES.length] : null,
-        },
-      });
-      created++;
-      if (absent) lop += 1;
-      if (halfDay) lop += 0.5;
-    }
-    lopByCode[e.code] = lop;
-  }
-
-  // For re-runs (rows already exist) still derive the LOP map consistently
-  if (created === 0) {
     for (let i = 0; i < EMPLOYEES.length; i++) {
       const e = EMPLOYEES[i];
+      const employeeId = employeeIds[e.code];
+      const branchKey = branchById[branchIds[e.branch]] ?? 'MAA';
+      const branch = BRANCHES.find((b) => b.key === branchKey) || BRANCHES[0];
+      const shiftTimes =
+        e.shift === 'Morning'
+          ? { in: 6, out: 14, outMin: 30 }
+          : e.shift === 'Night'
+            ? { in: 22, out: 6, outMin: 5 } // next-day checkout
+            : { in: 9, out: 18, outMin: 5 };
+      const joinDate = new Date(`${e.joining}T00:00:00.000Z`);
+
       let lop = 0;
-      for (let d = 1; d <= DAYS_IN_PREV_MONTH; d++) {
-        if (isSunday(d)) continue;
-        if (h(i, d, 1) % 17 === 3) lop += 1;
-        else if (h(i, d, 2) % 23 === 5) lop += 0.5;
+      for (let d = 1; d <= mi.lastDay; d++) {
+        const dayDate = istDayDate(d, mi.year, mi.month);
+        if (dayDate < joinDate) continue; // no attendance before the joining date
+        const dayKey = `${employeeId}:${dayDate.toISOString().slice(0, 10)}`;
+        if (existingKeys.has(dayKey)) continue;
+        if (isSunday(d, mi.year, mi.month)) continue; // weekly off — no row
+
+        const onLeave = mi.withLeaves && (leaveMap[e.code] || []).includes(d);
+        const absent = !onLeave && h(i, d, 1) % 17 === 3;
+        const halfDay = !onLeave && !absent && h(i, d, 2) % 23 === 5;
+        const od = !!e.field && !onLeave && !absent && !halfDay && h(i, d, 3) % 5 === 2;
+        const lateMinutes =
+          !onLeave && !absent && !halfDay && h(i, d, 4) % 11 === 7
+            ? 12 + ((h(i, d, 5) % 29) as number)
+            : 0;
+
+        const checkIn = istPunch(
+          d, shiftTimes.in,
+          shiftTimes.in === 22 ? 0 : 2 + (h(i, d, 6) % 6) + lateMinutes,
+          mi.year, mi.month,
+        );
+        const checkOut =
+          e.shift === 'Night'
+            ? istPunch(d + 1, shiftTimes.out, shiftTimes.outMin + (h(i, d, 7) % 10), mi.year, mi.month)
+            : istPunch(d, shiftTimes.out, shiftTimes.outMin + (h(i, d, 7) % 15) + (od ? 25 : 0), mi.year, mi.month);
+
+        const status = onLeave
+          ? 'ON_LEAVE'
+          : absent
+            ? 'ABSENT'
+            : halfDay
+              ? 'HALF_DAY'
+              : lateMinutes > 0
+                ? 'LATE'
+                : 'PRESENT';
+
+        await prisma.attendance.create({
+          data: {
+            date: dayDate,
+            employeeId,
+            companyId,
+            branchId: branchIds[e.branch],
+            checkInTime: onLeave || absent ? null : checkIn,
+            checkOutTime: onLeave || absent ? null : checkOut,
+            checkInLatitude: branch.latitude,
+            checkInLongitude: branch.longitude,
+            checkOutLatitude: branch.latitude,
+            checkOutLongitude: branch.longitude,
+            verificationMethod: 'GPS_OR_WIFI',
+            status,
+            workingHours: onLeave || absent ? 0 : Number(((checkOut.getTime() - checkIn.getTime()) / 3600000).toFixed(2)),
+            overtimeHours: !onLeave && !absent && !halfDay && h(i, d, 8) % 13 === 0 ? 1 : 0,
+            isLate: lateMinutes > 0,
+            lateMinutes: lateMinutes > 0 ? lateMinutes : null,
+            isHalfDay: halfDay,
+            isCrossMidnight: e.shift === 'Night',
+            shiftId: null,
+            fieldApprovalStatus: od ? 'APPROVED' : 'NOT_REQUIRED',
+            deputationPoint: od ? OD_SITES[h(i, d, 9) % OD_SITES.length] : null,
+          },
+        });
+        createdPerMonth[monthKey]++;
+        if (absent) lop += 1;
+        if (halfDay) lop += 0.5;
       }
-      lopByCode[e.code] = lop;
+      lopByMonth[monthKey][e.code] = lop;
+    }
+
+    // For re-runs (rows already exist) still derive the LOP map consistently
+    if (createdPerMonth[monthKey] === 0) {
+      for (let i = 0; i < EMPLOYEES.length; i++) {
+        const e = EMPLOYEES[i];
+        const joinDate = new Date(`${e.joining}T00:00:00.000Z`);
+        let lop = 0;
+        for (let d = 1; d <= mi.lastDay; d++) {
+          if (istDayDate(d, mi.year, mi.month) < joinDate) continue;
+          if (isSunday(d, mi.year, mi.month)) continue;
+          if (mi.withLeaves && (leaveMap[e.code] || []).includes(d)) continue;
+          if (h(i, d, 1) % 17 === 3) lop += 1;
+          else if (h(i, d, 2) % 23 === 5) lop += 0.5;
+        }
+        lopByMonth[monthKey][e.code] = lop;
+      }
     }
   }
 
   console.log(
-    `  Attendance ........... ensured (${created} newly created rows — on-time ~09:00, late +12..40m, ABSENT rows, ` +
-      `ON_LEAVE matching requests, HALF_DAYs, night-shift 22:00→06:00 cross-midnight, OD site days for field staff; Sundays weekly-off)`,
+    `  Attendance ........... ensured (${Object.entries(createdPerMonth).map(([k, v]) => `${k}: ${v}`).join(' · ')} new rows — ` +
+      `on-time punches, late +12..40m, ABSENT rows, ON_LEAVE matching requests (prev month), HALF_DAYs, ` +
+      `night-shift 22:00→06:00 cross-midnight, OD site days for field staff; Sundays weekly-off; pre-joining days skipped)`,
   );
-  return lopByCode;
+  return lopByMonth;
+}
+
+interface PayrollMonthMeta {
+  year: number;
+  month: number;
+  recordIdByEmployeeId: Map<string, string>;
 }
 
 async function seedPayrollAndLoans(
   companyId: string,
   employeeIds: Record<string, string>,
-  lopByCode: Record<string, number>,
-) {
-  console.log(`\n── 7. Payroll ${PREV_YEAR}-${String(PREV_MONTH).padStart(2, '0')} (all employees) & loans ──`);
+  lopByMonth: Record<string, Record<string, number>>,
+): Promise<PayrollMonthMeta[]> {
+  console.log('\n── 7. Payroll — THREE months (history PAID → completed PAID/APPROVED → current DRAFT run) & loans ──');
   const owner = await prisma.employee.findUnique({ where: { employeeCode: 'ZN-001' } });
   const structures = await prisma.salaryStructure.findMany({
     where: { employeeId: { in: Object.values(employeeIds) } },
   });
   const structureByEmp = new Map(structures.map((s) => [s.employeeId, s]));
 
-  // Status mix: 3 PAID (ZN-001..003), 8 APPROVED (ZN-004..011), rest DRAFT
-  const statusFor = (code: string): string => {
+  // Three payroll runs: history month all-PAID (drives the filed statutory
+  // chain), previous month PAID/APPROVED, current month an in-progress DRAFT
+  // console run with a few APPROVED rows.
+  const PAYROLL_MONTHS = [
+    { year: M2_YEAR, month: M2_MONTH, mode: 'history' as const },
+    { year: PREV_YEAR, month: PREV_MONTH, mode: 'completed' as const },
+    { year: CUR_YEAR, month: CUR_MONTH, mode: 'running' as const },
+  ];
+  const statusFor = (mode: string, code: string): string => {
     const idx = Number(code.slice(-3));
-    if (idx <= 3) return 'PAID';
-    if (idx <= 11) return 'APPROVED';
-    return 'DRAFT';
+    if (mode === 'history') return 'PAID';
+    if (mode === 'completed') return idx <= 11 ? 'PAID' : 'APPROVED';
+    return idx <= 3 ? 'APPROVED' : 'DRAFT';
   };
 
   // ---- 2 loans with EMIs ----
@@ -868,167 +1095,214 @@ async function seedPayrollAndLoans(
   }
   console.log('  Loans ................ ensured (1 ACTIVE salary advance ₹30,000 @ ₹10,000 EMI · 1 PENDING personal loan ₹60,000 @ ₹5,500)');
 
-  // ---- Payroll records (same shape as generateMonthlyPayroll) ----
-  const grossTotalByEmp = new Map<string, { gross: number; lop: number }>();
+  // ---- Payroll records for each month (same shape as generateMonthlyPayroll,
+  //      plus the statutory snapshot columns the compliance page reads) ----
+  const monthMeta: PayrollMonthMeta[] = [];
   let payrollCreated = 0;
-  for (let i = 0; i < EMPLOYEES.length; i++) {
-    const e = EMPLOYEES[i];
-    const employeeId = employeeIds[e.code];
-    const structure = structureByEmp.get(employeeId);
-    if (!structure) continue;
+  for (const m of PAYROLL_MONTHS) {
+    const lopKey = `${m.year}-${String(m.month).padStart(2, '0')}`;
+    const recordIdByEmployeeId = new Map<string, string>();
+    let monthCreated = 0;
 
-    const exists = await prisma.payrollRecord.findFirst({
-      where: { employeeId, month: PREV_MONTH, year: PREV_YEAR },
-    });
-    if (exists) continue;
+    for (let i = 0; i < EMPLOYEES.length; i++) {
+      const e = EMPLOYEES[i];
+      const employeeId = employeeIds[e.code];
+      const structure = structureByEmp.get(employeeId);
+      if (!structure) continue;
 
-    // Mon–Sat working week (CompanySettings.workingDays): total working days =
-    // calendar days minus Sundays, matching the attendance register
-    let totalDays = 0;
-    for (let d = 1; d <= DAYS_IN_PREV_MONTH; d++) {
-      if (!isSunday(d)) totalDays++;
-    }
-    const lopDays = lopByCode[e.code] ?? 0;
-    const unpaidLeaves = Math.round(lopDays);
-    const presentDays = Math.max(0, totalDays - unpaidLeaves);
-    const paidRatio = totalDays > 0 ? Math.max(0, Math.min(1, (totalDays - lopDays) / totalDays)) : 1;
+      const exists = await prisma.payrollRecord.findFirst({
+        where: { employeeId, month: m.month, year: m.year },
+      });
+      if (exists) {
+        recordIdByEmployeeId.set(employeeId, exists.id);
+        continue;
+      }
 
-    const basicPay = structure.basicSalary;
-    const hra = structure.hra;
-    const conveyance = structure.conveyanceAllowance;
-    const medical = structure.medicalAllowance;
-    const special = structure.specialAllowance;
-    const otherAllowances = structure.otherAllowances;
-    const overtimePay = 0;
-    const arrearsPay = 0;
-    const nightShiftAllowance = 0;
-    const allowances = hra + conveyance + medical + special + otherAllowances + overtimePay + nightShiftAllowance;
+      // Mon–Sat working week (CompanySettings.workingDays): total working days =
+      // calendar days minus Sundays, matching the attendance register
+      let totalDays = 0;
+      for (let d = 1; d <= daysIn(m.year, m.month); d++) {
+        if (!isSunday(d, m.year, m.month)) totalDays++;
+      }
+      const lopDays = lopByMonth[lopKey]?.[e.code] ?? 0;
+      const unpaidLeaves = Math.round(lopDays);
+      const presentDays = Math.max(0, totalDays - unpaidLeaves);
+      const paidRatio = totalDays > 0 ? Math.max(0, Math.min(1, (totalDays - lopDays) / totalDays)) : 1;
 
-    const grossEarnings = basicPay + allowances + arrearsPay;
-    const lopDeduction = totalDays > 0 ? Number(((basicPay / totalDays) * lopDays).toFixed(2)) : 0;
-    const pfDeduction = Math.round(structure.pfContribution * paidRatio);
-    const professionalTax =
-      structure.professionalTax > 0
-        ? structure.professionalTax
-        : calculateStateProfessionalTax({
-            state: 'TAMIL NADU',
-            grossSalary: Math.max(0, grossEarnings - lopDeduction),
-            month: PREV_MONTH,
-          });
-    const tds = structure.taxDeduction || 0;
-    const loanDeduction = emiFor[e.code] ? Math.min(emiFor[e.code], 30000) : 0;
-    const customDeductions = 0;
+      const basicPay = structure.basicSalary;
+      const hra = structure.hra;
+      const conveyance = structure.conveyanceAllowance;
+      const medical = structure.medicalAllowance;
+      const special = structure.specialAllowance;
+      const otherAllowances = structure.otherAllowances;
+      const overtimePay = 0;
+      const arrearsPay = 0;
+      const nightShiftAllowance = 0;
+      const allowances = hra + conveyance + medical + special + otherAllowances + overtimePay + nightShiftAllowance;
 
-    const totalDeductions = pfDeduction + tds + professionalTax + customDeductions + loanDeduction + lopDeduction;
-    const netSalary = Number(Math.max(0, grossEarnings - totalDeductions).toFixed(2));
+      const grossEarnings = basicPay + allowances + arrearsPay;
+      const lopDeduction = totalDays > 0 ? Number(((basicPay / totalDays) * lopDays).toFixed(2)) : 0;
+      const pfWages = Math.min(structure.basicSalary, 25000);
+      const pfDeduction = Math.round(structure.pfContribution * paidRatio);
+      const professionalTax =
+        structure.professionalTax > 0
+          ? structure.professionalTax
+          : calculateStateProfessionalTax({
+              state: 'TAMIL NADU',
+              grossSalary: Math.max(0, grossEarnings - lopDeduction),
+              month: m.month,
+            });
+      const tds = structure.taxDeduction || 0;
+      const loanDeduction = emiFor[e.code] && m.mode !== 'running' ? Math.min(emiFor[e.code], 30000) : 0;
+      const customDeductions = 0;
+      // ESI applies only to employees whose gross is within the ₹21,000 ceiling
+      const esicApplies = e.gross <= 21000;
+      const employeeEsi = esicApplies ? Math.round(e.gross * 0.0075 * paidRatio) : 0;
+      const employerEsi = esicApplies ? Math.round(e.gross * 0.0325 * paidRatio) : 0;
 
-    const record = await prisma.payrollRecord.create({
-      data: {
-        companyId,
-        employeeId,
-        month: PREV_MONTH,
-        year: PREV_YEAR,
-        totalWorkingDays: totalDays,
-        presentDays,
-        unpaidLeaves,
-        overtimeHours: 0,
-        basicPay,
-        allowances,
-        arrearsPay,
-        nightShiftAllowance,
-        deductions: totalDeductions,
-        netSalary,
-        loanDeductions: loanDeduction,
-        tdsDeduction: tds,
-        workerType: 'SALARIED',
-        tdsSection: '192',
-        tdsRate: 10,
-        formType: 'FORM_16',
-        status: statusFor(e.code),
-        processedById: owner?.id ?? null,
-        processedDate: new Date(),
-        breakdown: {
-          meta: {
-            companyName: COMPANY_NAME,
-            generatedAt: new Date().toISOString(),
-            source: 'master-seed',
-          },
-          attendanceSummary: {
-            scheduledWorkingDays: totalDays,
-            daysWorked: presentDays,
-            paidLeaveDays: (approvedLeaveDays()[e.code] || []).length,
-            unpaidLeaveDays: 0,
-            totalLopDays: lopDays,
-          },
-          earnings: {
-            basic: basicPay,
-            da: structure.dearnessAllowance,
-            hra,
-            conveyance,
-            medical,
-            special,
-            otherAllowances,
-            overtimePay,
-            arrearsPay,
-            total: grossEarnings,
-          },
-          deductions: {
-            pf: pfDeduction,
-            tax: tds,
-            profTax: professionalTax,
-            loanDeduction,
-            customDeductions,
-            lop: lopDeduction,
-            lopDays,
-            total: totalDeductions,
+      const totalDeductions = pfDeduction + tds + professionalTax + customDeductions + loanDeduction + lopDeduction + employeeEsi;
+      const netSalary = Number(Math.max(0, grossEarnings - totalDeductions).toFixed(2));
+
+      const record = await prisma.payrollRecord.create({
+        data: {
+          companyId,
+          employeeId,
+          month: m.month,
+          year: m.year,
+          totalWorkingDays: totalDays,
+          presentDays,
+          unpaidLeaves,
+          overtimeHours: 0,
+          basicPay,
+          allowances,
+          arrearsPay,
+          nightShiftAllowance,
+          deductions: totalDeductions,
+          netSalary,
+          loanDeductions: loanDeduction,
+          tdsDeduction: tds,
+          // statutory snapshot columns (read by Statutory Compliance → Challans & Calc)
+          pfWages,
+          employeePf: pfDeduction,
+          employerPf: pfDeduction,
+          employeeEsi,
+          employerEsi,
+          insuranceDeduction: 0,
+          incomeTaxDeduction: tds,
+          workerType: 'SALARIED',
+          tdsSection: '192',
+          tdsRate: 10,
+          formType: 'FORM_16',
+          status: statusFor(m.mode, e.code),
+          processedById: owner?.id ?? null,
+          processedDate: m.mode === 'running' ? null : new Date(),
+          breakdown: {
+            meta: {
+              companyName: COMPANY_NAME,
+              generatedAt: new Date().toISOString(),
+              source: 'master-seed',
+            },
+            attendanceSummary: {
+              scheduledWorkingDays: totalDays,
+              daysWorked: presentDays,
+              paidLeaveDays: (approvedLeaveDays()[e.code] || []).length,
+              unpaidLeaveDays: 0,
+              totalLopDays: lopDays,
+            },
+            earnings: {
+              basic: basicPay,
+              da: structure.dearnessAllowance,
+              hra,
+              conveyance,
+              medical,
+              special,
+              otherAllowances,
+              overtimePay,
+              arrearsPay,
+              total: grossEarnings,
+            },
+            deductions: {
+              pf: pfDeduction,
+              tax: tds,
+              profTax: professionalTax,
+              loanDeduction,
+              customDeductions,
+              lop: lopDeduction,
+              lopDays,
+              esi: employeeEsi,
+              total: totalDeductions,
+            },
           },
         },
-      },
-    });
-
-    // Repayment row for the active loan's EMI (keeps the loan ledger consistent)
-    if (loanDeduction > 0) {
-      const loan = await prisma.employeeLoan.findFirst({
-        where: { employeeId, type: 'SALARY_ADVANCE', status: 'ACTIVE' },
       });
-      if (loan) {
-        await prisma.loanRepayment.create({
-          data: {
-            loanId: loan.id,
-            payrollRecordId: record.id,
-            amount: loanDeduction,
-            principalPaid: loanDeduction,
-            interestPaid: 0,
-            month: PREV_MONTH,
-            year: PREV_YEAR,
-            status: 'PAID',
-            method: 'PAYROLL',
-            paidAt: new Date(),
-            reference: `payroll:${record.id}`,
-          },
+
+      // Repayment row for the active loan's EMI (paid months only)
+      if (loanDeduction > 0) {
+        const loan = await prisma.employeeLoan.findFirst({
+          where: { employeeId, type: 'SALARY_ADVANCE', status: 'ACTIVE' },
         });
-        const updatedBalance = Math.max(0, loan.remainingBalance - loanDeduction);
-        await prisma.employeeLoan.update({
-          where: { id: loan.id },
-          data: {
-            totalPaid: loan.totalPaid + loanDeduction,
-            remainingBalance: updatedBalance,
-            status: updatedBalance <= 0 ? 'PAID_OFF' : 'ACTIVE',
-          },
-        });
+        if (loan) {
+          await prisma.loanRepayment.create({
+            data: {
+              loanId: loan.id,
+              payrollRecordId: record.id,
+              amount: loanDeduction,
+              principalPaid: loanDeduction,
+              interestPaid: 0,
+              month: m.month,
+              year: m.year,
+              status: 'PAID',
+              method: 'PAYROLL',
+              paidAt: new Date(),
+              reference: `payroll:${record.id}`,
+            },
+          });
+          const updatedBalance = Math.max(0, loan.remainingBalance - loanDeduction);
+          await prisma.employeeLoan.update({
+            where: { id: loan.id },
+            data: {
+              totalPaid: loan.totalPaid + loanDeduction,
+              remainingBalance: updatedBalance,
+              status: updatedBalance <= 0 ? 'PAID_OFF' : 'ACTIVE',
+            },
+          });
+        }
       }
+
+      recordIdByEmployeeId.set(employeeId, record.id);
+      monthCreated++;
+      payrollCreated++;
     }
 
-    grossTotalByEmp.set(e.code, { gross: grossEarnings, lop: lopDays });
-    payrollCreated++;
+    // Payroll console run row (Payroll Console → run history)
+    const runStatus = m.mode === 'running' ? 'PROCESSING' : 'COMPLETED';
+    const existingRun = await prisma.payrollBatchRun.findFirst({
+      where: { companyId, month: m.month, year: m.year },
+    });
+    if (!existingRun) {
+      await prisma.payrollBatchRun.create({
+        data: {
+          companyId,
+          month: m.month,
+          year: m.year,
+          status: runStatus,
+          totalEmployees: EMPLOYEES.length,
+          processedCount: EMPLOYEES.length,
+          successCount: runStatus === 'COMPLETED' ? EMPLOYEES.length : monthCreated,
+          skippedCount: runStatus === 'COMPLETED' ? 0 : EMPLOYEES.length - monthCreated,
+          startedAt: new Date(Date.UTC(m.year, m.month - 1, 1, 4, 30)),
+          completedAt: runStatus === 'COMPLETED' ? new Date(Date.UTC(m.year, m.month - 1, 2, 6, 0)) : null,
+          createdById: owner?.id ?? null,
+        },
+      });
+    }
+    monthMeta.push({ year: m.year, month: m.month, recordIdByEmployeeId });
+    console.log(
+      `  Payroll ${m.year}-${String(m.month).padStart(2, '0')} .. ${monthCreated} newly created · ` +
+        `run ${runStatus} (${EMPLOYEES.length} employees, mode: ${m.mode})`,
+    );
   }
-  const counts = { PAID: 0, APPROVED: 0, DRAFT: 0 } as Record<string, number>;
-  for (const e of EMPLOYEES) counts[statusFor(e.code)]++;
-  console.log(
-    `  Payroll .............. ensured (${payrollCreated} newly created for ${PREV_YEAR}-${String(PREV_MONTH).padStart(2, '0')}; mix: ` +
-      `${counts.PAID} PAID / ${counts.APPROVED} APPROVED / ${counts.DRAFT} DRAFT — PF 12% w/ LOP proration, TN PT, TDS for ₹40k+ earners, loan EMI)`,
-  );
-  void grossTotalByEmp;
+  return monthMeta;
 }
 
 async function seedExpenseClaimsAndAssets(
@@ -1665,22 +1939,34 @@ async function seedAppraisalOnboardingRecruitment(
 // ============================================================================
 async function main() {
   console.log('════════════════════════════════════════════════════════════');
-  console.log(`  GlobizHR MASTER DEMO SEED — ${COMPANY_NAME}`);
-  console.log(`  Filling previous month: ${PREV_YEAR}-${String(PREV_MONTH).padStart(2, '0')} (attendance + payroll)`);
+  console.log(`  GlobizHR MASTER DEMO SEED — ${COMPANY_NAME} (full-system demo)`);
+  console.log(`  Attendance + payroll months: ${M2_YEAR}-${String(M2_MONTH).padStart(2, '0')} (history), ` +
+    `${PREV_YEAR}-${String(PREV_MONTH).padStart(2, '0')} (completed), ${CUR_YEAR}-${String(CUR_MONTH).padStart(2, '0')} MTD (open run)`);
   console.log('════════════════════════════════════════════════════════════');
 
   const company = await seedCompany();
   const companyId = company.id;
   const org = await seedOrgStructure(companyId);
   const employeeIds = await seedEmployees(companyId, org);
-  await seedStatutoryAndSalaries(companyId, employeeIds);
+  const establishment = await seedStatutoryAndSalaries(companyId, employeeIds);
   await seedLeave(companyId, employeeIds);
-  const lopByCode = await seedAttendance(companyId, employeeIds, org.branchIds);
-  await seedPayrollAndLoans(companyId, employeeIds, lopByCode);
+  const lopByMonth = await seedAttendance(companyId, employeeIds, org.branchIds);
+  const payrollMonths = await seedPayrollAndLoans(companyId, employeeIds, lopByMonth);
   await seedExpenseClaimsAndAssets(companyId, employeeIds, org.branchIds);
   await seedDocumentsTasksAnnouncements(companyId, employeeIds);
   await seedTraining(companyId, employeeIds);
   await seedAppraisalOnboardingRecruitment(companyId, employeeIds, org.deptIds, org.designationIds);
+  await seedExtras({
+    companyId,
+    companyName: COMPANY_NAME,
+    employeeIds,
+    branchIds: org.branchIds,
+    deptIds: org.deptIds,
+    designationIds: org.designationIds,
+    shiftIds: org.shiftIds,
+    establishmentId: establishment.id,
+    payrollMonths,
+  });
 
   // ---- Summary ----
   const counts = {
@@ -1722,14 +2008,58 @@ async function main() {
     JobRequisition: await prisma.jobRequisition.count({ where: { companyId } }),
     Candidate: await prisma.candidate.count({ where: { companyId } }),
     Application: await prisma.application.count({ where: { companyId } }),
+    // v3.20.0 full-system extras
+    User: await prisma.user.count({ where: { companyId } }),
+    PayrollBatchRun: await prisma.payrollBatchRun.count({ where: { companyId } }),
+    StatutoryRule: await prisma.statutoryRule.count({ where: { establishmentId: establishment.id } }),
+    StatutoryContribution: await prisma.statutoryContribution.count({ where: { companyId } }),
+    StatutoryReturn: await prisma.statutoryReturn.count({ where: { companyId } }),
+    StatutorySubmission: await prisma.statutorySubmission.count({ where: { return: { companyId } } }),
+    StatutoryChallan: await prisma.statutoryChallan.count({ where: { return: { companyId } } }),
+    StatutoryPayment: await prisma.statutoryPayment.count({ where: { challan: { return: { companyId } } } }),
+    StatutoryReconciliation: await prisma.statutoryReconciliation.count({ where: { return: { companyId } } }),
+    LeaveTransaction: await prisma.leaveTransaction.count({ where: { companyId } }),
+    InterviewRound: await prisma.interviewRound.count({ where: { companyId } }),
+    Interview: await prisma.interview.count({ where: { companyId } }),
+    InterviewScorecard: await prisma.interviewScorecard.count({ where: { companyId } }),
+    JobOffer: await prisma.jobOffer.count({ where: { companyId } }),
+    ManpowerRequisition: await prisma.manpowerRequisition.count({ where: { companyId } }),
+    EmployeeConversion: await prisma.employeeConversion.count({ where: { companyId } }),
+    AppraisalGoal: await prisma.appraisalGoal.count({ where: { companyId } }),
+    AppraisalFeedback: await prisma.appraisalFeedback.count({ where: { companyId } }),
+    AppraisalOutcome: await prisma.appraisalOutcome.count({ where: { companyId } }),
+    AssetMaintenanceLog: await prisma.assetMaintenanceLog.count({ where: { asset: { companyId } } }),
+    EmployeeInsurance: await prisma.employeeInsurance.count({ where: { companyId } }),
+    EmployeeTaxDeclaration: await prisma.employeeTaxDeclaration.count({ where: { companyId } }),
+    SalaryRevisionHistory: await prisma.salaryRevisionHistory.count({ where: { companyId } }),
+    SupportTicket: await prisma.supportTicket.count({ where: { companyId } }),
+    Survey: await prisma.survey.count({ where: { companyId } }),
+    SurveyResponse: await prisma.surveyResponse.count({ where: { survey: { companyId } } }),
+    Message: await prisma.message.count({ where: { conversation: { companyId } } }),
+    Schedule: await prisma.schedule.count({ where: { companyId } }),
+    ShiftSwapRequest: await prisma.shiftSwapRequest.count({ where: { companyId } }),
+    AttendanceCorrection: await prisma.attendanceCorrection.count({ where: { employee: { companyId } } }),
+    PerformanceCycle: await prisma.performanceCycle.count({ where: { companyId } }),
+    Notification: await prisma.notification.count({ where: { companyId } }),
+    EmailTemplate: await prisma.emailTemplate.count({ where: { companyId } }),
+    OnboardingTemplate: await prisma.onboardingTemplate.count({ where: { companyId } }),
+    AuditLog: await prisma.auditLog.count({ where: { companyId } }),
+    Marquee: await prisma.marquee.count({ where: { companyId } }),
   };
 
   console.log('\n════════════════════════════════════════════════════════════');
   console.log('  SEEDED MODEL COUNTS (per company)');
   console.table(counts);
-  console.log('  Demo logins: owner ZN-001 / HR head ZN-003 / branch heads ZN-002, ZN-004, ZN-005 —');
-  console.log('  password Test@12345 (no-email guard: loginUsername "guard001" / ZN-024, same password).');
-  console.log('  Re-running is safe: every step is an upsert or find-first-then-create.');
+  console.log('  ── DEMO LOGINS (password Test@12345 for every account below) ──');
+  console.log('   Platform (SaaS owner portal) : superadmin@globizhr.com → /platform-admin');
+  console.log(`   Owner / Director             : zn-001.demo@znsynergies.test (code ZN-001)`);
+  console.log(`   HR Head                      : zn-003.demo@znsynergies.test (code ZN-003)`);
+  console.log(`   Branch managers              : zn-002 / zn-004 / zn-005 .demo@znsynergies.test`);
+  console.log(`   Finance                      : zn-007.demo@znsynergies.test   Payroll/HR ops: zn-006.demo@...`);
+  console.log(`   Any employee                 : zn-0XX.demo@znsynergies.test or just the code (ZN-025)`);
+  console.log('   No-email guard               : loginUsername "zn-guard001" (ZN-024)');
+  console.log('   Full credential sheet        : CREDENTIALS.md at the repository root.');
+  console.log('   Re-running is safe: every step is an upsert or find-first-then-create.');
   console.log('════════════════════════════════════════════════════════════');
 }
 

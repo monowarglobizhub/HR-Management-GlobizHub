@@ -310,6 +310,15 @@ export const payrollApi = {
     return res.data as { updated: number; skipped: string[] };
   },
 
+  // Detailed payroll rows as JSON (Reports → Payroll details view) — the
+  // same computation the Excel workbook carries, plus column totals.
+  getDetailedReport: async (month: number, year: number) => {
+    const res = await api.get("/payroll/detailed-report", {
+      params: { month, year },
+    });
+    return res.data;
+  },
+
   // Detailed payroll workbook (per-employee earnings/deductions, Excel)
   getDetailedReportXlsx: async (month: number, year: number) => {
     const res = await api.get("/payroll/detailed-report-xlsx", {

@@ -1205,6 +1205,29 @@ async function seedDemoCompany() {
   }
   console.log(`  Payroll history ...... ensured (previous month ${prevMonth}/${prevYear}, PAID — ${payrollCreated} newly created for payslips & reports)`);
 
+  // Payroll console run history for the paid month (PayrollBatchRun)
+  const existingRun = await prisma.payrollBatchRun.findFirst({
+    where: { companyId: company.id, month: prevMonth, year: prevYear },
+  });
+  if (!existingRun) {
+    await prisma.payrollBatchRun.create({
+      data: {
+        companyId: company.id,
+        month: prevMonth,
+        year: prevYear,
+        status: 'COMPLETED',
+        totalEmployees: paidEmpRows.length,
+        processedCount: paidEmpRows.length,
+        successCount: paidEmpRows.length,
+        skippedCount: 0,
+        startedAt: new Date(prevYear, prevMonth - 1, 28, 10, 0),
+        completedAt: new Date(prevYear, prevMonth - 1, 28, 10, 30),
+        createdById: processedBy,
+      },
+    });
+    console.log('  Payroll batch run .... ensured (COMPLETED console run for the paid month)');
+  }
+
   // ── 17. Assets + assignments ────────────────────────────────────────────
   const ASSETS = [
     { tag: 'GZ-AST-001', name: 'Dell XPS 15 Laptop', brand: 'Dell', model: 'XPS 15 9530', cost: 165000, status: 'ASSIGNED' },

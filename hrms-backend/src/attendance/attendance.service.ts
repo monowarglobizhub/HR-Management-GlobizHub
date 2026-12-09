@@ -2224,6 +2224,7 @@ export class AttendanceService {
     query: {
       date?: string;
       departmentId?: string;
+      branchId?: string;
       status?: string;
       search?: string;
     },
@@ -2235,15 +2236,25 @@ export class AttendanceService {
       targetRef,
     );
 
-    // Fetch active employees
+    // Fetch active employees. Branch scope matches employees assigned to the
+    // branch directly OR via their department's branch (both layouts exist).
     const employees = await this.prisma.employee.findMany({
       where: {
         companyId,
         employmentStatus: { not: 'TERMINATED' },
         ...(query.departmentId ? { departmentId: query.departmentId } : {}),
+        ...(query.branchId
+          ? {
+              OR: [
+                { branchId: query.branchId },
+                { department: { branchId: query.branchId } },
+              ],
+            }
+          : {}),
       },
       include: {
         // v3.9.9: branch context for the branch column in the register
+        branch: { select: { id: true, name: true } },
         department: {
           select: { id: true, name: true, branch: { select: { id: true, name: true } } },
         },
@@ -2376,8 +2387,10 @@ export class AttendanceService {
         role: emp.role,
         department: emp.department?.name || 'Unassigned',
         departmentId: emp.departmentId,
-        branch: emp.department?.branch?.name || null,
-        branchId: emp.department?.branch?.id || null,
+        // Employees carry their own branch assignment in the newer org model;
+        // fall back to the department's branch for legacy setups.
+        branch: emp.branch?.name || emp.department?.branch?.name || null,
+        branchId: emp.branchId || emp.department?.branch?.id || null,
         designation: emp.designation?.name || emp.role,
         date: targetDate.toISOString().split('T')[0],
         checkInTime: att?.checkInTime || null,
@@ -2469,6 +2482,7 @@ export class AttendanceService {
     query: {
       date?: string;
       departmentId?: string;
+      branchId?: string;
       status?: string;
       search?: string;
     },
@@ -2735,6 +2749,258 @@ export class AttendanceService {
           escapeCsv(r.lateCount),
           escapeCsv(r.totalLateMinutes),
           escapeCsv(r.habitualLate ? 'YES' : 'NO'),
+        ].join(','),
+      );
+    }
+
+    return '\uFEFF' + csvRows.join('\r\n');
+  }
+
+  // ==========================================
+  // ATTENDANCE DETAIL REPORT (monthly, per-day punches — Reports page)
+  // CEO req, Dec 2026: the reports-page attendance view must show clock-in /
+  // clock-out and every punch detail, not just aggregates. One flat row per
+  // attendance day in the tenant timezone, shift-aware, with multi-punch
+  // sessions attached.
+  // ==========================================
+
+  async getCompanyAttendanceDetail(
+    companyId: string,
+    query: {
+      month?: number;
+      year?: number;
+      branchId?: string;
+      departmentId?: string;
+      status?: string;
+      search?: string;
+    },
+  ) {
+    const timeZone = await this.getCompanyTimeZone(companyId);
+
+    // Defaults: the current calendar month in the tenant timezone
+    let defaultYear: number;
+    let defaultMonth: number;
+    try {
+      const fmt = new Intl.DateTimeFormat('en-CA', {
+        timeZone,
+        year: 'numeric',
+        month: '2-digit',
+      });
+      const [yStr, mStr] = fmt.format(new Date()).split('-');
+      defaultYear = Number(yStr);
+      defaultMonth = Number(mStr);
+    } catch {
+      defaultYear = new Date().getUTCFullYear();
+      defaultMonth = new Date().getUTCMonth() + 1;
+    }
+
+    const targetMonth = query.month ?? defaultMonth;
+    const targetYear = query.year ?? defaultYear;
+    if (
+      !Number.isInteger(targetMonth) ||
+      targetMonth < 1 ||
+      targetMonth > 12
+    ) {
+      throw new BadRequestException('month must be an integer between 1 and 12.');
+    }
+    if (
+      !Number.isInteger(targetYear) ||
+      targetYear < 2000 ||
+      targetYear > 2100
+    ) {
+      throw new BadRequestException('year must be a sensible 4-digit year.');
+    }
+
+    // Tenant-timezone bounds of the requested month (same as getLateReport)
+    const { startOfDay: monthStart } = this.getTenantDayBounds(
+      timeZone,
+      new Date(Date.UTC(targetYear, targetMonth - 1, 1)),
+    );
+    const { startOfDay: nextMonthStart } = this.getTenantDayBounds(
+      timeZone,
+      new Date(Date.UTC(targetYear, targetMonth, 1)),
+    );
+    const monthEnd = new Date(nextMonthStart.getTime() - 1);
+
+    const records = await this.prisma.attendance.findMany({
+      where: {
+        companyId,
+        date: { gte: monthStart, lte: monthEnd },
+        ...(query.branchId
+          ? {
+              employee: {
+                OR: [
+                  { branchId: query.branchId },
+                  { department: { branchId: query.branchId } },
+                ],
+              },
+            }
+          : {}),
+        ...(query.departmentId ? { employee: { departmentId: query.departmentId } } : {}),
+      },
+      include: {
+        shift: true,
+        sessions: { orderBy: { sessionIndex: 'asc' } },
+        employee: {
+          select: {
+            id: true,
+            firstName: true,
+            lastName: true,
+            employeeCode: true,
+            branch: { select: { id: true, name: true } },
+            designation: { select: { name: true } },
+            department: {
+              select: { name: true, branch: { select: { name: true } } },
+            },
+          },
+        },
+      },
+      orderBy: [{ date: 'asc' }, { employee: { firstName: 'asc' } }],
+    });
+
+    let rows = records.map((rec) => {
+      const emp = rec.employee;
+      return {
+        id: rec.id,
+        employeeId: emp?.id || rec.employeeId,
+        employeeCode: emp?.employeeCode || rec.employeeId.slice(0, 8),
+        name: emp ? `${emp.firstName} ${emp.lastName}`.trim() : 'Unknown',
+        department: emp?.department?.name || 'Unassigned',
+        branch: emp?.branch?.name || emp?.department?.branch?.name || 'Unassigned',
+        designation: emp?.designation?.name || 'Unassigned',
+        date: this.formatTenantDate(rec.date, timeZone),
+        checkInTime: rec.checkInTime
+          ? this.formatTenantTime(rec.checkInTime, timeZone)
+          : null,
+        checkOutTime: rec.checkOutTime
+          ? this.formatTenantTime(rec.checkOutTime, timeZone)
+          : null,
+        shiftName: rec.shift?.name || 'Standard',
+        status: rec.status,
+        workingHours: rec.workingHours ?? 0,
+        overtimeHours: rec.overtimeHours ?? 0,
+        isLate: rec.isLate,
+        lateMinutes: rec.lateMinutes ?? null,
+        isHalfDay: rec.isHalfDay,
+        verificationMethod: rec.verificationMethod || 'NONE',
+        fieldApprovalStatus: rec.fieldApprovalStatus || 'NOT_REQUIRED',
+        deputationPoint: rec.deputationPoint || null,
+        clockInAddress: rec.clockInAddress || null,
+        // Multi-punch detail (reissued / proxy punches live here)
+        sessions: rec.sessions.map((s) => ({
+          sessionIndex: s.sessionIndex,
+          checkInTime: s.checkInTime
+            ? this.formatTenantTime(s.checkInTime, timeZone)
+            : null,
+          checkOutTime: s.checkOutTime
+            ? this.formatTenantTime(s.checkOutTime, timeZone)
+            : null,
+          workingHours: s.workingHours ?? 0,
+          verificationMethod: s.verificationMethod || 'NONE',
+        })),
+      };
+    });
+
+    if (query.status && query.status !== 'ALL') {
+      rows = rows.filter((r) => r.status === query.status);
+    }
+    if (query.search) {
+      const q = query.search.toLowerCase();
+      rows = rows.filter(
+        (r) =>
+          r.name.toLowerCase().includes(q) ||
+          r.employeeCode.toLowerCase().includes(q) ||
+          r.department.toLowerCase().includes(q),
+      );
+    }
+
+    return {
+      month: targetMonth,
+      year: targetYear,
+      rows,
+      summary: {
+        employees: new Set(rows.map((r) => r.employeeId)).size,
+        totalDays: rows.length,
+        present: rows.filter(
+          (r) =>
+            r.status === 'PRESENT' ||
+            r.status === 'LATE' ||
+            r.status === 'PROXY_SHIFT_SWAP',
+        ).length,
+        late: rows.filter((r) => r.isLate || r.status === 'LATE').length,
+        halfDay: rows.filter((r) => r.status === 'HALF_DAY' || r.isHalfDay)
+          .length,
+        absent: rows.filter((r) => r.status === 'ABSENT').length,
+        onLeave: rows.filter((r) => r.status === 'ON_LEAVE').length,
+        totalHours: Number(
+          rows.reduce((sum, r) => sum + (r.workingHours || 0), 0).toFixed(1),
+        ),
+        totalOvertime: Number(
+          rows.reduce((sum, r) => sum + (r.overtimeHours || 0), 0).toFixed(1),
+        ),
+      },
+    };
+  }
+
+  /** CSV export of the monthly attendance detail report (UTF-8 BOM). */
+  async exportCompanyAttendanceDetailCsv(
+    companyId: string,
+    query: {
+      month?: number;
+      year?: number;
+      branchId?: string;
+      departmentId?: string;
+      status?: string;
+      search?: string;
+    },
+  ): Promise<string> {
+    const report = await this.getCompanyAttendanceDetail(companyId, query);
+
+    const headers = [
+      'Date',
+      'Employee Code',
+      'Employee Name',
+      'Department',
+      'Branch',
+      'Designation',
+      'Shift',
+      'Status',
+      'Clock In',
+      'Clock Out',
+      'Working Hours',
+      'Overtime Hours',
+      'Late Minutes',
+      'Half Day',
+      'Verification',
+      'OD / Deputation Point',
+    ];
+
+    const escapeCsv = (val: any) => {
+      if (val === null || val === undefined) return '""';
+      const str = String(val).replace(/"/g, '""');
+      return `"${str}"`;
+    };
+
+    const csvRows = [headers.map(escapeCsv).join(',')];
+    for (const r of report.rows) {
+      csvRows.push(
+        [
+          escapeCsv(r.date),
+          escapeCsv(r.employeeCode),
+          escapeCsv(r.name),
+          escapeCsv(r.department),
+          escapeCsv(r.branch),
+          escapeCsv(r.designation),
+          escapeCsv(r.shiftName),
+          escapeCsv(r.status),
+          escapeCsv(r.checkInTime || '--:--'),
+          escapeCsv(r.checkOutTime || '--:--'),
+          escapeCsv(r.workingHours),
+          escapeCsv(r.overtimeHours),
+          escapeCsv(r.lateMinutes ?? ''),
+          escapeCsv(r.isHalfDay ? 'YES' : 'NO'),
+          escapeCsv(r.verificationMethod),
+          escapeCsv(r.deputationPoint || ''),
         ].join(','),
       );
     }

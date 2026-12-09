@@ -309,6 +309,92 @@ export class PayrollDetailedReportXlsxService {
     month: number,
     year: number,
   ): Promise<Buffer> {
+    const { company, rows } = await this.loadDetailedPayrollRows(
+      companyId,
+      month,
+      year,
+    );
+
+    if (!rows || rows.length === 0) {
+      throw new NotFoundException(
+        `No payroll records found for ${month}/${year}. Please process payroll first.`,
+      );
+    }
+
+    const companyState = (company?.state || 'TAMIL NADU').toUpperCase().trim();
+    const monthLabel = (MONTH_NAMES[month - 1] || String(month)).toUpperCase();
+
+    // ---- Sheet 1: Detailed Payroll ----
+    const workbook = new ExcelJS.Workbook();
+    workbook.creator = 'HRMS';
+    const sheet = workbook.addWorksheet('Detailed Payroll', {
+      pageSetup: { orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0 },
+    });
+
+    const companyName = (company?.name || 'COMPANY').trim().toUpperCase();
+    this.writeSheetHeader(sheet, companyName, monthLabel, year);
+    this.writeDataRows(sheet, rows);
+    this.writeTotalsRow(sheet, rows);
+
+    // ---- Sheet 2: Statutory Summary (challan-ready) ----
+    this.writeStatutorySummarySheet(workbook, rows, companyName, monthLabel, year, companyState, month);
+
+    const buffer = await workbook.xlsx.writeBuffer();
+    return Buffer.from(buffer as ArrayBuffer);
+  }
+
+  /**
+   * JSON view of the Detailed Payroll Report (Reports → Payroll details) —
+   * the exact same rows the Excel workbook carries, plus column totals, so
+   * the reports page can render the detail table without duplicating the
+   * statutory fallback logic.
+   */
+  async getDetailedPayrollRows(
+    companyId: string,
+    month: number,
+    year: number,
+  ): Promise<{
+    month: number;
+    year: number;
+    rows: DetailedRow[];
+    summary: Record<string, number>;
+  }> {
+    const { rows } = await this.loadDetailedPayrollRows(companyId, month, year);
+    const sum = (pick: (r: DetailedRow) => number): number =>
+      Number(rows.reduce((acc, r) => acc + (pick(r) || 0), 0).toFixed(2));
+    return {
+      month,
+      year,
+      rows,
+      summary: {
+        employees: rows.length,
+        gross: sum((r) => r.gross),
+        netPay: sum((r) => r.netPay),
+        pfEe: sum((r) => r.pfEe ?? 0),
+        eps: sum((r) => r.eps ?? 0),
+        pfEr: sum((r) => r.pfEr ?? 0),
+        esiEe: sum((r) => r.esiEe ?? 0),
+        esiEr: sum((r) => r.esiEr ?? 0),
+        profTax: sum((r) => r.profTax),
+        tds: sum((r) => r.tds),
+        totalDeductions: sum((r) => r.totalDeductions),
+      },
+    };
+  }
+
+  /** Shared loader: company header + computed DetailedRow list. */
+  private async loadDetailedPayrollRows(
+    companyId: string,
+    month: number,
+    year: number,
+  ): Promise<{
+    company: {
+      name?: string | null;
+      state?: string | null;
+      city?: string | null;
+    } | null;
+    rows: DetailedRow[];
+  }> {
     const [company, records] = await Promise.all([
       this.prisma.company.findUnique({
         where: { id: companyId },
@@ -356,14 +442,7 @@ export class PayrollDetailedReportXlsxService {
       }),
     ]);
 
-    if (!records || records.length === 0) {
-      throw new NotFoundException(
-        `No payroll records found for ${month}/${year}. Please process payroll first.`,
-      );
-    }
-
     const companyState = (company?.state || 'TAMIL NADU').toUpperCase().trim();
-    const monthLabel = (MONTH_NAMES[month - 1] || String(month)).toUpperCase();
 
     const rows: DetailedRow[] = [];
     for (const record of records as unknown as PayrollRecordRowData[]) {
@@ -375,23 +454,7 @@ export class PayrollDetailedReportXlsxService {
       );
     }
 
-    // ---- Sheet 1: Detailed Payroll ----
-    const workbook = new ExcelJS.Workbook();
-    workbook.creator = 'HRMS';
-    const sheet = workbook.addWorksheet('Detailed Payroll', {
-      pageSetup: { orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0 },
-    });
-
-    const companyName = (company?.name || 'COMPANY').trim().toUpperCase();
-    this.writeSheetHeader(sheet, companyName, monthLabel, year);
-    this.writeDataRows(sheet, rows);
-    this.writeTotalsRow(sheet, rows);
-
-    // ---- Sheet 2: Statutory Summary (challan-ready) ----
-    this.writeStatutorySummarySheet(workbook, rows, companyName, monthLabel, year, companyState, month);
-
-    const buffer = await workbook.xlsx.writeBuffer();
-    return Buffer.from(buffer as ArrayBuffer);
+    return { company, rows };
   }
 
   // ============================================================

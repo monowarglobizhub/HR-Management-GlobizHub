@@ -19,11 +19,11 @@ done
 
 if [ ! -d generated/prisma ] || [ ! -f generated/prisma/client.js ]; then
   echo "[be] generating prisma client..."
-  npx prisma generate || bunx prisma generate
+  npx prisma generate
 fi
 
 echo "[be] syncing database schema (db push)..."
-npx prisma db push --accept-data-loss --skip-generate || bunx prisma db push --accept-data-loss --skip-generate || echo "[be] WARN: db push failed"
+npx prisma db push --accept-data-loss --skip-generate || echo "[be] WARN: db push failed"
 
 if [ ! -f dist/src/main.js ]; then
   echo "[be] building backend (first boot)..."
