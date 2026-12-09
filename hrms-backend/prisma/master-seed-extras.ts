@@ -370,10 +370,16 @@ async function seedRecruitmentDeep(ctx: ExtrasContext): Promise<void> {
   for (const j of EXTRA_JOBS) {
     const existing = await prisma.jobRequisition.findFirst({ where: { companyId, jobCode: j.jobCode } });
     if (existing) continue;
+    const deptId = deptIds[j.dept];
+    const designationId = designationIds[j.desig];
+    if (!deptId || !designationId) {
+      console.warn(`  ! Skipping requisition ${j.jobCode} — department "${j.dept}" or designation "${j.desig}" not found`);
+      continue;
+    }
     await prisma.jobRequisition.create({
       data: {
         companyId, jobCode: j.jobCode, title: j.title,
-        departmentId: deptIds[j.dept], designationId: designationIds[j.desig],
+        departmentId: deptId, designationId: designationId,
         location: j.loc, workplaceType: 'ON_SITE', employmentType: 'FULL_TIME',
         openings: j.openings,
         description: `${j.title} — ZN Synergies Pvt Ltd. Field-facing role with weekly targets.`,
@@ -411,27 +417,48 @@ async function seedRecruitmentDeep(ctx: ExtrasContext): Promise<void> {
       appIdByNumber[a.number] = existing.id;
       continue;
     }
-    const app = await prisma.application.create({
-      data: {
-        companyId,
-        jobRequisitionId: jobByCode[a.job],
-        candidateId: candidateIds[a.email],
-        applicationNumber: a.number,
-        status: a.status,
-        employeeId: a.status === 'HIRED' ? employeeIds['ZN-025'] : null,
-        coverLetter: 'Master demo seed application.',
-      },
-    });
-    appIdByNumber[a.number] = app.id;
-    await prisma.candidateActivity.create({
-      data: {
-        companyId, applicationId: app.id,
-        type: 'APPLICATION_CREATED' as CandidateActivityType,
-        title: 'Application received',
-        performedById: null,
-        metadata: { source: 'GLOBIZHUB_CAREERS', seed: 'master-seed-extras' },
-      },
-    });
+    const requisitionId = jobByCode[a.job];
+    const candidateId = candidateIds[a.email];
+    if (!requisitionId || !candidateId) {
+      console.warn(
+        `  ! Skipping application ${a.number} — requisition ${a.job} or candidate ${a.email} not found`,
+      );
+      continue;
+    }
+    try {
+      const app = await prisma.application.create({
+        data: {
+          // Relation-connect form — accepted by every schema variant. Passing
+          // the raw companyId/candidateId/jobRequisitionId scalars breaks on
+          // deployments whose generated client predates the Application scalar
+          // FKs (PrismaClientValidationError: "Argument `company` is missing").
+          company: { connect: { id: companyId } },
+          jobRequisition: { connect: { id: requisitionId } },
+          candidate: { connect: { id: candidateId } },
+          applicationNumber: a.number,
+          status: a.status,
+          // Omitted relation = null FK (the HIRED application links to ZN-025)
+          ...(a.status === 'HIRED' && employeeIds['ZN-025']
+            ? { employee: { connect: { id: employeeIds['ZN-025'] } } }
+            : {}),
+          coverLetter: 'Master demo seed application.',
+        },
+      });
+      appIdByNumber[a.number] = app.id;
+      await prisma.candidateActivity.create({
+        data: {
+          companyId, applicationId: app.id,
+          type: 'APPLICATION_CREATED' as CandidateActivityType,
+          title: 'Application received',
+          performedById: null,
+          metadata: { source: 'GLOBIZHUB_CAREERS', seed: 'master-seed-extras' },
+        },
+      });
+    } catch (err) {
+      console.warn(
+        `  ! Application ${a.number} not seeded: ${(err as Error).message.split('\n')[0]}`,
+      );
+    }
   }
   console.log(`  Applications ......... ensured (${APPS.length} more across all stages incl. 1 HIRED → ZN-025)`);
 

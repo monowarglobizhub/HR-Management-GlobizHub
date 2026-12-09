@@ -163,7 +163,7 @@ const TOP_LABELS: Record<number, string> = {
   [COL.unpaidLeaves]: 'Unpaid Leaves (LOP)',
 };
 
-interface DetailedRow {
+export interface DetailedRow {
   employeeCode: string | null;
   name: string;
   department: string;
