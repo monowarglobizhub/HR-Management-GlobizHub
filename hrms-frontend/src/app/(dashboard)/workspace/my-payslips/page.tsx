@@ -85,7 +85,7 @@ export default function EmployeePayslipPage() {
       // v3.9.8 branding: prefer the (signed) payload logo, else the settings one
       const logoDataUrl =
         (await loadLogoDataUrl(payslip.company?.settings?.companyLogo)) ?? branding.logoDataUrl;
-      const doc = generatePayslipPdf({
+      const doc = await generatePayslipPdf({
         month: payslip.month,
         year: payslip.year,
         employeeName: `${emp.firstName || ""} ${emp.lastName || ""}`.trim() || "Employee",

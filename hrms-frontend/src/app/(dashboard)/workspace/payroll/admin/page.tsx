@@ -7,6 +7,7 @@ import Link from "next/link";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import axios from "axios";
 import { payrollApi } from "@/lib/api/payroll";
+import { financeApi } from "@/lib/api/finance";
 import {
   Calculator,
   Calendar as CalendarIcon,
@@ -29,6 +30,7 @@ import {
   Check,
   X,
   Gift,
+  Landmark,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -258,7 +260,7 @@ export default function HRPayrollDashboard() {
     // v3.9.8 branding: signed payload logo, else the Settings → Branding one
     const logoDataUrl =
       (await loadLogoDataUrl(payslip.company?.settings?.companyLogo)) ?? branding.logoDataUrl;
-    const doc = generatePayslipPdf({
+    const doc = await generatePayslipPdf({
       month: payslip.month,
       year: payslip.year,
       employeeName: `${emp.firstName || ""} ${emp.lastName || ""}`.trim() || "Employee",
@@ -692,7 +694,7 @@ export default function HRPayrollDashboard() {
             <Button
               variant="outline"
               className="h-9 text-slate-700 border-slate-200 hover:border-emerald-300 hover:bg-emerald-50/50 text-xs font-semibold cursor-pointer"
-              onClick={() => {
+              onClick={async () => {
                 const rows = (payrolls || []).map((p: any) => [
                   `${p.employee?.firstName || ""} ${p.employee?.lastName || ""}`.trim(),
                   p.employee?.employeeCode || "—",
@@ -705,7 +707,7 @@ export default function HRPayrollDashboard() {
                   alert("No payroll records found for this period. Please process payroll first.");
                   return;
                 }
-                const doc = generateTablePdf({
+                const doc = await generateTablePdf({
                   title: "Monthly Salary Sheet (ECR)",
                   orgName: payrolls?.[0]?.company?.name || "",
                   subtitle: `Month: ${selectedMonth} ${selectedYear}`,
@@ -801,6 +803,48 @@ export default function HRPayrollDashboard() {
             >
               <FileSpreadsheet className="w-3.5 h-3.5 mr-1.5 text-emerald-600" /> Register (Excel)
             </Button>
+
+            {/* v3.21.0: 4-SHEET PAYROLL REGISTER (EXCEL) — corporate template */}
+            <Button
+              variant="outline"
+              className="h-9 text-slate-700 border-slate-200 hover:border-emerald-300 hover:bg-emerald-50/50 text-xs font-semibold cursor-pointer"
+              onClick={async () => {
+                try {
+                  const res = await financeApi.getRegister4SheetXlsx(Number(selectedMonth), Number(selectedYear));
+                  const url = window.URL.createObjectURL(new Blob([res.data], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }));
+                  const link = document.createElement("a");
+                  const monthName = MONTH_LABELS[Number(selectedMonth) - 1] || selectedMonth;
+                  link.href = url;
+                  link.setAttribute("download", `Payroll_Register_4Sheet_${monthName}_${selectedYear}.xlsx`);
+                  document.body.appendChild(link);
+                  link.click();
+                  link.remove();
+                  window.URL.revokeObjectURL(url);
+                } catch (err: any) {
+                  let msg = "No payroll records found for this period. Please process payroll first.";
+                  if (err.response?.data instanceof Blob) {
+                    try {
+                      const text = await err.response.data.text();
+                      const parsed = JSON.parse(text);
+                      if (parsed.message) msg = parsed.message;
+                    } catch {}
+                  } else if (err.response?.data?.message) {
+                    msg = err.response.data.message;
+                  }
+                  alert(msg);
+                }
+              }}
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5 mr-1.5 text-emerald-600" /> Register (4-Sheet)
+            </Button>
+
+            {/* v3.21.0: FINANCE DASHBOARD — employer cost, bonuses & registers */}
+            <Link
+              href="/workspace/finance"
+              className="inline-flex h-9 items-center justify-center rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 shadow-xs hover:bg-slate-50"
+            >
+              <Landmark className="w-3.5 h-3.5 mr-1.5 text-indigo-600" /> Finance Dashboard
+            </Link>
 
             {/* ACCOUNTING JOURNAL VOUCHER (JV) EXPORT */}
             <Button

@@ -1,4 +1,4 @@
-import { IsString, IsEmail, IsOptional, IsEnum, IsBoolean, IsArray } from 'class-validator';
+import { IsString, IsEmail, IsOptional, IsEnum, IsBoolean, IsArray, IsIn, IsInt, Min, Max } from 'class-validator';
 import { EmployeeRole } from '../../../generated/prisma/client'; // Import the strict enum from Prisma!
 
 export class UpdateEmployeeDto {
@@ -98,6 +98,22 @@ export class UpdateEmployeeDto {
   @IsOptional()
   @IsBoolean()
   isFieldStaff?: boolean;
+
+  // ── v3.23.0 — employee journey (join → probation → confirmed) ─────────────
+  @IsOptional()
+  @IsIn(['FULL_TIME', 'PART_TIME', 'INTERN', 'CONTRACT'])
+  employmentType?: string;
+
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(36)
+  probationMonths?: number;
+
+  /** ISO date — set when the employee is confirmed; '' / null clears. */
+  @IsOptional()
+  @IsString()
+  confirmationDate?: string | null;
 
   // Branch-first permissions: [] = unrestricted; otherwise only these branches
   @IsOptional()

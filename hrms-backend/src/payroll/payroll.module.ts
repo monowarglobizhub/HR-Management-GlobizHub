@@ -2,8 +2,10 @@ import { Module } from '@nestjs/common';
 import { PayrollService } from './payroll.service';
 import { PayrollController } from './payroll.controller';
 import { PayrollRegisterXlsxService } from './payroll-register-xlsx.service';
+import { PayrollRegister4SheetService } from './payroll-register-4sheet.service';
 import { PayrollDetailedReportXlsxService } from './payroll-detailed-report-xlsx.service';
 import { PayrollChallanXlsxService } from './payroll-challan-xlsx.service';
+import { WageRegisterXxviiService } from './wage-register-xxvii.service';
 import { GratuityService } from './gratuity.service';
 import { PrismaModule } from '../prisma/prisma.module';
 import { S3Module } from '../s3/s3.module';
@@ -49,8 +51,10 @@ try {
   providers: [
     PayrollService,
     PayrollRegisterXlsxService,
+    PayrollRegister4SheetService,
     PayrollDetailedReportXlsxService,
     PayrollChallanXlsxService,
+    WageRegisterXxviiService,
     GratuityService,
     Form16GeneratorService,
     PayrollJvService,

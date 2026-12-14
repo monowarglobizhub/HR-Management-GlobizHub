@@ -21,11 +21,16 @@ export interface RouteRule {
   /** Pathname prefix, e.g. "/workspace/leave/admin" (longest prefix wins) */
   prefix: string;
   /**
-   * Sidebar module key required. Non-admins additionally pass when their
-   * designation/sidebar config includes this key (mirrors Sidebar logic).
+   * Sidebar module key required. For NON-adminOnly rules, non-admins
+   * additionally pass when their designation/sidebar config includes this
+   * key (mirrors Sidebar logic). adminOnly rules ignore it for access
+   * purposes (v3.21.0) — it is only used for the blocked-screen label.
    */
   moduleKey?: string;
-  /** Admins = SUPER_ADMIN / OWNER / HR_HEAD. Non-admins need moduleKey (above). */
+  /**
+   * Admins = SUPER_ADMIN / OWNER / HR_HEAD. Non-admins are ALWAYS denied
+   * (v3.21.0: designation-level grants do not open admin-only routes).
+   */
   adminOnly?: boolean;
   /** Plan entitlement key — denied with an "upgrade" reason when not in plan */
   planModuleKey?: string;
@@ -42,6 +47,13 @@ export const WORKSPACE_ROUTE_RULES: RouteRule[] = [
 
   // ----- Workspace console pages -----
   { prefix: "/workspace/reports", adminOnly: true, moduleKey: "reports", planModuleKey: "reports" },
+  // v3.21.0: Finance dashboard — admin/HR cost, bonus & register console.
+  // Rides on the "payroll" plan entitlement: all finance APIs are /payroll/*
+  // and are backend-enforced under the "payroll" module (ROUTE_MODULE_MAP),
+  // so the UI gate must match or plans with reports ON + payroll OFF would
+  // open a page whose every call 403s. No moduleKey (admin-only access is
+  // enforced strictly by role in resolveRouteAccess).
+  { prefix: "/workspace/finance", adminOnly: true, planModuleKey: "payroll" },
   { prefix: "/workspace/surveys", planModuleKey: "surveys" },
   { prefix: "/workspace/onboarding", moduleKey: "onboarding", planModuleKey: "onboarding" },
   { prefix: "/workspace/recruitment", moduleKey: "recruitment", planModuleKey: "recruitment" },
@@ -163,15 +175,16 @@ export function resolveRouteAccess(
     : true;
 
   if (rule.adminOnly && !ctx.isAdminOrHR) {
-    // Designation-level override: non-admins may still pass when their
-    // sidebar config explicitly grants the module (mirrors the Sidebar)
-    if (!rule.moduleKey || !ctx.sidebarModuleKeys.includes(rule.moduleKey)) {
-      return {
-        allowed: false,
-        reason: "role",
-        moduleLabel: moduleLabel(rule.moduleKey),
-      };
-    }
+    // v3.21.0 security fix: admin-only routes no longer honour the
+    // designation-level sidebar override. A designation whose config happens
+    // to include the module key (e.g. "reports") previously passed this check
+    // and could open admin-only consoles by typing the URL. Admin-only means
+    // admin-only — only ctx.isAdminOrHR gets through.
+    return {
+      allowed: false,
+      reason: "role",
+      moduleLabel: moduleLabel(rule.moduleKey),
+    };
   }
 
   if (!rule.adminOnly && rule.moduleKey && !hasModule) {

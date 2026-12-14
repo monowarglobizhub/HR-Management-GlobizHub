@@ -58,6 +58,13 @@ export interface CompanySettings {
   payCycleEndDay?: number;
   nightShiftAllowanceRate?: number;
   fieldStaffUnrestricted?: boolean;
+  // Break policy (v3.19.0) — daily is the base allowance; weekly/monthly are
+  // optional separate caps (null = no cap). Enforcement: WARN flags exceeded
+  // breaks, BLOCK refuses break-start once a cap is exceeded.
+  breakAllowanceDailyMinutes?: number | null;
+  breakAllowanceWeeklyMinutes?: number | null;
+  breakAllowanceMonthlyMinutes?: number | null;
+  breakEnforcement?: "WARN" | "BLOCK";
 }
 
 export const settingsApi = {

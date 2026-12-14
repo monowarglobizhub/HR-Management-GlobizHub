@@ -47,6 +47,69 @@ export interface CtcBreakdown {
     totalDeductions: number;
   };
   netTakeHome: number;
+  /** Code on Wages 2019 §7 "50% of remuneration" wage-split validation. */
+  wageSplit: WageSplitValidation;
+}
+
+export interface WageSplitValidationInput {
+  /** Total fixed monthly cost-to-company used as the split denominator. */
+  monthlyCtc: number;
+  basic: number;
+  da: number;
+  hra: number;
+  conveyance: number;
+  medical: number;
+  specialAllowance: number;
+  otherAllowances: number;
+}
+
+export interface WageSplitValidation {
+  /** HRA + conveyance + medical + special + other allowances (the excluded components). */
+  excludedTotal: number;
+  /** excludedTotal as a percentage of monthlyCtc, rounded to 1 decimal. */
+  excludedSharePct: number;
+  /** true when the excluded components stay within 50% of monthlyCtc. */
+  compliant: boolean;
+  /** Amount by which the excluded components exceed the 50% limit (0 when compliant). */
+  addBackToWages: number;
+}
+
+const round2 = (n: number): number => Math.round((Number(n) || 0) * 100) / 100;
+
+/**
+ * Code on Wages, 2019 — §7(3) read with §2(y) / §7(1): while computing the
+ * "wages" on which statutory levies (EPF/ESI/gratuity) are based, the
+ * prescribed allowances (HRA, conveyance, overtime, commission…) are
+ * EXCLUDED, and if such allowances exceed 50% of the total remuneration the
+ * excess must be ADDED BACK to wages. This validator flags a salary split
+ * whose excluded allowances breach that 50% rule and quantifies the
+ * add-back, so structures can be redesigned before they go live.
+ */
+export function validateWageSplit50(
+  input: WageSplitValidationInput,
+): WageSplitValidation {
+  const monthlyCtc = Math.max(0, Number(input.monthlyCtc) || 0);
+  const excludedTotal = Math.max(
+    0,
+    (Number(input.hra) || 0) +
+      (Number(input.conveyance) || 0) +
+      (Number(input.medical) || 0) +
+      (Number(input.specialAllowance) || 0) +
+      (Number(input.otherAllowances) || 0),
+  );
+  const halfLimit = monthlyCtc / 2;
+  const excludedSharePct =
+    monthlyCtc > 0
+      ? Math.round((excludedTotal / monthlyCtc) * 1000) / 10
+      : 0;
+  const addBackToWages = Math.max(0, excludedTotal - halfLimit);
+
+  return {
+    excludedTotal: round2(excludedTotal),
+    excludedSharePct: Math.max(0, excludedSharePct),
+    compliant: excludedTotal <= halfLimit,
+    addBackToWages: round2(addBackToWages),
+  };
 }
 
 export function calculateCtcBreakdown(
@@ -156,6 +219,28 @@ export function calculateCtcBreakdown(
   const totalDeductions = employeePf + professionalTax + estimatedTds;
   const netTakeHome = Math.max(0, grossSalary - totalDeductions);
 
+  // Code on Wages 2019 §7 wage-split validation — monthlyCtc is the sum of
+  // the fixed wage components plus the fixed employer PF the engine already
+  // knows (basic + DA + HRA + conveyance + medical + special + other +
+  // employer PF). No DA component is broken out in this CTC engine (0).
+  const wageSplit = validateWageSplit50({
+    monthlyCtc:
+      basicSalary +
+      hra +
+      conveyanceAllowance +
+      medicalAllowance +
+      specialAllowance +
+      otherAllowances +
+      employerPf,
+    basic: basicSalary,
+    da: 0,
+    hra,
+    conveyance: conveyanceAllowance,
+    medical: medicalAllowance,
+    specialAllowance,
+    otherAllowances,
+  });
+
   return {
     annualCTC,
     monthlyCTC,
@@ -176,5 +261,6 @@ export function calculateCtcBreakdown(
       totalDeductions,
     },
     netTakeHome,
+    wageSplit,
   };
 }

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useSearchParams } from "next/navigation";
 import { attendanceApi, adminAttendanceApi } from "@/lib/api/attendance";
@@ -71,7 +71,8 @@ import { useModulePermission } from "@/context/PermissionContext";
 import { useToast } from "@/components/ToastProvider";
 import { FieldApprovalsCard } from "@/components/dashboard/FieldApprovalsCard";
 import { useViewMode } from "@/context/ViewModeContext";
-import { StatCard, StatusChip, SectionCard, statsGrid, DataTableShell, th, td } from "@/components/ui/kit";
+import { StatCard, StatusChip, SectionCard, statsGrid, DataTableShell, th, td, btn } from "@/components/ui/kit";
+import { useBulkSelection, SelectAllCheckbox, BulkActionBar } from "@/components/ui/bulk-select";
 import { BarChart, CHART_COLORS } from "@/components/ui/charts";
 import Link from "next/link";
 
@@ -156,6 +157,43 @@ const formatTime = (dateString?: string | null) => {
   });
 };
 
+// ── Tenant timezone helpers (IST) ────────────────────────────────────────────
+// The tenant operates in Asia/Kolkata. A UTC-based `toISOString().split("T")[0]`
+// shows the previous day between 00:00–05:30 IST, so every "today" default and
+// displayed record date is derived in the tenant timezone instead.
+const TENANT_TZ = "Asia/Kolkata";
+
+/** Current instant formatted as YYYY-MM-DD in the tenant timezone (IST). */
+const getTenantToday = () =>
+  new Intl.DateTimeFormat("en-CA", {
+    timeZone: TENANT_TZ,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date());
+
+/** Record date rendered in the tenant timezone, e.g. "Fri, Dec 12". */
+const formatTenantDate = (dateString?: string | null) => {
+  if (!dateString) return "—";
+  const date = new Date(dateString);
+  if (isNaN(date.getTime())) return "—";
+  return date.toLocaleDateString("en-US", {
+    timeZone: TENANT_TZ,
+    weekday: "short",
+    month: "short",
+    day: "numeric",
+  });
+};
+
+/** Break minutes column value: 45 → "45m", 100 → "1h 40m", 0/null → "—". */
+const formatBreakMinutes = (minutes?: number | null) => {
+  const m = Math.max(0, Math.round(Number(minutes ?? 0)));
+  if (!m) return "—";
+  const h = Math.floor(m / 60);
+  const rem = m % 60;
+  return h ? (rem ? `${h}h ${rem}m` : `${h}h`) : `${m}m`;
+};
+
 export default function AttendanceHubPage() {
   const queryClient = useQueryClient();
   const { toast } = useToast();
@@ -178,9 +216,7 @@ export default function AttendanceHubPage() {
   const [activeTab, setActiveTab] = useState(isPrivileged ? "register" : "personal");
 
   // Company Register Filters
-  const [selectedDate, setSelectedDate] = useState<string>(
-    new Date().toISOString().split("T")[0]
-  );
+  const [selectedDate, setSelectedDate] = useState<string>(getTenantToday());
   const [selectedDepartment, setSelectedDepartment] = useState<string>("");
   const [selectedStatus, setSelectedStatus] = useState<string>("ALL");
   const [searchTerm, setSearchTerm] = useState<string>("");
@@ -198,9 +234,7 @@ export default function AttendanceHubPage() {
 
   // Regularization Dialog State
   const [isRegularizeOpen, setIsRegularizeOpen] = useState(false);
-  const [regularizeDate, setRegularizeDate] = useState(
-    new Date().toISOString().split("T")[0]
-  );
+  const [regularizeDate, setRegularizeDate] = useState(getTenantToday());
   const [requestedCheckIn, setRequestedCheckIn] = useState("09:00");
   const [requestedCheckOut, setRequestedCheckOut] = useState("18:00");
   const [regularizeReason, setRegularizeReason] = useState("");
@@ -655,6 +689,14 @@ export default function AttendanceHubPage() {
   const activeShiftName = activeShiftRecord?.shiftName || "selected shift";
   const activeShiftTime = activeShiftRecord?.shiftTime || null;
 
+  // ── Bulk selection (mark-all + bulk export) over the VISIBLE register rows.
+  // Keyed on employeeId (stable per employee) with a record-id fallback.
+  const visibleRegisterIds = useMemo(
+    () => filteredRecords.map((r: any) => String(r.employeeId || r.id)),
+    [filteredRecords]
+  );
+  const registerBulk = useBulkSelection(visibleRegisterIds);
+
   // Attendance % by day for the insight strip (present + late ÷ marked).
   const attendanceSeries = ((intensity?.series as any[]) || [])
     .slice(-14)
@@ -1014,9 +1056,7 @@ export default function AttendanceHubPage() {
                   <Button
                     variant="ghost"
                     size="sm"
-                    onClick={() =>
-                      setSelectedDate(new Date().toISOString().split("T")[0])
-                    }
+                    onClick={() => setSelectedDate(getTenantToday())}
                     className="text-xs text-primary font-medium"
                   >
                     Today
@@ -1128,6 +1168,16 @@ export default function AttendanceHubPage() {
                     <Table className="min-w-[1080px]">
                       <TableHeader>
                         <TableRow>
+                          <TableHead className="w-10">
+                            <SelectAllCheckbox
+                              checked={registerBulk.isAllSelected}
+                              indeterminate={
+                                registerBulk.count > 0 && !registerBulk.isAllSelected
+                              }
+                              onChange={registerBulk.toggleAll}
+                              label="Select all visible employees"
+                            />
+                          </TableHead>
                           <TableHead>Employee</TableHead>
                           <TableHead>Department & Role</TableHead>
                           <TableHead>Branch</TableHead>
@@ -1137,6 +1187,7 @@ export default function AttendanceHubPage() {
                           <TableHead>Clock Out</TableHead>
                           <TableHead>Work Hours</TableHead>
                           <TableHead>Overtime</TableHead>
+                          <TableHead>Break</TableHead>
                           <TableHead>Verification</TableHead>
                           {canEdit && <TableHead className="text-right">Actions</TableHead>}
                         </TableRow>
@@ -1151,6 +1202,23 @@ export default function AttendanceHubPage() {
                                 : "hover:bg-muted/40"
                             }
                           >
+                            {/* Bulk select */}
+                            <TableCell>
+                              <input
+                                type="checkbox"
+                                className="h-4 w-4 accent-indigo-600 cursor-pointer"
+                                checked={registerBulk.isSelected(
+                                  String(record.employeeId || record.id)
+                                )}
+                                onChange={() =>
+                                  registerBulk.toggle(
+                                    String(record.employeeId || record.id)
+                                  )
+                                }
+                                aria-label={`Select ${record.name}`}
+                              />
+                            </TableCell>
+
                             {/* Employee Info */}
                             <TableCell>
                               <div className="flex items-center gap-3">
@@ -1254,6 +1322,11 @@ export default function AttendanceHubPage() {
                                 : "--"}
                             </TableCell>
 
+                            {/* Break (total break minutes taken that day) */}
+                            <TableCell className="tabular-nums text-sm font-medium text-muted-foreground">
+                              {formatBreakMinutes(record.totalBreakMinutes ?? 0)}
+                            </TableCell>
+
                             {/* Verification Badge */}
                             <TableCell>
                               {getVerificationBadge(record.verificationMethod)}
@@ -1307,6 +1380,26 @@ export default function AttendanceHubPage() {
                 )}
               </CardContent>
             </Card>
+
+            {/* Bulk export bar — the monthly workbook endpoint
+                (GET /attendance/report-xlsx) has no employeeIds filter, so the
+                selection can't narrow the export: it streams the same workbook
+                for the current date/branch/department/status filters. */}
+            <BulkActionBar count={registerBulk.count} onClear={registerBulk.clear}>
+              <button
+                className={btn.success}
+                onClick={() => {
+                  alert(
+                    `Exporting current filtered view (${filteredRecords.length} employees)`
+                  );
+                  handleExportExcel();
+                }}
+                title="The monthly workbook endpoint has no employee filter — this exports the current filtered view"
+              >
+                <FileSpreadsheet className="h-4 w-4" />
+                Export filtered view (Excel)
+              </button>
+            </BulkActionBar>
           </TabsContent>
         )}
 
@@ -1639,6 +1732,7 @@ export default function AttendanceHubPage() {
                         <TableHead>Clock In</TableHead>
                         <TableHead>Clock Out</TableHead>
                         <TableHead className="text-right">Total Hours</TableHead>
+                        <TableHead className="text-right">Break</TableHead>
                       </TableRow>
                     </TableHeader>
                     <TableBody>
@@ -1649,14 +1743,7 @@ export default function AttendanceHubPage() {
                         return (
                           <TableRow key={record.id} className="hover:bg-muted/30">
                             <TableCell className="font-medium text-foreground text-sm">
-                              {new Date(record.date).toLocaleDateString(
-                                undefined,
-                                {
-                                  weekday: "short",
-                                  month: "short",
-                                  day: "numeric",
-                                }
-                              )}
+                              {formatTenantDate(record.date)}
                             </TableCell>
                             <TableCell>
                               <div className="text-[13px]">
@@ -1690,6 +1777,9 @@ export default function AttendanceHubPage() {
                               {record.workingHours
                                 ? `${record.workingHours} hrs`
                                 : "--"}
+                            </TableCell>
+                            <TableCell className="text-right font-medium text-muted-foreground tabular-nums text-sm">
+                              {formatBreakMinutes(record.totalBreakMinutes ?? 0)}
                             </TableCell>
                           </TableRow>
                         );

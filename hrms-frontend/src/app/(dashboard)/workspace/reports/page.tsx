@@ -567,7 +567,7 @@ function ReportsPageInner() {
           const sumLateDays = rows.reduce((a, r) => a + Number(r.lateCount || 0), 0);
           const sumLateMins = rows.reduce((a, r) => a + Number(r.totalLateMinutes || 0), 0);
           const habitual = rows.filter((r) => r.habitualLate).length;
-          const doc = generateTablePdf({
+          const doc = await generateTablePdf({
             title: "Late Arrival Report",
             orgName,
             logoDataUrl: branding.logoDataUrl,
@@ -607,7 +607,7 @@ function ReportsPageInner() {
           const leaveTypes = Array.from(
             new Set(rows.flatMap((r) => (r.byType || []).map((t) => t.leaveType))),
           );
-          const doc = generateTablePdf({
+          const doc = await generateTablePdf({
             title: "Leave Balances Report",
             orgName,
             logoDataUrl: branding.logoDataUrl,
@@ -657,7 +657,7 @@ function ReportsPageInner() {
         } else if (format === "pdf") {
           const rows = expenseReport?.rows || [];
           const total = rows.reduce((a, r) => a + Number(r.amount || 0), 0);
-          const doc = generateTablePdf({
+          const doc = await generateTablePdf({
             title: "Expenses Report",
             orgName,
             logoDataUrl: branding.logoDataUrl,
@@ -707,7 +707,7 @@ function ReportsPageInner() {
           const rows = attendanceDetail?.rows || [];
           const sum = (pick: (r: AttendanceDetailRow) => number) =>
             rows.reduce((a, r) => a + Number(pick(r) || 0), 0);
-          const doc = generateTablePdf({
+          const doc = await generateTablePdf({
             title: "Attendance Detail Report",
             orgName,
             logoDataUrl: branding.logoDataUrl,
@@ -781,7 +781,7 @@ function ReportsPageInner() {
           );
           saveBlob(new Blob([csv], { type: "text/csv;charset=utf-8" }), `${filename}.csv`);
         } else if (format === "pdf") {
-          const doc = generateTablePdf({
+          const doc = await generateTablePdf({
             title: "Detailed Payroll Report",
             orgName,
             logoDataUrl: branding.logoDataUrl,

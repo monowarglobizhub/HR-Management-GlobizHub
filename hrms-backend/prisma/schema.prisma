@@ -38,6 +38,14 @@ enum WorkerType {
   CONTRACT_LABOUR
 }
 
+/// Employment journey type (v3.23.0): drives journey phases and finance breakdowns.
+enum EmploymentType {
+  FULL_TIME
+  PART_TIME
+  INTERN
+  CONTRACT
+}
+
 enum CredentialType {
   MEDICAL_COUNCIL_REGISTRATION
   NURSING_COUNCIL_REGISTRATION
@@ -86,6 +94,9 @@ model Company {
   roles             Role[]
   settings          CompanySettings?
   attendances       Attendance[]
+  attendanceBreaks  AttendanceBreak[]
+  bonusAwards       BonusAward[]
+  gratuityPayouts   GratuityPayout[]
   leaveAllocations  LeaveAllocation[]
   leaveTransactions LeaveTransaction[]
   leaveRequests     LeaveRequest[]
@@ -243,6 +254,12 @@ model Employee {
 
   company     Company      @relation(fields: [companyId], references: [id], onDelete: Cascade)
   attendances Attendance[]
+  // v3.21.0 Break policy overrides — null falls back to CompanySettings.
+  breakAllowanceDailyMinutes   Int?
+  breakAllowanceWeeklyMinutes  Int?
+  breakAllowanceMonthlyMinutes Int?
+  attendanceBreaks AttendanceBreak[]
+  bonusAwards      BonusAward[]
   // Branches where this employee is the Branch Head (approves leaves etc.)
   managedBranches Branch[] @relation("BranchHead")
   // Outsource placements: client companies this employee is deployed to
@@ -278,6 +295,7 @@ model Employee {
   // ... rest of your relations ...
   attendanceCorrections AttendanceCorrection[]
   notifications         Notification[]
+  gratuityPayouts       GratuityPayout[]
 
   auditLogs       AuditLog[]
   salaryStructure SalaryStructure?
@@ -368,6 +386,10 @@ model Employee {
   employmentStatus EmploymentStatus @default(INVITED)
   onboardingCase   OnboardingCase?
   resignations     ResignationRequest[]
+  // v3.23.0 — employee journey: join → probation → confirmed; work type
+  employmentType   EmploymentType @default(FULL_TIME)
+  probationMonths  Int            @default(3)
+  confirmationDate DateTime?
 
   // Recruitment relations
   requestedRequisitions        ManpowerRequisition[] @relation("RequisitionRequester")
@@ -569,6 +591,15 @@ model CompanySettings {
   minimumHoursForFullDay Float  @default(8.0)
   halfDayMinHours        Float  @default(4.0)
 
+  // v3.21.0 Break policy — company defaults. Employees may override each
+  // allowance individually (Employee.breakAllowance* fields). An empty
+  // weekly/monthly allowance means "no separate cap beyond daily".
+  // breakEnforcement: "WARN" = allow but flag, "BLOCK" = refuse break start.
+  breakAllowanceDailyMinutes   Int    @default(60)
+  breakAllowanceWeeklyMinutes  Int?
+  breakAllowanceMonthlyMinutes Int?
+  breakEnforcement             String @default("WARN")
+
   // Leave Defaults (Default quotas for the company)
   defaultCasualLeaves Int @default(12)
   defaultSickLeaves   Int @default(10)
@@ -709,9 +740,79 @@ model Attendance {
   shiftDate          DateTime?
   sessions           AttendanceSession[]
 
+  // v3.21.0 Break system — total break minutes taken within this attendance
+  // day (sum of closed AttendanceBreak rows; an open break is closed on
+  // clock-out). Effective worked hours = session hours − break minutes.
+  totalBreakMinutes Int                 @default(0)
+  breaks            AttendanceBreak[]
+
   @@index([employeeId, companyId, date])
   @@index([companyId, date])
   @@index([companyId, fieldApprovalStatus])
+}
+
+// v3.21.0 Break session — a tap-to-break start/end pair inside one attendance
+// day. Only one open break per employee at a time (enforced in the service).
+model AttendanceBreak {
+  id          String     @id @default(uuid())
+  attendanceId String
+  attendance  Attendance @relation(fields: [attendanceId], references: [id], onDelete: Cascade)
+  employeeId  String
+  employee    Employee   @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  companyId   String
+  company     Company    @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  startedAt   DateTime
+  endedAt     DateTime?
+  // Minutes actually taken (null while the break is open)
+  minutes     Int?
+  // Who ended it: EMPLOYEE (self clock-out of break) or SYSTEM (auto-closed
+  // at attendance clock-out / nightly cron)
+  endedBy     String     @default("EMPLOYEE")
+  note        String?
+  createdAt   DateTime   @default(now())
+  updatedAt   DateTime   @updatedAt
+
+  @@index([attendanceId])
+  @@index([employeeId, companyId, startedAt])
+  @@index([companyId, startedAt])
+}
+
+// v3.21.0 Periodic bonus awards — festival / performance / promotion /
+// attendance / referral / ex-gratia. Approved awards are pulled into the
+// employee's payroll run for that month and appear on payslips, the payroll
+// register, and finance analytics.
+enum BonusType {
+  FESTIVAL
+  PERFORMANCE
+  PROMOTION
+  ATTENDANCE
+  REFERRAL
+  EX_GRATIA
+  OTHER
+}
+
+model BonusAward {
+  id         String    @id @default(uuid())
+  companyId  String
+  company    Company   @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  employeeId String
+  employee   Employee  @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  month      Int
+  year       Int
+  type       BonusType @default(OTHER)
+  label      String?
+  amount     Float
+  note       String?
+  // APPROVED (auto after create) | HELD | PAID (set when payroll status PAID)
+  status     String    @default("APPROVED")
+  // True once a payroll run has consumed this award for the month
+  appliedToPayroll Boolean @default(false)
+  createdById String?
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+
+  @@index([companyId, month, year])
+  @@index([employeeId, month, year])
 }
 
 model LeaveBalance {
@@ -1178,6 +1279,11 @@ model PayrollRecord {
   releasedById String?
   loanDeductions Float @default(0)
   tdsDeduction Float @default(0)
+  // v3.21.0 Periodic bonus (festival/performance/promotion/...) pulled from
+  // approved BonusAward rows for this month; bonusBreakdown snapshots them
+  // for the payslip/register exactly like `breakdown`.
+  bonusAmount Float @default(0)
+  bonusBreakdown Json?
 
   // Statutory snapshot (customer Register of Wages / Form XXVII methodology):
   // EPF wages = min(basic + DA earned, ₹15,000); EE/ER PF = round(12% of EPF
@@ -4535,4 +4641,26 @@ model LegalPage {
   updatedAt DateTime @updatedAt
 
   @@index([published])
+}
+
+/// v3.23.0 — recorded gratuity settlements (Payment of Gratuity Act, 1972).
+/// Liability is computed live by GratuityService; payouts record what was
+/// actually paid (on exit / retirement) for reporting and audit.
+model GratuityPayout {
+  id         String   @id @default(uuid())
+  companyId  String
+  company    Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  employeeId String
+  employee   Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  amount     Float
+  paidDate   DateTime
+  mode       String   @default("NEFT") // CASH | CHEQUE | NEFT
+  reference  String?
+  notes      String?
+  recordedBy String?
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@index([companyId, paidDate])
+  @@index([employeeId])
 }

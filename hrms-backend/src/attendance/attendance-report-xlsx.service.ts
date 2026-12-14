@@ -48,6 +48,9 @@ interface RegisterEmployeeRow {
   // lateMinutes (measured from shift start, beyond the grace period).
   lateDays: number;
   lateMinutes: number;
+  // v3.21.0 Break system — summed totalBreakMinutes across the month's
+  // attendance rows (minutes spent on paid/unpaid breaks per the tap system).
+  breakMinutes: number;
 }
 
 @Injectable()
@@ -125,6 +128,7 @@ export class AttendanceReportXlsxService {
         isHalfDay: true,
         isLate: true,
         lateMinutes: true,
+        totalBreakMinutes: true,
         isCrossMidnight: true,
         deputationPoint: true,
         fieldApprovalStatus: true,
@@ -189,6 +193,7 @@ export class AttendanceReportXlsxService {
       let odCount = 0;
       let lateDays = 0;
       let lateMinutes = 0;
+      let breakMinutes = 0;
 
       // Late totals: every punch row in the month flagged isLate counts once;
       // lateMinutes is summed from shift start beyond the grace period.
@@ -198,6 +203,7 @@ export class AttendanceReportXlsxService {
           lateDays += 1;
           lateMinutes += att.lateMinutes ?? 0;
         }
+        breakMinutes += att.totalBreakMinutes ?? 0;
       }
 
       for (let d = 1; d <= daysInMonth; d++) {
@@ -222,6 +228,7 @@ export class AttendanceReportXlsxService {
         odCount,
         lateDays,
         lateMinutes,
+        breakMinutes,
       };
     });
 
@@ -404,7 +411,7 @@ export class AttendanceReportXlsxService {
       },
     );
 
-    // Columns: A SL NO, B NAME, then 2 per day, then P/A/L/OD, then Late Days/Late Mins
+    // Columns: A SL NO, B NAME, then 2 per day, then P/A/L/OD, then Late Days/Late Mins/Break
     const firstDayCol = 3;
     const lastDayCol = firstDayCol + daysInMonth * 2 - 1;
     const colP = lastDayCol + 1;
@@ -413,7 +420,8 @@ export class AttendanceReportXlsxService {
     const colOD = colL + 1;
     const colLateDays = colOD + 1;
     const colLateMins = colLateDays + 1;
-    const lastCol = colLateMins;
+    const colBreak = colLateMins + 1; // v3.21.0 — total break minutes (m)
+    const lastCol = colBreak;
 
     sheet.getColumn(1).width = 6; // SL NO
     sheet.getColumn(2).width = 24; // NAME
@@ -425,6 +433,7 @@ export class AttendanceReportXlsxService {
     }
     sheet.getColumn(colLateDays).width = 8; // Late Days
     sheet.getColumn(colLateMins).width = 8; // Late Mins
+    sheet.getColumn(colBreak).width = 8; // Break (m)
 
     // Row 1: company header (customer repeats it across the top)
     sheet.mergeCells(1, 1, 1, lastCol);
@@ -465,6 +474,7 @@ export class AttendanceReportXlsxService {
       [colOD, 'OD'],
       [colLateDays, 'Late Days'],
       [colLateMins, 'Late Mins'],
+      [colBreak, 'Break (m)'],
     ] as [number, string][]) {
       sheet.mergeCells(dateHeaderRow, c, timeRow, c);
       sheet.getCell(dateHeaderRow, c).value = label;
@@ -509,6 +519,7 @@ export class AttendanceReportXlsxService {
       sheet.getCell(dataRow, colOD).value = row.odCount;
       sheet.getCell(dataRow, colLateDays).value = row.lateDays;
       sheet.getCell(dataRow, colLateMins).value = row.lateMinutes;
+      sheet.getCell(dataRow, colBreak).value = row.breakMinutes;
       for (let c = 1; c <= lastCol; c++) {
         const cell = sheet.getCell(dataRow, c);
         cell.border = this.thinBorder();
@@ -543,6 +554,7 @@ export class AttendanceReportXlsxService {
     sheet.getCell(totalRow, colOD).value = sumTrailing((r) => r.odCount);
     sheet.getCell(totalRow, colLateDays).value = sumTrailing((r) => r.lateDays);
     sheet.getCell(totalRow, colLateMins).value = sumTrailing((r) => r.lateMinutes);
+    sheet.getCell(totalRow, colBreak).value = sumTrailing((r) => r.breakMinutes);
     for (let c = 1; c <= lastCol; c++) {
       const cell = sheet.getCell(totalRow, c);
       cell.border = this.thinBorder();
@@ -557,7 +569,8 @@ export class AttendanceReportXlsxService {
     note.value =
       'Legend: punch times h.mmAM/PM · OD- = on-duty / field duty · A = absent · L = leave · H = half-day · NA = no record. ' +
       'P counts full + half present days; A / L / OD are day counts. Late Days / Late Mins count punch rows flagged ' +
-      'late vs the shift start (beyond grace) and their summed minutes. Times shown in the company timezone.';
+      'late vs the shift start (beyond grace) and their summed minutes. Break (m) = total break minutes for the ' +
+      'month (v3.21.0 tap-to-break system). Times shown in the company timezone.';
     note.font = { size: 8, italic: true };
     note.alignment = { horizontal: 'left', vertical: 'middle', wrapText: true };
 

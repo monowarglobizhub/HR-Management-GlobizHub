@@ -5,9 +5,18 @@ import {
   IsArray,
   IsDateString,
   IsInt,
+  IsIn,
   Min,
   Max,
 } from 'class-validator';
+/** Role values accepted for criteria-based bulk shift assignment. */
+export const ASSIGNABLE_EMPLOYEE_ROLES = [
+  'SUPER_ADMIN',
+  'OWNER',
+  'HR_HEAD',
+  'MANAGER',
+  'EMPLOYEE',
+] as const;
 
 export class BulkAssignScheduleDto {
   @IsOptional()
@@ -18,6 +27,19 @@ export class BulkAssignScheduleDto {
   @IsOptional()
   @IsString()
   departmentId?: string;
+
+  /**
+   * Target every ACTIVE employee of a branch (optionally combined with the
+   * other criteria — all provided criteria are AND-ed together).
+   */
+  @IsOptional()
+  @IsString()
+  branchId?: string;
+
+  /** Target every ACTIVE employee with this org role. */
+  @IsOptional()
+  @IsIn(ASSIGNABLE_EMPLOYEE_ROLES as unknown as string[])
+  role?: string;
 
   @IsOptional()
   @IsString()
@@ -45,6 +67,15 @@ export class BulkAssignScheduleDto {
   @IsOptional()
   @IsString()
   overrideReason?: string;
+
+  /**
+   * true (default): existing assignments on the target dates are overwritten
+   * (historical bulk-assign behaviour). false: employees who already have ANY
+   * schedule on a target date are SKIPPED so existing rosters are preserved.
+   */
+  @IsOptional()
+  @IsBoolean()
+  overwrite?: boolean;
 }
 
 export class BulkAssignDepartmentDto {

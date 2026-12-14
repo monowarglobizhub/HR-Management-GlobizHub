@@ -30,20 +30,24 @@
 //   U..Z = ROUND(component / J * K)  (template U5=ROUND(N5/J5*K5))
 //   AA = ROUND(T / J * M) — LOP days wages, DISPLAY ONLY: the template's AB formula is
 //          AB5=ROUND(U5+V5+W5+X5+Y5+Z5,0) and deliberately excludes AA
-//   AB = ROUND(U+V+W+X+Y+Z)
-//   AC = MIN(basic + DA earned, 15000)   (template: the ₹15,000 EPF wage ceiling)
-//   AD = AE = ROUND(AC*12%)              Employee/Employer PF (template does exactly this)
-//   AF = earned gross>21000 ? 0 : CEILING(AB*0.75%)   Employee ESI
-//   AG = earned gross>21000 ? 0 : CEILING(AB*3.25%)   Employer ESI
-//   AH = Professional Tax (payroll run snapshot, SalaryStructure fallback)
-//   AI = 0 (template puts 0 in LWP; the LOP effect is already shown in AA / prorated U..Z)
-//   AJ = other deductions derived from the PayrollRecord snapshot (see below)
-//   AK = AD+AF+AH+AI+AJ  (template AK5=AD5+AF5+AH5+AI5+AJ5 — Employer PF excluded)
-//   AL = AB - AK
+//   AB = Bonus (v3.21.0: PayrollRecord.bonusAmount — periodic BonusAward payouts)
+//   AC = ROUND(U+V+W+X+Y+Z+AB) — Gross Wages earned (includes the Bonus column;
+//          every template column from the old AC (EPF Wages) onward shifts one
+//          letter right: AD..AM = EPF wages, EE PF, ER PF, EE ESI, ER ESI, PT,
+//          LWP, other deductions, total deductions, net wages)
+//   AD = MIN(basic + DA earned, 15000)   (template: the ₹15,000 EPF wage ceiling)
+//   AE = AF = ROUND(AD*12%)              Employee/Employer PF (template does exactly this)
+//   AG = earned gross>21000 ? 0 : CEILING(AC*0.75%)   Employee ESI
+//   AH = earned gross>21000 ? 0 : CEILING(AC*3.25%)   Employer ESI
+//   AI = Professional Tax (payroll run snapshot, SalaryStructure fallback)
+//   AJ = 0 (template puts 0 in LWP; the LOP effect is already shown in AA / prorated U..Z)
+//   AK = other deductions derived from the PayrollRecord snapshot (see below)
+//   AL = AE+AG+AI+AJ+AK  (template AL5=AD5+AF5+AH5+AI5+AJ5 — Employer PF excluded)
+//   AM = AC - AL
 //
-// AJ derivation: PayrollRecord.deductions = employee PF + employee ESI + TDS +
+// AK derivation: PayrollRecord.deductions = employee PF + employee ESI + TDS +
 // insurance premiums + professionalTax + customDeductions + loanEMI + lopDeduction.
-// So AJ = deductions − AD (PF EE) − AF (ESI EE, when deducted) − AH (PT) − TDS −
+// So AK = deductions − AE (PF EE) − AG (ESI EE, when deducted) − AI (PT) − TDS −
 // insurance − the LOP deduction (already reflected in the prorated earned wages,
 // keeping it would double-count), floored at 0.
 
@@ -73,11 +77,13 @@ export const MONTH_NAMES = [
   'December',
 ] as const;
 
-const LAST_COL = 40; // AN — register spans A..AN
+const LAST_COL = 41; // AO — register spans A..AO (v3.21.0 Bonus column inserted at AB)
 
 // Exact template column widths (A..AN, plus the template's trailing AO..AW stubs).
 // B/C/D (UAN / ESI number / employee code) and Z are left at default width by the
 // template; they are given usable widths here because real exports populate them.
+// v3.21.0: columns from the old AB (Gross Wages earned) onward shifted one right
+// when the Bonus column was inserted at AB; the trailing stubs shifted with them.
 const COLUMN_WIDTHS: Record<number, number> = {
   1: 5.28515625, // A
   2: 16, // B (UAN — template default, widened for 12-digit UANs)
@@ -106,24 +112,25 @@ const COLUMN_WIDTHS: Record<number, number> = {
   25: 6.140625, // Y
   26: 8.140625, // Z (template default, mirrors S)
   27: 8.7109375, // AA
-  28: 10.28515625, // AB
-  29: 8.140625, // AC
-  30: 8.42578125, // AD
-  31: 6.42578125, // AE
-  32: 6.7109375, // AF
-  33: 6.5703125, // AG
-  34: 6.7109375, // AH
-  35: 5.28515625, // AI
-  36: 8.28515625, // AJ
-  37: 8.0, // AK
-  38: 8.85546875, // AL
-  39: 6.85546875, // AM
-  40: 3.5703125, // AN
-  41: 8.7109375, // AO (template trailing stubs below)
-  42: 6.85546875, // AP
-  47: 29.0, // AU
-  48: 7.85546875, // AV
-  49: 6.85546875, // AW
+  28: 8.140625, // AB (Bonus — v3.21.0)
+  29: 10.28515625, // AC (Gross Wages earned)
+  30: 8.140625, // AD (EPF wages)
+  31: 8.42578125, // AE (Employee PF)
+  32: 6.42578125, // AF (Employer PF)
+  33: 6.7109375, // AG (Employee ESI)
+  34: 6.5703125, // AH (Employer ESI)
+  35: 6.7109375, // AI (Prof. Tax)
+  36: 5.28515625, // AJ (LWP)
+  37: 8.28515625, // AK (Other deductions)
+  38: 8.0, // AL (Total deductions)
+  39: 8.85546875, // AM (Net wages)
+  40: 6.85546875, // AN (signature)
+  41: 3.5703125, // AO (initials)
+  42: 8.7109375, // AP (template trailing stubs below)
+  43: 6.85546875, // AQ
+  48: 29.0, // AU
+  49: 7.85546875, // AV
+  50: 6.85546875, // AW
 };
 
 // Two-row merged header — wording copied verbatim from the template (typos included).
@@ -161,23 +168,24 @@ const EARNED_LABELS: Record<number, string> = {
   25: 'Overtime earned',
   26: 'Leave wages including cash in lieu of kinds',
   27: 'LOP Days Wages',
-  28: 'Gross Wages',
+  28: 'Bonus', // v3.21.0 — PayrollRecord.bonusAmount, included in Gross Wages
+  29: 'Gross Wages',
 };
 
 const DEDUCTION_LABELS: Record<number, string> = {
-  30: 'Employes PF',
-  31: 'Employer PF',
-  32: 'Employes ESI',
-  33: 'Employer ESI',
-  34: 'Prof.Tax',
-  35: 'LWP',
-  36: 'Other deductions/Bonus/12',
-  37: 'Total Deductions',
+  31: 'Employes PF',
+  32: 'Employer PF',
+  33: 'Employes ESI',
+  34: 'Employer ESI',
+  35: 'Prof.Tax',
+  36: 'LWP',
+  37: 'Other deductions/Bonus/12',
+  38: 'Total Deductions',
 };
 
-// Money columns N..AL get the template's plain integer rupee format.
+// Money columns N..AM get the template's plain integer rupee format.
 const MONEY_FIRST_COL = 14;
-const MONEY_LAST_COL = 38;
+const MONEY_LAST_COL = 39;
 
 interface RegisterRow {
   uan: string | null;
@@ -200,16 +208,17 @@ interface RegisterRow {
   overtimeEarned: number;
   leaveWages: number;
   grossActual: number;
-  // Amount of wages Earned (U..AB)
+  // Amount of wages Earned (U..AC)
   earnedBasic: number;
   earnedDa: number;
   earnedHra: number;
   earnedMedical: number;
   earnedOvertime: number;
   earnedLeave: number;
+  bonus: number;
   lopWages: number;
   grossEarned: number;
-  // EPF wages + Deductions (AC..AL). PF/ESI cells are null for the NON-PF block
+  // EPF wages + Deductions (AD..AM). PF/ESI cells are null for the NON-PF block
   // (the template leaves them blank for uncovered workmen).
   pfWages: number | null;
   pfEe: number | null;
@@ -232,6 +241,9 @@ interface RegisterRecordData {
   deductions: number;
   tdsDeduction: number | null;
   insuranceDeduction: number | null;
+  // v3.21.0 Periodic bonus (festival/performance/...) pulled from approved
+  // BonusAward rows for this month — own column AB in the earned block
+  bonusAmount: number;
   // Statutory snapshot columns (new payroll runs); 0 for historical months
   pfWages: number | null;
   employeePf: number | null;
@@ -451,10 +463,19 @@ export class PayrollRegisterXlsxService {
     const earnedMedical = prorate(otherCash);
     const earnedOvertime = prorate(overtimeEarned);
     const earnedLeave = prorate(leaveWages);
+    // v3.21.0 Bonus (AB): the month's periodic bonus payout, added to the
+    // earned gross as-is (not prorated — it is a fixed award for the period).
+    const bonus = Math.round(Number(record.bonusAmount) || 0);
     const lopWages =
       periodDays > 0 ? Math.round((grossActual / periodDays) * lopDays) : 0;
     const grossEarned = Math.round(
-      earnedBasic + earnedDa + earnedHra + earnedMedical + earnedOvertime + earnedLeave,
+      earnedBasic +
+        earnedDa +
+        earnedHra +
+        earnedMedical +
+        earnedOvertime +
+        earnedLeave +
+        bonus,
     );
 
     const isNonPf = !this.resolveUan(emp);
@@ -560,6 +581,7 @@ export class PayrollRegisterXlsxService {
       earnedMedical,
       earnedOvertime,
       earnedLeave,
+      bonus,
       lopWages,
       grossEarned,
       pfWages,
@@ -608,24 +630,24 @@ export class PayrollRegisterXlsxService {
     for (const [col, label] of Object.entries(ACTUAL_LABELS)) {
       sheet.getCell(headerRow2, Number(col)).value = label;
     }
-    sheet.mergeCells(headerRow1, 21, headerRow1, 28);
+    sheet.mergeCells(headerRow1, 21, headerRow1, 29);
     sheet.getCell(headerRow1, 21).value = 'Amount of wages Earned';
     for (const [col, label] of Object.entries(EARNED_LABELS)) {
       sheet.getCell(headerRow2, Number(col)).value = label;
     }
-    sheet.mergeCells(headerRow1, 29, headerRow2, 29);
-    sheet.getCell(headerRow1, 29).value = 'EPF Wages';
-    sheet.mergeCells(headerRow1, 30, headerRow1, 37);
-    sheet.getCell(headerRow1, 30).value = 'Deductions, if any (indicate nature)';
+    sheet.mergeCells(headerRow1, 30, headerRow2, 30);
+    sheet.getCell(headerRow1, 30).value = 'EPF Wages';
+    sheet.mergeCells(headerRow1, 31, headerRow1, 38);
+    sheet.getCell(headerRow1, 31).value = 'Deductions, if any (indicate nature)';
     for (const [col, label] of Object.entries(DEDUCTION_LABELS)) {
       sheet.getCell(headerRow2, Number(col)).value = label;
     }
-    sheet.mergeCells(headerRow1, 38, headerRow2, 38);
-    sheet.getCell(headerRow1, 38).value = 'Net Wages';
     sheet.mergeCells(headerRow1, 39, headerRow2, 39);
-    sheet.getCell(headerRow1, 39).value = 'Signature /Thumb impression of workman';
+    sheet.getCell(headerRow1, 39).value = 'Net Wages';
     sheet.mergeCells(headerRow1, 40, headerRow2, 40);
-    sheet.getCell(headerRow1, 40).value = 'Initials of  con tractor the representative'; // template typo kept
+    sheet.getCell(headerRow1, 40).value = 'Signature /Thumb impression of workman';
+    sheet.mergeCells(headerRow1, 41, headerRow2, 41);
+    sheet.getCell(headerRow1, 41).value = 'Initials of  con tractor the representative'; // template typo kept
 
     for (let c = 1; c <= LAST_COL; c++) {
       for (const r of [headerRow1, headerRow2]) {
@@ -701,17 +723,18 @@ export class PayrollRegisterXlsxService {
     v[25] = row.earnedOvertime;
     v[26] = row.earnedLeave;
     v[27] = row.lopWages;
-    v[28] = row.grossEarned;
-    v[29] = row.pfWages ?? 0;
-    v[30] = row.pfEe ?? 0;
-    v[31] = row.pfEr ?? 0;
-    v[32] = row.esiEe ?? 0;
-    v[33] = row.esiEr ?? 0;
-    v[34] = row.profTax;
-    v[35] = row.lwp;
-    v[36] = row.otherDeductions;
-    v[37] = row.totalDeductions;
-    v[38] = row.netWages;
+    v[28] = row.bonus;
+    v[29] = row.grossEarned;
+    v[30] = row.pfWages ?? 0;
+    v[31] = row.pfEe ?? 0;
+    v[32] = row.pfEr ?? 0;
+    v[33] = row.esiEe ?? 0;
+    v[34] = row.esiEr ?? 0;
+    v[35] = row.profTax;
+    v[36] = row.lwp;
+    v[37] = row.otherDeductions;
+    v[38] = row.totalDeductions;
+    v[39] = row.netWages;
     return v;
   }
 
@@ -739,7 +762,7 @@ export class PayrollRegisterXlsxService {
     const values = this.dataRowValues(row);
     for (let c = MONEY_FIRST_COL; c <= MONEY_LAST_COL; c++) {
       const cell = sheet.getCell(rowIndex, c);
-      if (c >= 29 && c <= 33 && !hasStatutory) {
+      if (c >= 30 && c <= 34 && !hasStatutory) {
         // PF/ESI columns stay blank for the NON-PF block (template does the same)
         continue;
       }

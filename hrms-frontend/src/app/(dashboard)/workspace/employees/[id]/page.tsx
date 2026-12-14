@@ -114,6 +114,29 @@ function formatDateIN(d: any): string {
   }
 }
 
+// Employment type code → display label
+const EMPLOYMENT_TYPE_LABELS: Record<string, string> = {
+  FULL_TIME: "Full-time",
+  PART_TIME: "Part-time",
+  INTERN: "Intern",
+  CONTRACT: "Contract",
+};
+
+// joiningDate + probationMonths → "YYYY-MM-DD" (null when either is missing)
+function deriveProbationEnd(joiningDate: any, probationMonths: any): string | null {
+  if (!joiningDate) return null;
+  const months = Number(probationMonths);
+  if (!Number.isFinite(months) || months < 0) return null;
+  try {
+    const d = new Date(joiningDate);
+    if (isNaN(d.getTime())) return null;
+    d.setMonth(d.getMonth() + months);
+    return d.toISOString().split("T")[0];
+  } catch {
+    return null;
+  }
+}
+
 export default function EmployeeDetailsPage() {
   const params = useParams();
   const router = useRouter();
@@ -129,6 +152,10 @@ export default function EmployeeDetailsPage() {
   const [passwordDraft, setPasswordDraft] = useState("");
   const [generatedPassword, setGeneratedPassword] = useState<string | null>(null);
   const [loginAccessCopied, setLoginAccessCopied] = useState(false);
+
+  // Journey & Salary card drafts (employment type / probation months)
+  const [journeyTypeDraft, setJourneyTypeDraft] = useState("");
+  const [journeyProbationDraft, setJourneyProbationDraft] = useState("");
 
   // Form states for supplementary tabs
   const [skillForm, setSkillForm] = useState({ name: "", proficiencyLevel: "INTERMEDIATE" });
@@ -219,6 +246,29 @@ export default function EmployeeDetailsPage() {
     }
   }, [loginAccess]);
 
+  // Journey & Salary — prefill the edit drafts once employee data arrives
+  useEffect(() => {
+    if (employee) {
+      setJourneyTypeDraft((employee as any).employmentType || "");
+      setJourneyProbationDraft(
+        (employee as any).probationMonths != null ? String((employee as any).probationMonths) : ""
+      );
+    }
+  }, [employee]);
+
+  // Journey & Salary — derived probation timeline facts
+  const journeyProbationEnd = deriveProbationEnd((employee as any)?.joiningDate, (employee as any)?.probationMonths);
+  const journeyIsConfirmed = Boolean((employee as any)?.confirmationDate);
+  const journeyOnProbation =
+    !journeyIsConfirmed && journeyProbationEnd !== null && new Date(journeyProbationEnd) > new Date();
+
+  // Journey & Salary — save guard (nothing to save, or probation months outside 0-36)
+  const journeyMonths = Number(journeyProbationDraft);
+  const journeySaveDisabled =
+    (journeyTypeDraft === "" && journeyProbationDraft.trim() === "") ||
+    (journeyProbationDraft.trim() !== "" &&
+      (!Number.isFinite(journeyMonths) || journeyMonths < 0 || journeyMonths > 36));
+
   // Save login access changes (username and/or password)
   const updateLoginAccessMutation = useMutation({
     mutationFn: async (input: { loginUsername?: string; password?: string; autoGenerate?: boolean }) => {
@@ -244,6 +294,46 @@ export default function EmployeeDetailsPage() {
       setFeedbackMessage({
         type: "error",
         text: error.response?.data?.message || "Failed to update login access",
+      });
+      setTimeout(() => setFeedbackMessage(null), 5000);
+    },
+  });
+
+  // Mutation: Update journey (employment type / probation length)
+  const updateJourneyMutation = useMutation({
+    mutationFn: async (input: { employmentType?: string; probationMonths?: number }) => {
+      return employeesApi.update(employeeId, input);
+    },
+    onSuccess: (data: any) => {
+      queryClient.invalidateQueries({ queryKey: ["employeeDetails", employeeId] });
+      refetch();
+      setFeedbackMessage({ type: "success", text: data?.message || "Journey updated" });
+      setTimeout(() => setFeedbackMessage(null), 4000);
+    },
+    onError: (error: any) => {
+      setFeedbackMessage({
+        type: "error",
+        text: error.response?.data?.message || "Failed to update journey",
+      });
+      setTimeout(() => setFeedbackMessage(null), 5000);
+    },
+  });
+
+  // Mutation: Confirm probation (PATCH /employees/:id/confirm-probation — 400 when already confirmed)
+  const confirmProbationMutation = useMutation({
+    mutationFn: async () => {
+      return api.patch(`/employees/${employeeId}/confirm-probation`);
+    },
+    onSuccess: (data: any) => {
+      queryClient.invalidateQueries({ queryKey: ["employeeDetails", employeeId] });
+      refetch();
+      setFeedbackMessage({ type: "success", text: data?.message || "Probation confirmed" });
+      setTimeout(() => setFeedbackMessage(null), 4000);
+    },
+    onError: (error: any) => {
+      setFeedbackMessage({
+        type: "error",
+        text: error.response?.data?.message || "Failed to confirm probation",
       });
       setTimeout(() => setFeedbackMessage(null), 5000);
     },
@@ -1489,6 +1579,147 @@ export default function EmployeeDetailsPage() {
               </div>
             </form>
           </Form>
+
+          {/* ========================================================================= */}
+          {/* JOURNEY & SALARY CARD (joining → probation → confirmation)                */}
+          {/* ========================================================================= */}
+          <Card className="border-border shadow-sm rounded-2xl">
+            <CardHeader className="border-b border-border bg-muted/20 pb-4">
+              <div className="flex items-center gap-2">
+                <Clock className="h-5 w-5 text-primary" />
+                <div>
+                  <CardTitle className="text-base font-bold text-foreground">Journey & Salary</CardTitle>
+                  <CardDescription className="text-xs">Joining → probation → confirmation</CardDescription>
+                </div>
+              </div>
+            </CardHeader>
+            <CardContent className="pt-6 space-y-5">
+              {/* Read-only journey facts */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-3 p-4 rounded-xl bg-muted/30 border border-border text-sm">
+                <div className="flex justify-between gap-2">
+                  <span className="text-muted-foreground">Employment type</span>
+                  <span className="font-medium text-foreground">
+                    {EMPLOYMENT_TYPE_LABELS[(employee as any)?.employmentType] || "—"}
+                  </span>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span className="text-muted-foreground">Probation length</span>
+                  <span className="font-medium text-foreground">
+                    {(employee as any)?.probationMonths != null ? `${(employee as any).probationMonths} months` : "—"}
+                  </span>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span className="text-muted-foreground">Probation ends</span>
+                  <span className="font-medium text-foreground font-mono">{journeyProbationEnd || "—"}</span>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span className="text-muted-foreground">Journey phase</span>
+                  <Badge
+                    variant="outline"
+                    className={`text-[11px] font-semibold uppercase tracking-wide ${
+                      journeyOnProbation
+                        ? "bg-amber-50 text-amber-800 border-amber-300"
+                        : "bg-emerald-50 text-emerald-800 border-emerald-300"
+                    }`}
+                  >
+                    {journeyOnProbation ? "On probation" : "Confirmed"}
+                  </Badge>
+                </div>
+                {journeyIsConfirmed && (
+                  <div className="flex justify-between gap-2">
+                    <span className="text-muted-foreground">Confirmed On</span>
+                    <span className="font-medium text-foreground">{formatDateIN((employee as any)?.confirmationDate)}</span>
+                  </div>
+                )}
+                {(employee as any)?.pfEnrolled != null && (
+                  <div className="flex justify-between gap-2">
+                    <span className="text-muted-foreground">PF enrolled</span>
+                    <span className="font-medium text-foreground">{(employee as any).pfEnrolled ? "Yes" : "No"}</span>
+                  </div>
+                )}
+              </div>
+
+              {/* Edit journey — admins only; every control is disabled for viewers */}
+              <div className="border-t border-border pt-4 space-y-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
+                  <div>
+                    <p className="text-xs font-semibold text-foreground mb-1.5">Employment Type</p>
+                    <Select
+                      value={journeyTypeDraft || undefined}
+                      onValueChange={(value) => setJourneyTypeDraft(value || "")}
+                      disabled={!canManageEmployees}
+                    >
+                      <SelectTrigger className="h-10 rounded-lg bg-card border-border w-full">
+                        <SelectValue placeholder="Not set" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="FULL_TIME">Full-time</SelectItem>
+                        <SelectItem value="PART_TIME">Part-time</SelectItem>
+                        <SelectItem value="INTERN">Intern</SelectItem>
+                        <SelectItem value="CONTRACT">Contract</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div>
+                    <p className="text-xs font-semibold text-foreground mb-1.5">Probation Length (months)</p>
+                    <Input
+                      type="number"
+                      min={0}
+                      max={36}
+                      value={journeyProbationDraft}
+                      onChange={(e) => setJourneyProbationDraft(e.target.value)}
+                      disabled={!canManageEmployees}
+                      className="h-10 rounded-lg bg-card border-border"
+                      placeholder="e.g. 6"
+                    />
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-3">
+                  <Button
+                    type="button"
+                    className="gap-2"
+                    disabled={!canManageEmployees || updateJourneyMutation.isPending || journeySaveDisabled}
+                    onClick={() => {
+                      // Omitted keys keep the stored values ("keep current")
+                      const payload: { employmentType?: string; probationMonths?: number } = {};
+                      if (journeyTypeDraft) payload.employmentType = journeyTypeDraft;
+                      if (journeyProbationDraft.trim() !== "" && Number.isFinite(journeyMonths)) {
+                        payload.probationMonths = journeyMonths;
+                      }
+                      updateJourneyMutation.mutate(payload);
+                    }}
+                  >
+                    {updateJourneyMutation.isPending ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <Save className="h-4 w-4" />
+                    )}
+                    Save
+                  </Button>
+                  {!journeyIsConfirmed && (
+                    <Button
+                      type="button"
+                      className="gap-2 bg-emerald-600 text-white hover:bg-emerald-700"
+                      disabled={!canManageEmployees || confirmProbationMutation.isPending}
+                      onClick={() => confirmProbationMutation.mutate()}
+                    >
+                      {confirmProbationMutation.isPending ? (
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      ) : (
+                        <CheckCircle2 className="h-4 w-4" />
+                      )}
+                      Confirm Employee
+                    </Button>
+                  )}
+                  {!canManageEmployees && (
+                    <span className="text-xs text-muted-foreground italic">
+                      You don't have permission to edit journey details.
+                    </span>
+                  )}
+                </div>
+              </div>
+            </CardContent>
+          </Card>
 
           {/* ========================================================================= */}
           {/* LOGIN ACCESS CARD (admins/managers only — admin-issued logins)            */}

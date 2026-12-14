@@ -2,6 +2,8 @@
 
 import { designationsApi } from "@/lib/api";
 import Link from "next/link";
+import { useBulkSelection, SelectAllCheckbox, BulkActionBar } from "@/components/ui/bulk-select";
+import { btn } from "@/components/ui/kit";
 
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -153,6 +155,62 @@ export default function DesignationsPage() {
     (d.name || "").toLowerCase().includes(searchQuery.toLowerCase())
   );
 
+  // ── Bulk selection (mark-all + bulk delete) over the visible, deletable
+  // designations — system (isDefault) ones show no delete affordance either.
+  const bulkSelectableIds = useMemo(
+    () =>
+      designations
+        .filter(
+          (d) =>
+            !d.isDefault &&
+            (d.name || "").toLowerCase().includes(searchQuery.toLowerCase())
+        )
+        .map((d) => d.id),
+    [designations, searchQuery]
+  );
+  const bulk = useBulkSelection(bulkSelectableIds);
+  const [bulkDeleting, setBulkDeleting] = useState(false);
+
+  // Sequential DELETE /organization/designations/:id per selected id with
+  // per-item error capture; failures (e.g. designation in use) are collected
+  // and reported together in one summary.
+  const handleBulkDelete = async () => {
+    const ids = Array.from(bulk.selected);
+    if (ids.length === 0) return;
+    if (
+      !window.confirm(
+        `Delete ${ids.length} designation(s)? Employees using them will fall back to their base role defaults. This cannot be undone.`
+      )
+    )
+      return;
+    setBulkDeleting(true);
+    const failures: string[] = [];
+    try {
+      for (const id of ids) {
+        const name = designations.find((d) => d.id === id)?.name || id;
+        try {
+          await designationsApi.delete(id);
+        } catch (err: any) {
+          failures.push(
+            `${name}: ${err?.response?.data?.message || err?.message || "delete failed"}`
+          );
+        }
+      }
+    } finally {
+      queryClient.invalidateQueries({ queryKey: ["designations"] });
+      if (selectedDesignation && ids.includes(selectedDesignation.id)) {
+        setSelectedDesignation(null);
+      }
+      bulk.clear();
+      setBulkDeleting(false);
+    }
+    alert(
+      failures.length === 0
+        ? `Deleted ${ids.length} designation(s)`
+        : `Deleted ${ids.length - failures.length} designation(s); ${failures.length} failed:\n${failures.join("\n")}`
+    );
+  };
+
   const deleteDesignation = useMutation({
     mutationFn: async ({ id }: { id: string; name: string }) => {
       await designationsApi.delete(id);
@@ -221,6 +279,19 @@ export default function DesignationsPage() {
             />
           </div>
 
+          {/* Select-all header for bulk delete */}
+          {bulkSelectableIds.length > 0 && (
+            <label className="flex items-center gap-2 px-1 text-xs font-medium text-muted-foreground cursor-pointer">
+              <SelectAllCheckbox
+                checked={bulk.isAllSelected}
+                indeterminate={bulk.count > 0 && !bulk.isAllSelected}
+                onChange={bulk.toggleAll}
+                label="Select all designations"
+              />
+              Select all
+            </label>
+          )}
+
           {/* Designation Cards */}
           <div className="space-y-2 max-h-[calc(100vh-280px)] overflow-y-auto pr-1">
             {isLoading ? (
@@ -244,6 +315,8 @@ export default function DesignationsPage() {
                   designation={d}
                   isSelected={selectedDesignation?.id === d.id}
                   onSelect={() => setSelectedDesignation(d)}
+                  selectionChecked={bulk.isSelected(d.id)}
+                  onToggleSelection={() => bulk.toggle(d.id)}
                   onDelete={() => {
                     if (confirm(`Delete designation "${d.name}"? Employees using it will fall back to their base role defaults. This cannot be undone.`)) {
                       deleteDesignation.mutate({ id: d.id, name: d.name });
@@ -267,6 +340,19 @@ export default function DesignationsPage() {
           )}
         </div>
       </div>
+
+      {/* Bulk actions — delete every selected designation */}
+      <BulkActionBar count={bulk.count} onClear={bulk.clear}>
+        <button
+          className={btn.danger}
+          onClick={handleBulkDelete}
+          disabled={bulkDeleting}
+          title="Delete every selected designation"
+        >
+          <Trash2 className="h-4 w-4" />
+          {bulkDeleting ? "Deleting..." : "Delete selected"}
+        </button>
+      </BulkActionBar>
     </div>
   );
 }
@@ -280,11 +366,15 @@ function DesignationCard({
   isSelected,
   onSelect,
   onDelete,
+  selectionChecked,
+  onToggleSelection,
 }: {
   designation: Designation;
   isSelected: boolean;
   onSelect: () => void;
   onDelete: () => void;
+  selectionChecked?: boolean;
+  onToggleSelection?: () => void;
 }) {
   const { isEnabled } = usePlanModules();
 
@@ -312,6 +402,16 @@ function DesignationCard({
     >
       <div className="flex items-start justify-between">
         <div className="flex items-start gap-3 min-w-0">
+          {!designation.isDefault && onToggleSelection && (
+            <input
+              type="checkbox"
+              className="h-4 w-4 accent-indigo-600 cursor-pointer mt-3 shrink-0"
+              checked={selectionChecked}
+              onChange={onToggleSelection}
+              onClick={(e) => e.stopPropagation()}
+              aria-label={`Select ${designation.name} designation`}
+            />
+          )}
           <div
             className="w-10 h-10 rounded-lg flex items-center justify-center text-white font-bold text-sm shrink-0 shadow-sm"
             style={{ backgroundColor: designation.color || "#6366F1" }}

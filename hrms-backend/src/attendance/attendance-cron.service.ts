@@ -302,13 +302,46 @@ export class AttendanceCronService {
     let isLate = false;
     let lateMinutes: number | null = null;
 
-    const defaultCheckOut = new Date(today);
-    defaultCheckOut.setHours(endH, endM, 0, 0);
+    // v3.21.0: tenant-TZ shift end. `today` is the tenant day-start instant
+    // (getTenantDayBounds), so shift end = day start + shift minutes. The old
+    // code used server-local setHours() which put the auto-checkout at the
+    // wrong instant whenever the server TZ differed from the tenant TZ.
+    const defaultCheckOut = new Date(
+      today.getTime() + (endH * 60 + endM) * 60 * 1000,
+    );
     if (isNight) {
       defaultCheckOut.setDate(defaultCheckOut.getDate() + 1);
     }
 
     const checkOutTime = record.checkOutTime || defaultCheckOut;
+
+    // v3.21.0 Break system: close an open break at the auto-checkout instant
+    // (endedBy SYSTEM) so its minutes count, then subtract ALL closed break
+    // minutes from the day's worked hours (session hours include breaks).
+    const openBreak = await this.prisma.attendanceBreak.findFirst({
+      where: { attendanceId: record.id, endedAt: null },
+      orderBy: { startedAt: 'desc' },
+    });
+    if (openBreak) {
+      await this.prisma.attendanceBreak.update({
+        where: { id: openBreak.id },
+        data: {
+          endedAt: checkOutTime,
+          minutes: Math.max(
+            1,
+            Math.round(
+              (checkOutTime.getTime() - openBreak.startedAt.getTime()) / 60000,
+            ),
+          ),
+          endedBy: 'SYSTEM',
+        },
+      });
+    }
+    const closedBreakAgg = await this.prisma.attendanceBreak.aggregate({
+      where: { attendanceId: record.id, endedAt: { not: null } },
+      _sum: { minutes: true },
+    });
+    const totalBreakMinutes = closedBreakAgg._sum.minutes || 0;
 
     const sessions = await this.prisma.attendanceSession.findMany({
       where: { attendanceId: record.id },
@@ -327,6 +360,14 @@ export class AttendanceCronService {
 
     const minFullDay = employee.company.settings?.minimumHoursForFullDay ?? 8.0;
     let isHalfDay = false;
+
+    // v3.21.0: worked hours are NET of breaks.
+    if (totalBreakMinutes > 0) {
+      totalHours = Math.max(
+        0,
+        Math.round((totalHours - totalBreakMinutes / 60) * 100) / 100,
+      );
+    }
 
     if (record.checkInTime) {
       // Late determination on the WALL-CLOCK time of the check-in in the
@@ -394,6 +435,7 @@ export class AttendanceCronService {
         isLate,
         lateMinutes,
         isHalfDay,
+        totalBreakMinutes,
         checkOutTime: record.checkOutTime ? record.checkOutTime : checkOutTime,
       },
     });

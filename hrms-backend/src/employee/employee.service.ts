@@ -23,6 +23,8 @@ import { generateDepartmentScopedEmployeeCode } from './utils/employee-code.util
 import { SubscriptionLimitsService } from '../platform/subscriptions/subscription-limits.service';
 import { PlatformSettingsService } from '../platform/settings/platform-settings.service';
 import { branchScopeChunk, loadViewer } from '../common/branch-access.util';
+import { journeyOf } from '../common/employee-journey.util';
+import { deriveSalaryComponents } from '../common/salary-components.util';
 import { profilePhotoPublicUrl } from './profile-photo.util';
 
 const SENSITIVE_FIELDS = [
@@ -99,6 +101,45 @@ export class EmployeeService {
       where.role = query.role;
     }
 
+    // 3b. Work type filter (FULL_TIME / PART_TIME / INTERN / CONTRACT)
+    if (query?.employmentType && query.employmentType !== 'ALL') {
+      where.employmentType = query.employmentType;
+    }
+
+    // 3c. Date-of-joining range filter (export with time/date filter)
+    if (query?.joinedFrom || query?.joinedTo) {
+      where.joiningDate = {
+        ...(query.joinedFrom ? { gte: new Date(query.joinedFrom) } : {}),
+        ...(query.joinedTo
+          ? { lte: new Date(`${query.joinedTo}T23:59:59.999Z`) }
+          : {}),
+      };
+    }
+
+    // 3d. Statutory / salary-type filter — enrolled vs not in PF / ESI
+    if (query?.statutory && query.statutory !== 'ALL') {
+      const pfEnrolled = {
+        OR: [
+          { pfAccountNumber: { not: null } },
+          { uanNumber: { not: null } },
+          { statutoryProfiles: { some: { epfoUan: { not: null } } } },
+        ],
+      };
+      const esiEnrolled = {
+        statutoryProfiles: { some: { esicIpNumber: { not: null } } },
+      };
+      if (query.statutory === 'PF') where.AND = [...(where.AND ?? []), pfEnrolled];
+      if (query.statutory === 'NO_PF')
+        where.AND = [
+          ...(where.AND ?? []),
+          { pfAccountNumber: null, uanNumber: null },
+          { statutoryProfiles: { none: { epfoUan: { not: null } } } },
+        ];
+      if (query.statutory === 'ESI') where.AND = [...(where.AND ?? []), esiEnrolled];
+      if (query.statutory === 'NO_ESI')
+        where.AND = [...(where.AND ?? []), { statutoryProfiles: { none: { esicIpNumber: { not: null } } } }];
+    }
+
     // 4. Search Filter — AND-chunk so it never clobbers the branch scope
     if (query?.search && query.search.trim()) {
       const term = query.search.trim();
@@ -115,7 +156,13 @@ export class EmployeeService {
       ];
     }
 
-    return this.prisma.employee.findMany({
+    // Salary breakdown + statutory enrollment are sensitive: only platform /
+    // business admins and HR see the figures (managers get the rows without).
+    const showSalary = ['SUPER_ADMIN', 'OWNER', 'HR_HEAD'].includes(
+      (viewer as any)?.role,
+    );
+
+    const rows = await this.prisma.employee.findMany({
       where,
       select: {
         id: true,
@@ -130,6 +177,32 @@ export class EmployeeService {
         gender: true, // ✅ Fetch gender for stats
         createdAt: true, // ✅ Fetch createdAt for stats
         joiningDate: true, // ✅ DOJ for the directory list / CSV export
+        // v3.23.0 — journey + statutory columns
+        employmentType: true,
+        probationMonths: true,
+        confirmationDate: true,
+        pfAccountNumber: true,
+        uanNumber: true,
+        ...(showSalary
+          ? {
+              salaryStructure: {
+                select: {
+                  basicSalary: true,
+                  dearnessAllowance: true,
+                  hra: true,
+                  otherAllowances: true,
+                  conveyanceAllowance: true,
+                  medicalAllowance: true,
+                  specialAllowance: true,
+                  pfContribution: true,
+                  professionalTax: true,
+                },
+              },
+            }
+          : {}),
+        statutoryProfiles: {
+          select: { esicIpNumber: true, epfoUan: true },
+        },
         reportingManagerId: true,
         reportingManager: {
           select: {
@@ -153,6 +226,47 @@ export class EmployeeService {
       },
       orderBy: { createdAt: 'desc' },
     });
+
+    // v3.23.0 — decorate every row with the journey phase (probation vs
+    // confirmed), probation end date and statutory enrollment summary, then
+    // apply the journeyPhase filter in memory (it is date-derived).
+    const now = new Date();
+    let decorated = rows.map((row: any) => {
+      const journey = journeyOf(row, now);
+      const pfEnrolled = !!(
+        row.pfAccountNumber ||
+        row.uanNumber ||
+        row.statutoryProfiles?.some((sp: any) => sp.epfoUan)
+      );
+      const esiEnrolled = !!row.statutoryProfiles?.some(
+        (sp: any) => sp.esicIpNumber,
+      );
+      const monthlyGross = row.salaryStructure
+        ? Math.round(
+            Number(row.salaryStructure.basicSalary) +
+              Number(row.salaryStructure.dearnessAllowance) +
+              Number(row.salaryStructure.hra) +
+              Number(row.salaryStructure.otherAllowances) +
+              Number(row.salaryStructure.conveyanceAllowance) +
+              Number(row.salaryStructure.medicalAllowance) +
+              Number(row.salaryStructure.specialAllowance),
+          )
+        : null;
+      const { statutoryProfiles: _sp, ...clean } = row;
+      return {
+        ...clean,
+        journey,
+        pfEnrolled,
+        esiEnrolled,
+        monthlyGross: showSalary ? monthlyGross : null,
+        salaryStructure: showSalary ? clean.salaryStructure : undefined,
+      };
+    });
+
+    if (query?.journeyPhase && query.journeyPhase !== 'ALL') {
+      decorated = decorated.filter((r) => r.journey.phase === query.journeyPhase);
+    }
+    return decorated;
   }
 
   // ==========================================================================
@@ -712,6 +826,8 @@ export class EmployeeService {
       'lastAppraisalDate',
       'lastIncrementDate',
       'skillUpgradeRequestDate',
+      // v3.23.0 — journey: confirmation clears on '' / null
+      'confirmationDate',
     ]) {
       if ((restDto as any)[f] !== undefined) {
         (restDto as any)[f] = (restDto as any)[f]
@@ -874,6 +990,53 @@ export class EmployeeService {
   // ==========================================
   // EMPLOYEE SELF-SERVICE
   // ==========================================
+
+  // ==========================================================================
+  // v3.23.0 — EMPLOYEE JOURNEY: confirm an employee out of probation.
+  // ==========================================================================
+  async confirmProbation(
+    companyId: string,
+    employeeId: string,
+    actorId?: string,
+  ) {
+    const employee = await this.prisma.employee.findFirst({
+      where: { id: employeeId, companyId },
+    });
+    if (!employee) {
+      throw new NotFoundException('Employee not found in your workspace');
+    }
+    if (employee.confirmationDate) {
+      throw new BadRequestException(
+        `Already confirmed on ${employee.confirmationDate.toISOString().slice(0, 10)}.`,
+      );
+    }
+    const journey = journeyOf(employee);
+    const confirmationDate = new Date();
+    await this.prisma.employee.update({
+      where: { id: employeeId },
+      data: { confirmationDate },
+    });
+    await this.auditService.logAction(
+      companyId,
+      actorId ?? employeeId,
+      'UPDATE',
+      'Employee',
+      employeeId,
+      null,
+      {
+        action: 'PROBATION_CONFIRMED',
+        joiningDate: employee.joiningDate,
+        probationMonths: employee.probationMonths,
+        statutoryProbationEnd: journey.probationEndDate,
+      },
+    );
+    return {
+      success: true,
+      phase: 'CONFIRMED',
+      confirmationDate,
+      message: `${employee.firstName} ${employee.lastName} is confirmed${journey.probationEndDate ? ` (probation window ended ${journey.probationEndDate.toISOString().slice(0, 10)})` : ''}.`,
+    };
+  }
 
   async updateMyProfile(
     employeeId: string,
@@ -1584,10 +1747,70 @@ export class EmployeeService {
   // ==========================================
   // BULK EMPLOYEE CSV / EXCEL IMPORT
   // ==========================================
+
+  // Parses the flexible joining-date formats accepted by the import template:
+  // YYYY-MM-DD, DD-MM-YYYY, DD/MM/YYYY (ambiguous slash/dash dates read
+  // day-first) and Excel serial day numbers. Returns null when the value is
+  // not a real calendar date (e.g. 31-02-2026).
+  private parseFlexibleDate(value: string): Date | null {
+    const raw = value?.trim();
+    if (!raw) return null;
+
+    // Excel serial day number (raw:false usually yields strings, but numeric
+    // cells in .csv files still arrive as bare digits). An 8-digit run is read
+    // as YYYYMMDD first.
+    if (/^\d+$/.test(raw)) {
+      if (raw.length === 8) {
+        return this.buildUtcDate(
+          Number(raw.slice(0, 4)),
+          Number(raw.slice(4, 6)),
+          Number(raw.slice(6, 8)),
+        );
+      }
+      const serial = Number(raw);
+      if (serial >= 1000 && serial <= 2958465) {
+        return new Date(Math.round((serial - 25569) * 86400 * 1000));
+      }
+      return null;
+    }
+
+    // ISO first: YYYY-MM-DD
+    let m = raw.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$/);
+    if (m) {
+      return this.buildUtcDate(Number(m[1]), Number(m[2]), Number(m[3]));
+    }
+
+    // DD-MM-YYYY / DD/MM/YYYY — ambiguous cases prefer DD/MM per the template
+    m = raw.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$/);
+    if (m) {
+      return this.buildUtcDate(Number(m[3]), Number(m[2]), Number(m[1]));
+    }
+
+    return null;
+  }
+
+  private buildUtcDate(
+    year: number,
+    month: number,
+    day: number,
+  ): Date | null {
+    if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+    const date = new Date(Date.UTC(year, month - 1, day));
+    if (
+      date.getUTCFullYear() !== year ||
+      date.getUTCMonth() !== month - 1 ||
+      date.getUTCDate() !== day
+    ) {
+      return null;
+    }
+    return date;
+  }
+
   async bulkImportEmployees(
     companyId: string,
     employees: BulkImportEmployeeRowDto[],
     actorId?: string,
+    options?: { salaryBasis?: string },
   ) {
     if (!employees || employees.length === 0) {
       return {
@@ -1614,9 +1837,22 @@ export class EmployeeService {
     const companyDepts = await this.prisma.department.findMany({
       where: { companyId },
     });
-    const deptMap = new Map<string, string>();
+    const deptMap = new Map<string, { id: string; branchId: string | null }>();
     companyDepts.forEach((d) => {
-      deptMap.set(d.name.trim().toLowerCase(), d.id);
+      deptMap.set(d.name.trim().toLowerCase(), {
+        id: d.id,
+        branchId: d.branchId,
+      });
+    });
+
+    // v3.22: branch resolution — each row's branch is matched by name first,
+    // then falls back to the matched department's branch.
+    const companyBranches = await this.prisma.branch.findMany({
+      where: { companyId },
+    });
+    const branchMap = new Map<string, string>();
+    companyBranches.forEach((b) => {
+      branchMap.set(b.name.trim().toLowerCase(), b.id);
     });
 
     const companyDesignations = await this.prisma.designation.findMany({
@@ -1629,6 +1865,7 @@ export class EmployeeService {
 
     // 2. Filter & normalize incoming rows
     const seenEmailsInBatch = new Set<string>();
+    const seenCodesInBatch = new Set<string>();
     const candidates: BulkImportEmployeeRowDto[] = [];
     const skipped: Array<{ email: string; reason: string }> = [];
 
@@ -1668,7 +1905,12 @@ export class EmployeeService {
     );
 
     // 4. Process each non-duplicate employee
-    const imported: Array<{ id: string; email: string; name: string }> = [];
+    const imported: Array<{
+      id: string;
+      email: string;
+      name: string;
+      warnings: string[];
+    }> = [];
     const tempPasswordHash = await bcrypt.hash(
       randomBytes(32).toString('hex'),
       10,
@@ -1724,14 +1966,135 @@ export class EmployeeService {
 
       // Department & Designation matching
       let departmentId: string | null = null;
+      let departmentBranchId: string | null = null;
       if (row.department) {
-        departmentId = deptMap.get(row.department.trim().toLowerCase()) || null;
+        const dept =
+          deptMap.get(row.department.trim().toLowerCase()) || null;
+        departmentId = dept?.id || null;
+        departmentBranchId = dept?.branchId || null;
       }
 
       let designationId: string | null = null;
       if (row.designation) {
         designationId =
           desigMap.get(row.designation.trim().toLowerCase()) || null;
+      }
+
+      // v3.22: per-row warnings returned alongside the import result
+      const rowWarnings: string[] = [];
+
+      // Branch resolution: file value (case-insensitive trimmed name) →
+      // matched department's branch → null. Unknown names produce a warning.
+      let branchId: string | null = null;
+      const requestedBranch = row.branch?.trim();
+      if (requestedBranch) {
+        branchId = branchMap.get(requestedBranch.toLowerCase()) || null;
+        if (!branchId) {
+          rowWarnings.push(`Branch '${requestedBranch}' not found`);
+        }
+      }
+      if (!branchId && departmentBranchId) {
+        branchId = departmentBranchId;
+      }
+
+      // Employee ID: honoured when unique (within the file and across the
+      // whole table — employeeCode has a global @unique); duplicates fall
+      // back to blank so onboarding keeps generating one.
+      let employeeCode: string | null = null;
+      const requestedCode = row.employeeCode?.trim();
+      if (requestedCode) {
+        if (seenCodesInBatch.has(requestedCode.toLowerCase())) {
+          rowWarnings.push(
+            `Employee ID '${requestedCode}' is duplicated in the import file — left blank`,
+          );
+        } else {
+          const codeOwner = await this.prisma.employee.findFirst({
+            where: { employeeCode: requestedCode },
+            select: { id: true },
+          });
+          if (codeOwner) {
+            rowWarnings.push(
+              `Employee ID '${requestedCode}' is already in use — left blank`,
+            );
+          } else {
+            employeeCode = requestedCode;
+            seenCodesInBatch.add(requestedCode.toLowerCase());
+          }
+        }
+      }
+
+      // Joining date: YYYY-MM-DD / DD-MM-YYYY / DD/MM/YYYY (day first) /
+      // Excel serial numbers. Invalid → today with a warning; absent → the
+      // DB default (now()).
+      let joiningDate: Date | undefined;
+      const rawJoining = row.joiningDate?.trim();
+      if (rawJoining) {
+        const parsed = this.parseFlexibleDate(rawJoining);
+        if (parsed) {
+          joiningDate = parsed;
+        } else {
+          rowWarnings.push(
+            `Could not parse joining date '${rawJoining}' — used today's date instead`,
+          );
+          joiningDate = new Date();
+        }
+      }
+
+      // Gender: MALE / FEMALE / OTHER (case-insensitive, M/F/O shorthand)
+      let gender: any = null;
+      const rawGender = row.gender?.trim();
+      if (rawGender) {
+        const g = rawGender.toUpperCase().replace(/\s+/g, '_');
+        if (['MALE', 'M'].includes(g)) {
+          gender = 'MALE';
+        } else if (['FEMALE', 'F'].includes(g)) {
+          gender = 'FEMALE';
+        } else if (
+          ['OTHER', 'OTHERS', 'O', 'NON_BINARY', 'NONBINARY'].includes(g)
+        ) {
+          gender = 'OTHER';
+        } else {
+          rowWarnings.push(
+            `Gender '${rawGender}' not recognised — left blank`,
+          );
+        }
+      }
+
+      // v3.23.0 — employment type is now a real field on Employee
+      // (FULL_TIME / PART_TIME / INTERN / CONTRACT). Template vocabulary
+      // (PERMANENT / PROBATIONARY / FREELANCER…) maps onto it; unknown values
+      // still only produce a warning instead of blocking the row.
+      let employmentTypeValue: any = null;
+      const rawEmploymentType = row.employmentType?.trim();
+      if (rawEmploymentType) {
+        const t = rawEmploymentType.toUpperCase().replace(/[\s-]+/g, '_');
+        if (['FULL_TIME', 'FULL TIME', 'PERMANENT', 'REGULAR'].includes(t) || rawEmploymentType.toUpperCase() === 'FULL_TIME') {
+          employmentTypeValue = 'FULL_TIME';
+        } else if (['PART_TIME', 'PART TIME'].includes(t)) {
+          employmentTypeValue = 'PART_TIME';
+        } else if (['INTERN', 'TRAINEE', 'APPRENTICE'].includes(t)) {
+          employmentTypeValue = 'INTERN';
+        } else if (['CONTRACT', 'CONTRACTUAL', 'FREELANCER', 'CONSULTANT'].includes(t)) {
+          employmentTypeValue = 'CONTRACT';
+        } else {
+          rowWarnings.push(
+            `Employment type '${rawEmploymentType}' not recognised — stored as FULL_TIME`,
+          );
+        }
+      }
+
+      // v3.23.0 — probation length (months) from the advanced columns
+      let probationMonths: number | undefined;
+      const rawProbation = row.probationMonths?.trim();
+      if (rawProbation) {
+        const n = parseInt(rawProbation, 10);
+        if (!isNaN(n) && n >= 0 && n <= 36) {
+          probationMonths = n;
+        } else {
+          rowWarnings.push(
+            `Probation months '${rawProbation}' not valid (0-36) — default 3 used`,
+          );
+        }
       }
 
       // Role sanitization (super admins cannot be assigned via bulk import)
@@ -1762,16 +2125,61 @@ export class EmployeeService {
             phone: row.phone?.trim() || null,
             password: tempPasswordHash,
             role: assignedRole,
-            employeeCode: null,
+            employeeCode,
             employmentStatus: 'INVITED',
             departmentId,
             designationId,
+            branchId,
+            ...(joiningDate ? { joiningDate } : {}),
+            ...(gender ? { gender } : {}),
+            // v3.23.0 — journey + statutory columns from the advanced import
+            ...(employmentTypeValue ? { employmentType: employmentTypeValue } : {}),
+            ...(probationMonths !== undefined ? { probationMonths } : {}),
+            ...(row.uanNumber?.trim() ? { uanNumber: row.uanNumber.trim() } : {}),
+            ...(row.pfAccountNumber?.trim()
+              ? { pfAccountNumber: row.pfAccountNumber.trim() }
+              : {}),
             inviteToken,
             resetPasswordExpires: new Date(
               Date.now() + 7 * 24 * 60 * 60 * 1000,
             ),
           },
         });
+
+        // v3.23.0 — salary import: the quoted figure becomes a full
+        // SalaryStructure using the Register-of-Wages component split
+        // (Basic 50% · DA 20% · HRA 10% · Other remainder · PF/PT statutory).
+        const importBasis = (
+          row.salaryBasis?.trim()?.toUpperCase() ||
+          options?.salaryBasis?.toUpperCase() ||
+          'GROSS'
+        ) as 'GROSS' | 'BASIC' | 'CTC_ANNUAL' | 'NONE';
+        const rawSalary = row.salary?.trim();
+        if (rawSalary && importBasis !== 'NONE') {
+          const amount = Number(rawSalary.replace(/[₹,\s]/g, ''));
+          if (!isNaN(amount) && amount > 0) {
+            try {
+              const components = deriveSalaryComponents(amount, importBasis);
+              await this.prisma.salaryStructure.create({
+                data: {
+                  employeeId: createdEmp.id,
+                  effectiveDate: joiningDate ?? new Date(),
+                  ...components,
+                },
+              });
+              rowWarnings.push(
+                `Salary ₹${amount.toLocaleString('en-IN')} imported as ${importBasis} → Basic ₹${components.basicSalary.toLocaleString('en-IN')} · DA ₹${components.dearnessAllowance.toLocaleString('en-IN')} · HRA ₹${components.hra.toLocaleString('en-IN')} · PF ₹${components.pfContribution.toLocaleString('en-IN')}/mo`,
+              );
+            } catch (salErr: any) {
+              console.error('Salary structure creation failed on import:', salErr);
+              rowWarnings.push(
+                'Salary could not be saved as a structure — assign one from the employees page',
+              );
+            }
+          } else {
+            rowWarnings.push(`Salary '${rawSalary}' not recognised — skipped`);
+          }
+        }
 
         // Initialize Onboarding Case & standard checklist tasks
         try {
@@ -1846,6 +2254,7 @@ export class EmployeeService {
           id: createdEmp.id,
           email: createdEmp.email ?? '',
           name: `${firstName} ${lastName}`,
+          warnings: rowWarnings,
         });
       } catch (err: any) {
         console.error(`Error importing employee ${row.email}:`, err);

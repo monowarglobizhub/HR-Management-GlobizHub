@@ -1,5 +1,63 @@
 import api from "../api";
 
+// ==========================================
+// BREAKS (start / end + live usage counters)
+// Backend contract: GET /attendance/my-stats returns a `break` block with
+// used vs. allowance minutes per period and `effectiveWorkedSeconds`
+// (clock-in → now minus closed + open break seconds).
+// ==========================================
+
+/** Break usage counters — same shape in my-stats, break-start and break-end. */
+export interface AttendanceBreakUsage {
+  onBreak: boolean;
+  breakStartedAt: string | null;
+  todayBreakMinutes: number;
+  /** null = no cap for this period */
+  todayBreakAllowanceMinutes: number | null;
+  weekBreakMinutes: number;
+  weekBreakAllowanceMinutes: number | null;
+  monthBreakMinutes: number;
+  monthBreakAllowanceMinutes: number | null;
+  /** clock-in → now minus closed + open break seconds */
+  effectiveWorkedSeconds: number;
+}
+
+/** GET /attendance/my-stats response (v3.19.0 + break block). */
+export interface MyAttendanceStats {
+  checkInTime?: string | null;
+  checkOutTime?: string | null;
+  allowMultiPunch?: boolean;
+  break?: AttendanceBreakUsage;
+  // Field / deputation attendance extras
+  isFieldStaff?: boolean;
+  activePlacements?: Array<{
+    id: string;
+    clientName: string;
+    clientAddress?: string | null;
+    roleAtClient?: string | null;
+  }>;
+  todayFieldApprovalStatus?: string | null;
+  todayDeputationPoint?: string | null;
+  // Legacy/extra fields (todayStatus, presentDays, ...) — permissive on purpose
+  [key: string]: any;
+}
+
+/** POST /attendance/break-start response. */
+export interface StartBreakResponse {
+  breakId: string;
+  startedAt: string;
+  /** e.g. "Daily break allowance exceeded" — set when breakEnforcement === "WARN" */
+  warning?: string;
+  usage: AttendanceBreakUsage;
+}
+
+/** POST /attendance/break-end response. */
+export interface EndBreakResponse {
+  minutes: number;
+  totalBreakMinutes: number;
+  warning?: string;
+}
+
 /**
  * Shared implementation for the monthly attendance Excel workbook
  * (GET /attendance/report-xlsx). Blob response — callers download `res.data`
@@ -18,8 +76,18 @@ const getAttendanceReportXlsx = async (
 };
 
 export const attendanceApi = {
-  getMyStats: async () => {
+  getMyStats: async (): Promise<MyAttendanceStats> => {
     const res = await api.get("/attendance/my-stats");
+    return res.data;
+  },
+
+  startBreak: async (): Promise<StartBreakResponse> => {
+    const res = await api.post("/attendance/break-start");
+    return res.data;
+  },
+
+  endBreak: async (): Promise<EndBreakResponse> => {
+    const res = await api.post("/attendance/break-end");
     return res.data;
   },
 

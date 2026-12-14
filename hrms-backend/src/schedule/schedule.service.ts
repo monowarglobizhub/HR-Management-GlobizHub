@@ -487,23 +487,37 @@ export class ScheduleService {
   ) {
     // 1. Resolve Target Employee IDs
     let targetEmployeeIds = dto.employeeIds || [];
-    if (dto.departmentId) {
-      const deptEmployees = await this.prisma.employee.findMany({
+    const hasCriteria = !!(dto.departmentId || dto.branchId || dto.role);
+    if (hasCriteria) {
+      if (dto.branchId) {
+        const branch = await this.prisma.branch.findFirst({
+          where: { id: dto.branchId, companyId },
+          select: { id: true },
+        });
+        if (!branch) {
+          throw new BadRequestException('Branch not found in this company.');
+        }
+      }
+      // All provided criteria are AND-ed together and resolved against ACTIVE
+      // employees only — by department, by branch, by role, or any combination.
+      const matched = await this.prisma.employee.findMany({
         where: {
           companyId,
-          departmentId: dto.departmentId,
           employmentStatus: 'ACTIVE',
+          ...(dto.departmentId ? { departmentId: dto.departmentId } : {}),
+          ...(dto.branchId ? { branchId: dto.branchId } : {}),
+          ...(dto.role ? { role: dto.role as any } : {}),
         },
         select: { id: true },
       });
       targetEmployeeIds = Array.from(
-        new Set([...targetEmployeeIds, ...deptEmployees.map((e) => e.id)]),
+        new Set([...targetEmployeeIds, ...matched.map((e) => e.id)]),
       );
     }
 
     if (targetEmployeeIds.length === 0) {
       throw new BadRequestException(
-        'No active employees selected for bulk assignment.',
+        'No active employees match the selected department, branch or role. Add employees or pick them individually.',
       );
     }
 
@@ -529,7 +543,7 @@ export class ScheduleService {
       : null;
 
     const allConflicts: ShiftComplianceConflict[] = [];
-    const schedulesToUpsert: Array<{
+    let schedulesToUpsert: Array<{
       employeeId: string;
       date: Date;
       shiftId: string | null;
@@ -580,7 +594,31 @@ export class ScheduleService {
       };
     }
 
-    // 5. Execute Upserts
+    // 5. Respect overwrite=false: employees who already have ANY schedule on
+    // a target date are skipped so existing rosters are never clobbered.
+    let skippedExisting = 0;
+    if (dto.overwrite === false) {
+      const existing = await this.prisma.schedule.findMany({
+        where: {
+          companyId,
+          employeeId: { in: targetEmployeeIds },
+          date: { gte: start, lte: end },
+        },
+        select: { employeeId: true, date: true },
+      });
+      const existingKeys = new Set(
+        existing.map(
+          (r) => `${r.employeeId}|${r.date.toISOString().slice(0, 10)}`,
+        ),
+      );
+      const before = schedulesToUpsert.length;
+      schedulesToUpsert = schedulesToUpsert.filter(
+        (item) => !existingKeys.has(`${item.employeeId}|${item.date.toISOString().slice(0, 10)}`),
+      );
+      skippedExisting = before - schedulesToUpsert.length;
+    }
+
+    // 6. Execute Upserts
     let upsertedCount = 0;
     for (const item of schedulesToUpsert) {
       await this.prisma.schedule.upsert({
@@ -614,7 +652,14 @@ export class ScheduleService {
       null,
       {
         totalAssigned: upsertedCount,
+        skippedExisting,
         employees: targetEmployeeIds.length,
+        criteria: {
+          departmentId: dto.departmentId || null,
+          branchId: dto.branchId || null,
+          role: dto.role || null,
+          individualIds: dto.employeeIds?.length || 0,
+        },
         startDate: dto.startDate,
         endDate: dto.endDate,
         conflictsOverridden: allConflicts.length,
@@ -624,10 +669,15 @@ export class ScheduleService {
     return {
       success: true,
       totalAssigned: upsertedCount,
+      skippedExisting,
       employeeCount: targetEmployeeIds.length,
       startDate: dto.startDate,
       endDate: dto.endDate,
       conflictsOverridden: allConflicts.length,
+      message:
+        upsertedCount > 0
+          ? `Assigned ${upsertedCount} schedule entri${upsertedCount === 1 ? 'y' : 'es'} for ${targetEmployeeIds.length} employee${targetEmployeeIds.length === 1 ? '' : 's'}${skippedExisting > 0 ? ` (${skippedExisting} existing entr${skippedExisting === 1 ? 'y' : 'ies'} preserved)` : ''}.`
+          : 'Nothing to assign — all target days already had schedules and overwrite was off.',
     };
   }
 

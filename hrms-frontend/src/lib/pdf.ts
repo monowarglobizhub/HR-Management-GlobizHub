@@ -7,6 +7,60 @@
 import { jsPDF } from "jspdf";
 import { formatMoney, DEFAULT_CURRENCY } from "./currency";
 
+// ── v3.21.0: Embedded professional font (DejaVu Sans) ──────────────────────
+// jsPDF's base-14 Helvetica uses WinAnsi encoding, so the rupee sign (₹,
+// U+20B9) rendered as garbage in every payslip/report and the typography
+// differed from the server-side PDFs (which embed DejaVu Sans). The TTFs
+// live in public/fonts (same files the backend LetterheadPdf registers).
+const PDF_FONT = "GlobizHR";
+let fontB64: { regular: string; bold: string } | null | undefined;
+
+function arrayBufferToBase64(buf: ArrayBuffer): string {
+  const bytes = new Uint8Array(buf);
+  let bin = "";
+  const CHUNK = 0x8000;
+  for (let i = 0; i < bytes.length; i += CHUNK) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + CHUNK));
+  }
+  return btoa(bin);
+}
+
+async function loadFontB64(url: string): Promise<string | null> {
+  try {
+    const res = await fetch(url);
+    if (!res.ok) return null;
+    return arrayBufferToBase64(await res.arrayBuffer());
+  } catch {
+    return null;
+  }
+}
+
+/** Idempotently register DejaVu Sans (regular + bold/italic) on a jsPDF
+ * instance. Falls back to the built-in Helvetica when the font files are
+ * unreachable (offline) so PDF generation never breaks. */
+export async function ensurePdfFonts(doc: jsPDF): Promise<void> {
+  if (fontB64 === undefined) {
+    const [regular, bold] = await Promise.all([
+      loadFontB64("/fonts/DejaVuSans.ttf"),
+      loadFontB64("/fonts/DejaVuSans-Bold.ttf"),
+    ]);
+    fontB64 = regular && bold ? { regular, bold } : null;
+  }
+  if (!fontB64) return; // graceful Helvetica fallback
+  try {
+    doc.addFileToVFS("DejaVuSans.ttf", fontB64.regular);
+    doc.addFont("DejaVuSans.ttf", PDF_FONT, "normal");
+    doc.addFileToVFS("DejaVuSans-Bold.ttf", fontB64.bold);
+    doc.addFont("DejaVuSans-Bold.ttf", PDF_FONT, "bold");
+    // No italic TTF vendored — map italic styles to the closest face so the
+    // footer/labels stay in the same family instead of silently reverting.
+    doc.addFont("DejaVuSans.ttf", PDF_FONT, "italic");
+    doc.addFont("DejaVuSans-Bold.ttf", PDF_FONT, "bolditalic");
+  } catch {
+    /* font registration is best-effort */
+  }
+}
+
 export type PdfTableColumn = { header: string; width?: number; align?: "left" | "right" | "center" };
 
 const BRAND: [number, number, number] = [16, 185, 129]; // emerald
@@ -71,7 +125,7 @@ function stampPoweredBy(doc: jsPDF, poweredBy?: boolean) {
     doc.setPage(i);
     const w = doc.internal.pageSize.getWidth();
     const h = doc.internal.pageSize.getHeight();
-    doc.setFont("helvetica", "italic");
+    doc.setFont(PDF_FONT,"italic");
     doc.setFontSize(7.5);
     doc.setTextColor(148, 163, 184);
     doc.text("Powered by GlobizHR", w / 2, h - 5, { align: "center" });
@@ -133,10 +187,10 @@ function docHeader(
     }
   }
   doc.setTextColor(255, 255, 255);
-  doc.setFont("helvetica", "bold");
+  doc.setFont(PDF_FONT,"bold");
   doc.setFontSize(14);
   doc.text(opts.title, textX, 12);
-  doc.setFont("helvetica", "normal");
+  doc.setFont(PDF_FONT,"normal");
   doc.setFontSize(9);
   if (opts.orgName) doc.text(fitText(doc, opts.orgName, pageWidth - textX - 60), textX, 19);
   if (opts.subtitle) {
@@ -162,11 +216,11 @@ function infoGrid(
       x = 14;
       cursor += 11;
     }
-    doc.setFont("helvetica", "bold");
+    doc.setFont(PDF_FONT,"bold");
     doc.setFontSize(8);
     doc.setTextColor(...MUTED);
     doc.text(label.toUpperCase(), x, cursor);
-    doc.setFont("helvetica", "normal");
+    doc.setFont(PDF_FONT,"normal");
     doc.setFontSize(9);
     doc.setTextColor(...INK);
     // Single measured line with ellipsis — never overflows the column,
@@ -197,7 +251,7 @@ function table(
   const drawHeader = (cy: number): number => {
     doc.setFillColor(241, 245, 249);
     doc.rect(margin, cy, usable, rowHeight, "F");
-    doc.setFont("helvetica", "bold");
+    doc.setFont(PDF_FONT,"bold");
     doc.setFontSize(8.5);
     doc.setTextColor(...INK);
     let x = margin + 2;
@@ -212,16 +266,16 @@ function table(
   };
 
   let cursor = drawHeader(y);
-  doc.setFont("helvetica", "normal");
+  doc.setFont(PDF_FONT,"normal");
 
   const renderRow = (r: (string | number)[], style?: "bold") => {
     if (cursor > pageHeight - 20) {
       doc.addPage();
       cursor = 14;
       cursor = drawHeader(cursor);
-      doc.setFont("helvetica", style === "bold" ? "bold" : "normal");
+      doc.setFont(PDF_FONT,style === "bold" ? "bold" : "normal");
     }
-    if (style === "bold") doc.setFont("helvetica", "bold");
+    if (style === "bold") doc.setFont(PDF_FONT,"bold");
     rows.length && doc.setTextColor(...INK);
     let x = margin + 2;
     cols.forEach((c, i) => {
@@ -239,7 +293,7 @@ function table(
     doc.setDrawColor(226, 232, 240);
     doc.line(margin, cursor + rowHeight, margin + usable, cursor + rowHeight);
     cursor += rowHeight;
-    doc.setFont("helvetica", "normal");
+    doc.setFont(PDF_FONT,"normal");
   };
 
   rows.forEach((r, idx) => {
@@ -307,8 +361,9 @@ export interface PayslipPdfData {
 
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 
-export function generatePayslipPdf(d: PayslipPdfData): jsPDF {
+export async function generatePayslipPdf(d: PayslipPdfData): Promise<jsPDF> {
   const doc = new jsPDF({ unit: "mm", format: "a4" });
+  await ensurePdfFonts(doc);
   const currency = d.currency || DEFAULT_CURRENCY;
   const pageWidth = doc.internal.pageSize.getWidth();
   const pageHeight = doc.internal.pageSize.getHeight();
@@ -325,7 +380,7 @@ export function generatePayslipPdf(d: PayslipPdfData): jsPDF {
 
   let y = 32;
   // Company address + payslip number (fitted single lines, muted)
-  doc.setFont("helvetica", "normal");
+  doc.setFont(PDF_FONT,"normal");
   doc.setFontSize(8);
   doc.setTextColor(...MUTED);
   doc.text(fitText(doc, d.company?.address || "", pageWidth / 2 - 20), margin, y);
@@ -369,7 +424,7 @@ export function generatePayslipPdf(d: PayslipPdfData): jsPDF {
     doc.setFillColor(...BRAND);
     doc.rect(x, y, colWidth, 7, "F");
     doc.setTextColor(255, 255, 255);
-    doc.setFont("helvetica", "bold");
+    doc.setFont(PDF_FONT,"bold");
     doc.setFontSize(9);
     doc.text(title, x + 2, y + 5);
     doc.setTextColor(...INK);
@@ -394,7 +449,7 @@ export function generatePayslipPdf(d: PayslipPdfData): jsPDF {
       doc.rect(margin + colWidth, ry, colWidth, rowH, "F");
     }
     doc.setFontSize(8.5);
-    doc.setFont("helvetica", "normal");
+    doc.setFont(PDF_FONT,"normal");
     const le = leftRows[i];
     if (le) {
       doc.text(fitText(doc, String(le[0]), colWidth / 2), margin + 2, ry + Math.min(4.5, rowH - 1.5));
@@ -416,7 +471,7 @@ export function generatePayslipPdf(d: PayslipPdfData): jsPDF {
   const boxH = 8;
   doc.setFillColor(236, 253, 245);
   doc.rect(margin, totalY, colWidth, boxH, "F");
-  doc.setFont("helvetica", "bold");
+  doc.setFont(PDF_FONT,"bold");
   doc.setFontSize(9);
   doc.text("Gross Earnings", margin + 2, totalY + 5.5);
   doc.text(formatMoney(d.grossEarnings, currency, { decimals: 2 }), margin + colWidth - 2, totalY + 5.5, { align: "right" });
@@ -436,7 +491,7 @@ export function generatePayslipPdf(d: PayslipPdfData): jsPDF {
 
   // ---- 5. Footer note anchored to the bottom of the last page --------------
   doc.setTextColor(...MUTED);
-  doc.setFont("helvetica", "normal");
+  doc.setFont(PDF_FONT,"normal");
   doc.setFontSize(8);
   const footLines = textLines(
     doc,
@@ -461,11 +516,11 @@ export function generatePayslipPdf(d: PayslipPdfData): jsPDF {
     doc.roundedRect(margin, footY, pageWidth - margin * 2, 10, 1.5, 1.5, "F");
     doc.setDrawColor(203, 213, 225);
     doc.roundedRect(margin, footY, pageWidth - margin * 2, 10, 1.5, 1.5, "S");
-    doc.setFont("helvetica", "bold");
+    doc.setFont(PDF_FONT,"bold");
     doc.setFontSize(7.5);
     doc.setTextColor(...MUTED);
     doc.text("EMPLOYER CONTRIBUTIONS (paid by the company — NOT deducted from salary)", margin + 3, footY + 4);
-    doc.setFont("helvetica", "normal");
+    doc.setFont(PDF_FONT,"normal");
     doc.text(fitText(doc, parts.join("  ·  "), pageWidth - margin * 2 - 6), margin + 3, footY + 8);
     footerShift = 14;
   }
@@ -516,8 +571,9 @@ export interface InvoicePdfData {
   payments?: Array<{ gateway?: string; amount?: any; createdAt?: string | Date; status?: string }>;
 }
 
-export function generateInvoicePdf(inv: InvoicePdfData): jsPDF {
+export async function generateInvoicePdf(inv: InvoicePdfData): Promise<jsPDF> {
   const doc = new jsPDF({ unit: "mm", format: "a4" });
+  await ensurePdfFonts(doc);
   const currency = inv.currency || DEFAULT_CURRENCY;
   const fmt = (n: any) => formatMoney(n, currency, { decimals: 2 });
   let y = docHeader(doc, {
@@ -531,7 +587,7 @@ export function generateInvoicePdf(inv: InvoicePdfData): jsPDF {
   const colWidth = (pageWidth - 28) / 2;
 
   // Seller / Buyer blocks
-  doc.setFont("helvetica", "bold");
+  doc.setFont(PDF_FONT,"bold");
   doc.setFontSize(9);
   doc.setTextColor(...MUTED);
   doc.text("FROM (SUPPLIER)", 14, y);
@@ -544,7 +600,7 @@ export function generateInvoicePdf(inv: InvoicePdfData): jsPDF {
   const buyerLines = textLines(doc, inv.buyer?.name || "—", 45);
   buyerLines.forEach((l, i) => doc.text(l, 14 + colWidth, y + i * 4.6));
   y += Math.max(sellerLines.length, buyerLines.length) * 4.6 + 2;
-  doc.setFont("helvetica", "normal");
+  doc.setFont(PDF_FONT,"normal");
   doc.setFontSize(8.5);
   doc.setTextColor(...MUTED);
   const sellerAddrLines = textLines(doc, inv.sellerAddress || "", 50);
@@ -654,7 +710,7 @@ export function generateInvoicePdf(inv: InvoicePdfData): jsPDF {
 // GENERIC TABLE PDF (payroll sheet, attendance, reports)
 // ==========================================
 
-export function generateTablePdf(opts: {
+export async function generateTablePdf(opts: {
   title: string;
   orgName?: string;
   subtitle?: string;
@@ -668,8 +724,9 @@ export function generateTablePdf(opts: {
   logoDataUrl?: string | null;
   /** false hides the "Powered by GlobizHR" footer (paid plans / opt-out) */
   poweredBy?: boolean;
-}): jsPDF {
+}): Promise<jsPDF> {
   const doc = new jsPDF({ unit: "mm", format: "a4", orientation: opts.columns.length > 6 ? "landscape" : "portrait" });
+  await ensurePdfFonts(doc);
   const y = docHeader(doc, {
     title: opts.title,
     orgName: opts.orgName,
@@ -689,7 +746,7 @@ export function generateTablePdf(opts: {
     doc.setPage(i);
     const w = doc.internal.pageSize.getWidth();
     const h = doc.internal.pageSize.getHeight();
-    doc.setFont("helvetica", "normal");
+    doc.setFont(PDF_FONT,"normal");
     doc.setFontSize(7.5);
     doc.setTextColor(148, 163, 184);
     const brandText = opts.poweredBy === false

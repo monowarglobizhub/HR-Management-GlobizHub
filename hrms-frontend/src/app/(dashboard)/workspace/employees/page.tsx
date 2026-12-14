@@ -10,6 +10,7 @@ import { useEffect, useState, useCallback, useMemo } from "react";
 import { useSearchParams } from "next/navigation";
 import { useQuery } from "@tanstack/react-query";
 import api, { employeesApi, API_BASE_URL } from "@/lib/api";
+import { downloadEmployeeBlob } from "@/lib/api/employees";
 import {
   Loader2,
   Search,
@@ -37,6 +38,7 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Badge } from "@/components/ui/badge";
 import { CardGridSkeleton, TableSkeleton } from "@/components/skeletons";
 import { useModulePermission } from "@/context/PermissionContext";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
@@ -76,6 +78,22 @@ interface Employee {
   gender?: string;
   joiningDate?: string;
   createdAt?: string;
+  // Journey & salary fields returned by GET /employees (salaryStructure is
+  // admin/HR only; journey summarizes probation/confirmation state)
+  employmentType?: string;
+  monthlyGross?: number | null;
+  pfEnrolled?: boolean;
+  esiEnrolled?: boolean;
+  uanNumber?: string | null;
+  pfAccountNumber?: string | null;
+  journey?: {
+    phase: "PROBATION" | "CONFIRMED";
+    isOnProbation?: boolean;
+    probationEndDate?: string | null;
+    confirmationDate?: string | null;
+    monthsSinceJoining?: number;
+  } | null;
+  salaryStructure?: Record<string, number> | null;
 }
 
 function EmployeeDirectoryPageInner() {
@@ -95,12 +113,20 @@ function EmployeeDirectoryPageInner() {
     setSelectedBranch(storeBranchId && storeBranchId !== "all" ? storeBranchId : "");
   }, [storeBranchId]);
   const [selectedStatus, setSelectedStatus] = useState<string>("ALL");
+  // Journey & salary type filters (server-side, appended to GET /employees)
+  const [selectedEmploymentType, setSelectedEmploymentType] = useState("ALL");
+  const [selectedJourneyPhase, setSelectedJourneyPhase] = useState("ALL");
+  const [selectedStatutory, setSelectedStatutory] = useState("ALL");
+  const [joinedFrom, setJoinedFrom] = useState("");
+  const [joinedTo, setJoinedTo] = useState("");
   const [viewMode, setViewMode] = useState<"card" | "list">("card");
   const [resendingId, setResendingId] = useState<string | null>(null);
 
   // Bulk actions (CEO req, Dec 2026): row multi-select + bulk bar
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [isBulkAssignOpen, setIsBulkAssignOpen] = useState(false);
+  // v3.22: company-wide Excel/CSV/PDF export in flight (shared by the export buttons)
+  const [isExportingExcel, setIsExportingExcel] = useState(false);
 
   // employeeId → assigned salary-structure summary (shared cache key with the
   // bulk-assign dialog, so it refreshes automatically after assignment)
@@ -117,6 +143,21 @@ function EmployeeDirectoryPageInner() {
   const canCreate = useModulePermission("employees", "create");
   const canEdit = useModulePermission("employees", "edit");
   const canDelete = useModulePermission("employees", "delete");
+
+  // Bulk-selection audit (v3.21.0): mirror the backend PermissionsGuard's
+  // "manage" semantics — manage passes when ANY of create/edit/delete is
+  // granted on the module. The bulk bar's buttons hit:
+  //   GET /employees/export               → employee.manage
+  //   POST /payroll/templates/bulk-assign → payroll.manage
+  // so the checkboxes and each action are only shown when the caller can
+  // actually pass the backend guard (e.g. a view-only designation or a
+  // manager with payroll view no longer sees 403-bound controls).
+  const canManageEmployees = canCreate || canEdit || canDelete;
+  const canPayrollManage =
+    useModulePermission("payroll", "create") ||
+    useModulePermission("payroll", "edit") ||
+    useModulePermission("payroll", "delete");
+  const canBulkAct = canManageEmployees || canPayrollManage;
 
   // Fetch unique department list from company
   useEffect(() => {
@@ -155,6 +196,21 @@ function EmployeeDirectoryPageInner() {
       if (selectedRole) {
         params.role = selectedRole;
       }
+      if (selectedEmploymentType && selectedEmploymentType !== "ALL") {
+        params.employmentType = selectedEmploymentType;
+      }
+      if (selectedJourneyPhase && selectedJourneyPhase !== "ALL") {
+        params.journeyPhase = selectedJourneyPhase;
+      }
+      if (selectedStatutory && selectedStatutory !== "ALL") {
+        params.statutory = selectedStatutory;
+      }
+      if (joinedFrom) {
+        params.joinedFrom = joinedFrom;
+      }
+      if (joinedTo) {
+        params.joinedTo = joinedTo;
+      }
 
       const data = await employeesApi.getAll(params);
       setEmployees(Array.isArray(data) ? data : []);
@@ -163,7 +219,7 @@ function EmployeeDirectoryPageInner() {
     } finally {
       setLoading(false);
     }
-  }, [selectedStatus, searchTerm, selectedDepartment, selectedRole, selectedBranch]);
+  }, [selectedStatus, searchTerm, selectedDepartment, selectedRole, selectedBranch, selectedEmploymentType, selectedJourneyPhase, selectedStatutory, joinedFrom, joinedTo]);
 
   useEffect(() => {
     const handler = setTimeout(() => {
@@ -270,6 +326,63 @@ function EmployeeDirectoryPageInner() {
   // Branch display: direct branch, else the department's branch
   const getBranchName = (emp: Employee) =>
     emp.branch?.name ?? emp.department?.branch?.name ?? null;
+
+  // Employment type display label (humanizes unexpected backend values too)
+  const employmentTypeLabels: Record<string, string> = {
+    FULL_TIME: "Full-time",
+    PART_TIME: "Part-time",
+    INTERN: "Intern",
+    CONTRACT: "Contract",
+  };
+  const getEmploymentTypeLabel = (emp: Employee) => {
+    const raw = emp.employmentType || "";
+    if (!raw) return "";
+    return (
+      employmentTypeLabels[raw] ||
+      raw.replace(/_/g, " ").toLowerCase().replace(/^\w/, (c) => c.toUpperCase())
+    );
+  };
+
+  // Journey phase badge: amber while on probation (with the probation end
+  // date, YYYY-MM-DD), emerald outline once confirmed
+  const getJourneyBadge = (emp: Employee) => {
+    const journey = emp.journey;
+    if (!journey) return null;
+    if (journey.phase === "PROBATION") {
+      return (
+        <Badge variant="outline" className="border-amber-300 bg-amber-50 text-amber-700 dark:border-amber-500/40 dark:bg-amber-500/10 dark:text-amber-300 text-[10px] px-1.5 py-0 font-medium">
+          Probation{journey.probationEndDate ? ` · ends ${journey.probationEndDate}` : ""}
+        </Badge>
+      );
+    }
+    if (journey.phase === "CONFIRMED") {
+      return (
+        <Badge variant="outline" className="border-emerald-300 bg-emerald-50 text-emerald-700 dark:border-emerald-500/40 dark:bg-emerald-500/10 dark:text-emerald-300 text-[10px] px-1.5 py-0 font-medium">
+          Confirmed
+        </Badge>
+      );
+    }
+    return null;
+  };
+
+  // Tiny statutory enrollment chips (PF / ESI) shown next to the journey badge
+  const getStatutoryChips = (emp: Employee) => {
+    if (!emp.pfEnrolled && !emp.esiEnrolled) return null;
+    return (
+      <span className="inline-flex items-center gap-1">
+        {emp.pfEnrolled && (
+          <Badge variant="outline" className="text-[9px] px-1 py-0 text-slate-500">
+            PF
+          </Badge>
+        )}
+        {emp.esiEnrolled && (
+          <Badge variant="outline" className="text-[9px] px-1 py-0 text-slate-500">
+            ESI
+          </Badge>
+        )}
+      </span>
+    );
+  };
 
   // Instant client-side matching fallback
   const filteredEmployees = employees.filter(emp => {
@@ -382,6 +495,50 @@ function EmployeeDirectoryPageInner() {
     [employees, selectedIds]
   );
 
+  // v3.22: name of the branch currently active in the branch filter (null when
+  // "All Branches") — passed to the bulk-import modal as the fallback branch
+  // for rows whose Branch cell is empty, and used by the branch-wise export.
+  const selectedBranchName = selectedBranch
+    ? branches.find((b) => b.id === selectedBranch)?.name || null
+    : null;
+
+  // Active journey/statutory/type/DOJ filters → query params shared by the
+  // employees fetch and every export call, so downloads match what is on screen.
+  const getJourneyFilterParams = useCallback(() => {
+    const params: Record<string, string> = {};
+    if (selectedEmploymentType !== "ALL") params.employmentType = selectedEmploymentType;
+    if (selectedJourneyPhase !== "ALL") params.journeyPhase = selectedJourneyPhase;
+    if (selectedStatutory !== "ALL") params.statutory = selectedStatutory;
+    if (joinedFrom) params.joinedFrom = joinedFrom;
+    if (joinedTo) params.joinedTo = joinedTo;
+    return params;
+  }, [selectedEmploymentType, selectedJourneyPhase, selectedStatutory, joinedFrom, joinedTo]);
+
+  // v3.22: company-wide employee export — GET /employees/export?branchId&format
+  // (branchId "all" → All Employees sheet + one sheet per branch; a branch id
+  // → that branch only; format "xlsx" → workbook, "csv" → single flat file,
+  // "pdf" → PDF document). The active journey/statutory/type/DOJ filters are
+  // appended so every export matches the directory. Blobs are downloaded with
+  // the shared helper.
+  const handleExport = async (branchId: string, format: "xlsx" | "csv" | "pdf") => {
+    try {
+      setIsExportingExcel(true);
+      const res = await api.get("/employees/export", {
+        params: { branchId: branchId || "all", format, ...getJourneyFilterParams() },
+        responseType: "blob",
+      });
+      downloadEmployeeBlob(
+        res,
+        `employees-export-${new Date().toISOString().split("T")[0]}.${format}`
+      );
+    } catch (error: any) {
+      console.error("Failed to export employees:", error);
+      alert(error?.response?.data?.message || "Failed to export employees.");
+    } finally {
+      setIsExportingExcel(false);
+    }
+  };
+
   // Salary-template badge label for an employee (from the assignments endpoint)
   const getSalaryTemplateLabel = (emp: Employee) => {
     const assignment = (salaryAssignments as Record<string, any> | undefined)?.[emp.id];
@@ -411,6 +568,39 @@ function EmployeeDirectoryPageInner() {
     );
   }).length;
 
+  // Active extra (journey/salary) filters → clearable chips above the list
+  const statutoryLabels: Record<string, string> = {
+    PF: "With PF",
+    NO_PF: "Without PF",
+    ESI: "With ESI",
+    NO_ESI: "Without ESI",
+  };
+  const activeJourneyChips: Array<{ label: string; clear: () => void }> = [];
+  if (selectedEmploymentType !== "ALL") {
+    activeJourneyChips.push({
+      label: `Type: ${employmentTypeLabels[selectedEmploymentType] || selectedEmploymentType}`,
+      clear: () => setSelectedEmploymentType("ALL"),
+    });
+  }
+  if (selectedJourneyPhase !== "ALL") {
+    activeJourneyChips.push({
+      label: selectedJourneyPhase === "PROBATION" ? "Journey: On probation" : "Journey: Confirmed",
+      clear: () => setSelectedJourneyPhase("ALL"),
+    });
+  }
+  if (selectedStatutory !== "ALL") {
+    activeJourneyChips.push({
+      label: `Statutory: ${statutoryLabels[selectedStatutory] || selectedStatutory}`,
+      clear: () => setSelectedStatutory("ALL"),
+    });
+  }
+  if (joinedFrom) {
+    activeJourneyChips.push({ label: `Joined from ${joinedFrom}`, clear: () => setJoinedFrom("") });
+  }
+  if (joinedTo) {
+    activeJourneyChips.push({ label: `Joined to ${joinedTo}`, clear: () => setJoinedTo("") });
+  }
+
   return (
     <div className="max-w-[1200px] mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 space-y-6">
       {/* Header section */}
@@ -426,7 +616,10 @@ function EmployeeDirectoryPageInner() {
             </Link>
             {canCreate && (
               <>
-                <BulkImportEmployeesModal onImportSuccess={fetchEmployees} />
+                <BulkImportEmployeesModal
+                  onImportSuccess={fetchEmployees}
+                  fallbackBranchName={selectedBranchName}
+                />
                 <AddEmployeeModal />
               </>
             )}
@@ -626,8 +819,100 @@ function EmployeeDirectoryPageInner() {
         </div>
       </div>
 
-      {/* Bulk action bar (CEO req, Dec 2026) — appears when 1+ rows selected */}
-      {selectedIds.size > 0 && (
+      {/* Journey & salary type filter row (server-side filters, wraps on mobile) */}
+      <div className="bg-card border border-border/80 rounded-[16px] p-3 sm:p-4 apple-shadow-card">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground mr-1">
+            Journey &amp; Salary
+          </span>
+          <select
+            value={selectedEmploymentType}
+            onChange={(e) => setSelectedEmploymentType(e.target.value)}
+            className="h-9 px-3 py-1.5 rounded-[10px] border-0 bg-fill text-foreground text-[13px] focus:outline-none focus:ring-1 focus:ring-primary w-full sm:w-36 cursor-pointer"
+            aria-label="Filter by employment type"
+          >
+            <option value="ALL">All types</option>
+            <option value="FULL_TIME">Full-time</option>
+            <option value="PART_TIME">Part-time</option>
+            <option value="INTERN">Intern</option>
+            <option value="CONTRACT">Contract</option>
+          </select>
+          <select
+            value={selectedJourneyPhase}
+            onChange={(e) => setSelectedJourneyPhase(e.target.value)}
+            className="h-9 px-3 py-1.5 rounded-[10px] border-0 bg-fill text-foreground text-[13px] focus:outline-none focus:ring-1 focus:ring-primary w-full sm:w-40 cursor-pointer"
+            aria-label="Filter by journey phase"
+          >
+            <option value="ALL">All</option>
+            <option value="PROBATION">On probation</option>
+            <option value="CONFIRMED">Confirmed</option>
+          </select>
+          <select
+            value={selectedStatutory}
+            onChange={(e) => setSelectedStatutory(e.target.value)}
+            className="h-9 px-3 py-1.5 rounded-[10px] border-0 bg-fill text-foreground text-[13px] focus:outline-none focus:ring-1 focus:ring-primary w-full sm:w-40 cursor-pointer"
+            aria-label="Filter by statutory enrollment"
+          >
+            <option value="ALL">All</option>
+            <option value="PF">With PF</option>
+            <option value="NO_PF">Without PF</option>
+            <option value="ESI">With ESI</option>
+            <option value="NO_ESI">Without ESI</option>
+          </select>
+          <div className="flex items-center gap-1.5">
+            <span className="text-[11px] text-muted-foreground shrink-0">Joined</span>
+            <Input
+              type="date"
+              value={joinedFrom}
+              onChange={(e) => setJoinedFrom(e.target.value)}
+              className="h-9 bg-fill border-0 rounded-[10px] text-[13px] w-full sm:w-36"
+              aria-label="Joined from"
+              title="Joined from"
+            />
+          </div>
+          <div className="flex items-center gap-1.5">
+            <span className="text-[11px] text-muted-foreground shrink-0">To</span>
+            <Input
+              type="date"
+              value={joinedTo}
+              onChange={(e) => setJoinedTo(e.target.value)}
+              className="h-9 bg-fill border-0 rounded-[10px] text-[13px] w-full sm:w-36"
+              aria-label="Joined to"
+              title="Joined to"
+            />
+          </div>
+        </div>
+      </div>
+
+      {/* Active journey/salary filter chips + result count (hidden when none) */}
+      {activeJourneyChips.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-xs font-medium text-muted-foreground">
+            {filteredEmployees.length} employee{filteredEmployees.length === 1 ? "" : "s"} match
+          </span>
+          {activeJourneyChips.map((chip) => (
+            <Badge
+              key={chip.label}
+              variant="outline"
+              className="gap-1 bg-card text-[11px] font-medium text-foreground"
+            >
+              {chip.label}
+              <button
+                type="button"
+                onClick={chip.clear}
+                className="hover:text-destructive cursor-pointer"
+                aria-label={`Clear ${chip.label} filter`}
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </Badge>
+          ))}
+        </div>
+      )}
+
+      {/* Bulk action bar (CEO req, Dec 2026) — appears when 1+ rows selected.
+          Only for users who can actually call one of the bar's endpoints. */}
+      {canBulkAct && selectedIds.size > 0 && (
         <div className="bg-card border border-primary/30 rounded-[16px] px-3 py-2.5 sm:px-4 apple-shadow-card flex flex-col sm:flex-row sm:items-center gap-3">
           <div className="flex items-center gap-2 min-w-0">
             <span className="inline-flex items-center justify-center min-w-6 h-6 px-1.5 rounded-full bg-primary text-primary-foreground text-xs font-bold tabular-nums">
@@ -645,10 +930,49 @@ function EmployeeDirectoryPageInner() {
             </button>
           </div>
           <div className="flex flex-wrap items-center gap-2 sm:ml-auto">
-            <button className={btn.primary} onClick={() => setIsBulkAssignOpen(true)}>
-              <Briefcase className="h-4 w-4" />
-              Assign Salary Template
-            </button>
+            {canPayrollManage && (
+              <button className={btn.primary} onClick={() => setIsBulkAssignOpen(true)}>
+                <Briefcase className="h-4 w-4" />
+                Assign Salary Template
+              </button>
+            )}
+            {canManageEmployees && (
+              <button
+                className={btn.outline}
+                onClick={() => handleExport("all", "xlsx")}
+                disabled={isExportingExcel}
+                title="Export every employee matching the active filters (All Employees sheet + one sheet per branch) to Excel"
+              >
+                <Download className="h-4 w-4" />
+                {isExportingExcel ? "Exporting..." : "Export Excel (All Branches)"}
+              </button>
+            )}
+            {canManageEmployees && (
+              <button
+                className={btn.outline}
+                onClick={() => handleExport(selectedBranch || "all", "xlsx")}
+                disabled={isExportingExcel}
+                title={
+                  selectedBranch
+                    ? `Export the "${selectedBranchName || "selected"}" branch to Excel`
+                    : "Export branch-wise Excel (one sheet per branch)"
+                }
+              >
+                <Download className="h-4 w-4" />
+                Export Branch-wise (Excel)
+              </button>
+            )}
+            {canManageEmployees && (
+              <button
+                className={btn.outline}
+                onClick={() => handleExport(selectedBranch || "all", "pdf")}
+                disabled={isExportingExcel}
+                title="Export the directory with the active journey / statutory / DOJ filters to PDF"
+              >
+                <Download className="h-4 w-4" />
+                Export PDF
+              </button>
+            )}
             <button
               className={btn.outline}
               onClick={exportSelectedCsv}
@@ -806,6 +1130,21 @@ function EmployeeDirectoryPageInner() {
                               {emp.department?.name || "Unassigned"}
                             </span>
                           </div>
+
+                          {/* Employment type + journey phase + PF/ESI chips */}
+                          {(getEmploymentTypeLabel(emp) || getJourneyBadge(emp)) && (
+                            <div className="flex items-center text-muted-foreground gap-2">
+                              <Briefcase className="h-3.5 w-3.5 shrink-0 text-muted-foreground/60" />
+                              <span className="font-semibold uppercase tracking-wider text-muted-foreground/50 w-10">Type</span>
+                              <span className="flex flex-wrap items-center gap-1 flex-1 min-w-0">
+                                <span className="text-foreground font-medium">
+                                  {getEmploymentTypeLabel(emp) || "—"}
+                                </span>
+                                {getJourneyBadge(emp)}
+                                {getStatutoryChips(emp)}
+                              </span>
+                            </div>
+                          )}
                         </div>
 
                         {/* Action Buttons */}
@@ -863,18 +1202,21 @@ function EmployeeDirectoryPageInner() {
               <thead>
                 <tr>
                   <th className={`${th} w-10`}>
-                    <input
-                      type="checkbox"
-                      className="h-4 w-4 accent-indigo-600 cursor-pointer"
-                      checked={allFilteredSelected}
-                      onChange={toggleSelectAllFiltered}
-                      aria-label="Select all filtered employees"
-                      title="Select all filtered employees"
-                    />
+                    {canBulkAct && (
+                      <input
+                        type="checkbox"
+                        className="h-4 w-4 accent-indigo-600 cursor-pointer"
+                        checked={allFilteredSelected}
+                        onChange={toggleSelectAllFiltered}
+                        aria-label="Select all filtered employees"
+                        title="Select all filtered employees"
+                      />
+                    )}
                   </th>
                   <th className={th}>Name</th>
                   <th className={th}>Employee ID</th>
                   <th className={th}>Status</th>
+                  <th className={th}>Type / Phase</th>
                   <th className={th}>Email</th>
                   <th className={th}>Role</th>
                   <th className={th}>Branch</th>
@@ -888,7 +1230,7 @@ function EmployeeDirectoryPageInner() {
               <tbody>
                 {filteredEmployees.length === 0 ? (
                   <tr>
-                    <td className={`${td} h-24 text-center text-slate-400`} colSpan={12}>
+                    <td className={`${td} h-24 text-center text-slate-400`} colSpan={13}>
                       No employees found matching the selected filters.
                     </td>
                   </tr>
@@ -898,13 +1240,15 @@ function EmployeeDirectoryPageInner() {
                     return (
                       <tr key={emp.id} className="transition-colors hover:bg-slate-50/70">
                         <td className={td}>
-                          <input
-                            type="checkbox"
-                            className="h-4 w-4 accent-indigo-600 cursor-pointer"
-                            checked={selectedIds.has(emp.id)}
-                            onChange={() => toggleEmployeeSelection(emp.id)}
-                            aria-label={`Select ${emp.firstName} ${emp.lastName}`}
-                          />
+                          {canBulkAct && (
+                            <input
+                              type="checkbox"
+                              className="h-4 w-4 accent-indigo-600 cursor-pointer"
+                              checked={selectedIds.has(emp.id)}
+                              onChange={() => toggleEmployeeSelection(emp.id)}
+                              aria-label={`Select ${emp.firstName} ${emp.lastName}`}
+                            />
+                          )}
                         </td>
                         <td className={td}>
                           <Link
@@ -933,6 +1277,26 @@ function EmployeeDirectoryPageInner() {
 
                         <td className={td}>
                           {getStatusBadge(emp.employmentStatus)}
+                        </td>
+
+                        {/* Employee Type / Phase cell: employment type label +
+                            journey badge + tiny PF/ESI enrollment chips */}
+                        <td className={td}>
+                          <div className="flex flex-col items-start gap-1">
+                            {getEmploymentTypeLabel(emp) ? (
+                              <span className="text-xs font-medium text-slate-700">
+                                {getEmploymentTypeLabel(emp)}
+                              </span>
+                            ) : (
+                              <span className="text-xs italic text-slate-400">—</span>
+                            )}
+                            {(getJourneyBadge(emp) || getStatutoryChips(emp)) && (
+                              <span className="inline-flex flex-wrap items-center gap-1">
+                                {getJourneyBadge(emp)}
+                                {getStatutoryChips(emp)}
+                              </span>
+                            )}
+                          </div>
                         </td>
 
                         <td className={`${td} text-xs text-slate-500`}>

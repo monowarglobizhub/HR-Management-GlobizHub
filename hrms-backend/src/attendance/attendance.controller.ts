@@ -60,6 +60,22 @@ export class AttendanceController {
     );
   }
 
+  // v3.21.0 Break system — tap to start/end a break inside the clock-in
+  // window. Break minutes are deducted from worked hours and checked against
+  // the daily/weekly/monthly allowance (employee override ?? company policy).
+  @Post('break-start')
+  async startBreak(@Request() req) {
+    return this.attendanceService.startBreak(
+      req.user.sub,
+      req.user.companyId,
+    );
+  }
+
+  @Post('break-end')
+  async endBreak(@Request() req) {
+    return this.attendanceService.endBreak(req.user.sub, req.user.companyId);
+  }
+
   @Get('my-history')
   async getMyHistory(@Request() req) {
     return this.attendanceService.getMyHistory(

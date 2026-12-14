@@ -12,12 +12,16 @@ import {
   Query,
   Patch,
   Delete,
+  Optional,
 } from '@nestjs/common';
 import type { Response as ExpressResponse } from 'express';
 import { PayrollService } from './payroll.service';
 import { PayrollRegisterXlsxService, MONTH_NAMES } from './payroll-register-xlsx.service';
 import { PayrollDetailedReportXlsxService } from './payroll-detailed-report-xlsx.service';
 import { PayrollChallanXlsxService } from './payroll-challan-xlsx.service';
+import { WageRegisterXxviiService } from './wage-register-xxvii.service';
+import { PayrollRegister4SheetService } from './payroll-register-4sheet.service';
+import { PrismaService } from '../prisma/prisma.service';
 import { BulkStatusDto } from './dto/bulk-status.dto';
 import { AuthGuard } from '../auth/auth.guard';
 import { PermissionsGuard } from '../auth/guards/permissions.guard';
@@ -47,7 +51,17 @@ export class PayrollController {
     private readonly payrollRegisterXlsxService: PayrollRegisterXlsxService,
     private readonly payrollDetailedReportXlsxService: PayrollDetailedReportXlsxService,
     private readonly payrollChallanXlsxService: PayrollChallanXlsxService,
+    private readonly wageRegisterXxviiService: WageRegisterXxviiService,
     private readonly gratuityService: GratuityService,
+    private readonly prisma: PrismaService,
+    // Register-4Sheet workbook service (parallel workstream). Optional DI +
+    // runtime fallback below keep the app bootable even while the payroll
+    // module provider registration lags behind.
+    //
+    // CONTRACT: PayrollRegister4SheetService.generate4Sheet(
+    //   month: number, year: number, companyId: string): Promise<Buffer>
+    @Optional()
+    private readonly payrollRegister4SheetService?: PayrollRegister4SheetService,
   ) {}
 
   // HR/Admin: Generate payroll for a single employee
@@ -196,6 +210,34 @@ export class PayrollController {
     return this.gratuityService.getGratuitySummary(req.user.companyId);
   }
 
+  // v3.23.0 — Gratuity detail for ONE employee (Act inputs, provision since
+  // joining, payouts settled) + payout recording + payouts register.
+  @Get('gratuity/:employeeId/detail')
+  @RequirePermissions('payroll.view')
+  async gratuityDetail(@Request() req, @Param('employeeId') employeeId: string) {
+    return this.gratuityService.getGratuityDetail(req.user.companyId, employeeId);
+  }
+
+  @Post('gratuity/payouts')
+  @RequirePermissions('payroll.manage')
+  async recordGratuityPayout(@Request() req, @Body() body: any) {
+    return this.gratuityService.recordGratuityPayout(
+      req.user.companyId,
+      body,
+      req.user.sub,
+    );
+  }
+
+  @Get('gratuity/payouts')
+  @RequirePermissions('payroll.view')
+  async listGratuityPayouts(
+    @Request() req,
+    @Query('from') from: string | undefined,
+    @Query('to') to: string | undefined,
+  ) {
+    return this.gratuityService.listGratuityPayouts(req.user.companyId, from, to);
+  }
+
   // v3.13.0 — Payroll insights for the graphical console: 12-month payout
   // trend, department-wise cost split and YTD totals for the selected year
   @Get('insights')
@@ -304,6 +346,35 @@ export class PayrollController {
     );
     res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
     return res.status(200).send(workbookBuffer);
+  }
+
+  // v3.23.0 — REGISTER OF WAGES (Form No. XXVII, Rule 78(1)(a) TN Contract
+  // Labour Rules). Reproduces the customer's uploaded register workbook
+  // column-for-column with live formulas for any wage period, fed from
+  // SalaryStructure + PayrollRecord (LOP, loans, TDS, OT).
+  @Get('wage-register-xlsx')
+  @RequirePermissions('payroll.view')
+  async downloadWageRegisterXlsx(
+    @Request() req,
+    @Query('month', ParseIntPipe) month: number,
+    @Query('year', ParseIntPipe) year: number,
+    @Query('branchId') branchId: string | undefined,
+    @Response() res: ExpressResponse,
+  ) {
+    const { buffer, filename } =
+      await this.wageRegisterXxviiService.generateWageRegisterWorkbook(
+        req.user.companyId,
+        month,
+        year,
+        branchId || undefined,
+      );
+    const monthName = MONTH_NAMES[month - 1] || String(month);
+    res.setHeader(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    );
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    return res.status(200).send(buffer);
   }
 
   // HR/Admin: ESIC challan workbook (Excel) — employer code, wage/ESIC totals,
@@ -766,5 +837,106 @@ export class PayrollController {
       financialYear || '2026-2027',
       quarter || 1,
     );
+  }
+
+  // ==========================================
+  // BONUS AWARDS (FESTIVAL / PERFORMANCE / EX-GRATIA / ...)
+  // ==========================================
+
+  // HR/Admin: list bonus awards whose (month, year) wage period overlaps
+  // the given date range, with employee code/name attached.
+  @Get('bonuses')
+  @RequirePermissions('payroll.view')
+  async listBonuses(
+    @Request() req,
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+  ) {
+    return this.payrollService.getCompanyBonuses(
+      req.user.companyId,
+      from,
+      to,
+    );
+  }
+
+  // HR/Admin: create an APPROVED bonus award for an employee's wage month.
+  // Body: { employeeId, month (1-12), year, type, label?, amount>0, note? }.
+  // Rejected when that month's payroll record is already PAID.
+  @Post('bonuses')
+  @RequirePermissions('payroll.manage')
+  async createBonus(@Request() req, @Body() body: any) {
+    return this.payrollService.createBonus(
+      req.user.companyId,
+      body,
+      req.user.sub,
+    );
+  }
+
+  // HR/Admin: delete a bonus award (blocked once PAID or applied to a PAID
+  // payroll record — immutable payout history).
+  @Delete('bonuses/:id')
+  @RequirePermissions('payroll.manage')
+  async deleteBonus(@Request() req, @Param('id') id: string) {
+    return this.payrollService.deleteBonus(req.user.companyId, id);
+  }
+
+  // HR/Admin: employer-cost finance summary over a date range — company KPIs,
+  // department/branch/designation breakouts, per-employee cost table and the
+  // period's bonus awards. branchId=all (default) or a branch uuid.
+  @Get('finance-summary')
+  @RequirePermissions('payroll.view')
+  async getFinanceSummary(
+    @Request() req,
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+    @Query('branchId') branchId?: string,
+  ) {
+    return this.payrollService.getFinanceSummary(
+      req.user.companyId,
+      from,
+      to,
+      branchId || 'all',
+    );
+  }
+
+  // ==========================================
+  // 4-SHEET WAGE REGISTER WORKBOOK (Excel)
+  // ==========================================
+
+  // HR/Admin: 4-sheet wage register workbook (earnings / deductions /
+  // statutory contributions / employer cost) for one payroll month.
+  // Mirrors the customer's 4-sheet register layout (CEO req, Dec 2026).
+  @Get('register-4sheet-xlsx')
+  @RequirePermissions('payroll.view')
+  async downloadRegister4SheetXlsx(
+    @Request() req,
+    @Query('month', ParseIntPipe) month: number,
+    @Query('year', ParseIntPipe) year: number,
+    @Response() res: ExpressResponse,
+  ) {
+    // CONTRACT (parallel workstream): PayrollRegister4SheetService
+    //   .generate4Sheet(month: number, year: number, companyId: string):
+    //   Promise<Buffer> — keep the method name in sync with that service.
+    // Optional DI + direct-construction fallback: the provider may not be
+    // registered in payroll.module.ts yet; the service only needs the global
+    // PrismaService, so constructing it inline is always safe.
+    const register4SheetService =
+      this.payrollRegister4SheetService ??
+      new PayrollRegister4SheetService(this.prisma);
+
+    const workbookBuffer = await register4SheetService.generate4Sheet(
+      month,
+      year,
+      req.user.companyId,
+    );
+
+    const monthName = MONTH_NAMES[month - 1] || String(month);
+    const filename = `Payroll_Register_4Sheet_${monthName}_${year}.xlsx`;
+    res.setHeader(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    );
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    return res.status(200).send(workbookBuffer);
   }
 }

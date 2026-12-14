@@ -1,5 +1,12 @@
 import * as XLSX from "xlsx";
 
+// v3.22: bulk employee file parser with flexible column aliases, a
+// user-adjustable column mapping (consumed by BulkImportEmployeesModal) and
+// tolerant joining-date parsing (ISO / day-first / month-first / Excel serial).
+// The wizard's Step10InviteEmployees also builds ParsedEmployeeRow/ParseResult
+// literals, so every field added here stays OPTIONAL to keep that file
+// compiling without changes.
+
 export interface ParsedEmployeeRow {
   id: string; // temporary key for UI
   firstName: string;
@@ -9,6 +16,21 @@ export interface ParsedEmployeeRow {
   department: string;
   designation: string;
   role: string;
+  // v3.22 enrichment columns (optional for wizard compatibility)
+  employeeCode?: string;
+  branch?: string;
+  joiningDate?: string; // ISO yyyy-mm-dd, or "" when absent/unrecognized
+  employmentType?: string;
+  // Journey & salary columns (optional for wizard compatibility); salary is
+  // the quoted figure as written in the file — the backend's salaryBasis
+  // decides how it is expanded into the full structure.
+  salary?: string;
+  salaryBasis?: string; // per-row override: GROSS | BASIC | CTC_ANNUAL | NONE
+  probationMonths?: string;
+  uanNumber?: string;
+  pfAccountNumber?: string;
+  gender?: string;
+  warnings?: string[]; // client-side parse warnings (unrecognized dates, ...)
   isValid: boolean;
   validationError?: string;
 }
@@ -20,7 +42,60 @@ export interface ParseResult {
   invalidCount: number;
   fileName: string;
   fileSize: number;
+  // v3.22: raw file contents kept so the modal can re-map columns live
+  columns?: string[]; // file column headers, in file order
+  rawRows?: Record<string, string>[]; // formatted cell values keyed by header
+  rawCellValues?: Record<string, string>[]; // unformatted values (serials preserved)
+  autoMapping?: ColumnMapping; // alias-matcher's suggested mapping
 }
+
+// System field (modal row) → selected file column header ("" = not mapped)
+export interface ColumnMapping {
+  firstName: string;
+  lastName: string;
+  email: string;
+  phone: string;
+  department: string;
+  designation: string;
+  branch: string;
+  role: string;
+  employeeCode: string;
+  joiningDate: string;
+  employmentType: string;
+  salary: string;
+  salaryBasis: string;
+  probationMonths: string;
+  uanNumber: string;
+  pfAccountNumber: string;
+  gender: string;
+}
+
+export interface SystemFieldDef {
+  key: keyof ColumnMapping;
+  label: string;
+  required: boolean;
+  aliases: string[]; // normalized (via normalizeKey) header aliases
+}
+
+export const SYSTEM_FIELDS: SystemFieldDef[] = [
+  { key: "firstName", label: "First Name", required: true, aliases: ["firstname", "fname", "givenname"] },
+  { key: "lastName", label: "Last Name", required: true, aliases: ["lastname", "lname", "surname"] },
+  { key: "email", label: "Email", required: true, aliases: ["email", "emailaddress", "workemail", "mail"] },
+  { key: "phone", label: "Phone", required: false, aliases: ["phone", "phonenumber", "mobile", "contact", "cell"] },
+  { key: "department", label: "Department", required: false, aliases: ["department", "dept", "division"] },
+  { key: "designation", label: "Designation", required: false, aliases: ["designation", "jobtitle", "position", "title"] },
+  { key: "branch", label: "Branch", required: false, aliases: ["branch", "location", "office", "site", "officebranch"] },
+  { key: "role", label: "Role", required: false, aliases: ["role", "systemrole"] },
+  { key: "employeeCode", label: "Employee ID", required: false, aliases: ["employeeid", "employeecode", "empid", "empcode", "code"] },
+  { key: "joiningDate", label: "Date of Joining", required: false, aliases: ["dateofjoining", "doj", "joiningdate", "joining"] },
+  { key: "employmentType", label: "Employment Type", required: false, aliases: ["employmenttype", "employeetype", "workertype", "type"] },
+  { key: "salary", label: "Salary", required: false, aliases: ["monthlysalary", "salary", "grosssalary", "monthlygross", "ctc", "annualctc"] },
+  { key: "salaryBasis", label: "Salary Basis", required: false, aliases: ["salarybasis", "basis"] },
+  { key: "probationMonths", label: "Probation Months", required: false, aliases: ["probationmonths", "probation"] },
+  { key: "uanNumber", label: "UAN Number", required: false, aliases: ["uan", "uannumber", "uanno"] },
+  { key: "pfAccountNumber", label: "PF Account Number", required: false, aliases: ["pfnumber", "pfaccount", "pfaccountnumber"] },
+  { key: "gender", label: "Gender", required: false, aliases: ["gender", "sex"] },
+];
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -31,8 +106,306 @@ function normalizeKey(key: string): string {
   return key.trim().toLowerCase().replace(/[^a-z0-9]/g, "");
 }
 
+// ---------------------------------------------------------------
+// Joining-date parsing (mirrors the backend's parseFlexibleDate)
+// ---------------------------------------------------------------
+
+function buildIsoDate(year: number, month: number, day: number): string | null {
+  if (!Number.isFinite(year) || !Number.isFinite(month) || !Number.isFinite(day)) return null;
+  if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+  const date = new Date(Date.UTC(year, month - 1, day));
+  if (
+    date.getUTCFullYear() !== year ||
+    date.getUTCMonth() !== month - 1 ||
+    date.getUTCDate() !== day
+  ) {
+    return null; // e.g. 31-02-2026
+  }
+  return date.toISOString().split("T")[0];
+}
+
+// Excel serial day number → ISO date (1899-12-30 epoch, per spec)
+function excelSerialToIso(serial: number): string | null {
+  if (!Number.isFinite(serial) || serial < 1 || serial > 2958465) return null;
+  return new Date(Date.UTC(1899, 11, 30) + serial * 86400000)
+    .toISOString()
+    .split("T")[0];
+}
+
 /**
- * Parses an Excel (.xlsx, .xls) or CSV (.csv) file into structured employee records with validation.
+ * Accepts 'YYYY-MM-DD', 'DD-MM-YYYY', 'DD/MM/YYYY', 'MM/DD/YYYY' (the
+ * month-first reading only when the day part is > 12 — otherwise day-first
+ * wins), bare Excel serial numbers and 8-digit YYYYMMDD runs. Returns an ISO
+ * string or null when the value is not a real calendar date.
+ */
+export function parseFlexibleDateString(value: unknown): string | null {
+  if (value instanceof Date) {
+    if (isNaN(value.getTime())) return null;
+    return buildIsoDate(value.getFullYear(), value.getMonth() + 1, value.getDate());
+  }
+  const raw = value === null || value === undefined ? "" : String(value).trim();
+  if (!raw) return null;
+
+  // Bare digits: an 8-digit run reads as YYYYMMDD, otherwise an Excel serial
+  if (/^\d+$/.test(raw)) {
+    if (raw.length === 8) {
+      return buildIsoDate(
+        Number(raw.slice(0, 4)),
+        Number(raw.slice(4, 6)),
+        Number(raw.slice(6, 8)),
+      );
+    }
+    const serial = Number(raw);
+    if (serial >= 1000 && serial <= 2958465) {
+      return excelSerialToIso(serial);
+    }
+    return null;
+  }
+
+  // ISO first: YYYY-MM-DD (slash/dot variants tolerated)
+  let m = raw.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$/);
+  if (m) {
+    return buildIsoDate(Number(m[1]), Number(m[2]), Number(m[3]));
+  }
+
+  // D/M/Y or M/D/Y — MM/DD only when the day part is > 12, else prefer DD/MM
+  m = raw.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$/);
+  if (m) {
+    const a = Number(m[1]);
+    const b = Number(m[2]);
+    const year = Number(m[3]);
+    if (b > 12) {
+      return buildIsoDate(year, a, b); // must be MM/DD/YYYY
+    }
+    return buildIsoDate(year, b, a); // DD/MM/YYYY preferred
+  }
+
+  return null;
+}
+
+/**
+ * Resolves the joining-date cell: the formatted display string is tried
+ * first, then the raw underlying cell value (which preserves Excel serial
+ * numbers and 8-digit runs). Returns the ISO date, or null plus the
+ * unrecognized display text for the row warning.
+ */
+function resolveJoiningDate(
+  displayValue: string,
+  rawValue: string,
+): { iso: string | null; unrecognized: string | null } {
+  const display = (displayValue ?? "").trim();
+  for (const candidate of [display, rawValue ?? ""]) {
+    if (!candidate) continue;
+    const iso = parseFlexibleDateString(candidate);
+    if (iso) return { iso, unrecognized: null };
+  }
+  if (!display) return { iso: null, unrecognized: null };
+  return { iso: null, unrecognized: display };
+}
+
+// ---------------------------------------------------------------
+// Column matching + row building
+// ---------------------------------------------------------------
+
+function pickColumn(columns: string[], aliases: string[]): string {
+  for (const column of columns) {
+    if (aliases.includes(normalizeKey(column))) return column;
+  }
+  return "";
+}
+
+/**
+ * Suggests a ColumnMapping for the file's columns via the alias matcher.
+ */
+export function autoDetectMapping(columns: string[]): ColumnMapping {
+  const mapping = {} as ColumnMapping;
+  for (const field of SYSTEM_FIELDS) {
+    mapping[field.key] = pickColumn(columns, field.aliases);
+  }
+  return mapping;
+}
+
+function mapCell(row: Record<string, string>, column: string): string {
+  if (!column) return "";
+  return (row[column] ?? "").toString().trim();
+}
+
+function normalizeRole(raw: string): string {
+  const upper = (raw || "").toUpperCase();
+  if (upper.includes("HR")) return "HR_HEAD";
+  if (upper.includes("MANAGE")) return "MANAGER";
+  return "EMPLOYEE";
+}
+
+function buildRow(
+  displayRow: Record<string, string>,
+  rawRow: Record<string, string>,
+  mapping: ColumnMapping,
+  index: number,
+  seenEmails: Set<string>,
+): ParsedEmployeeRow {
+  let firstName = mapCell(displayRow, mapping.firstName);
+  let lastName = mapCell(displayRow, mapping.lastName);
+
+  // Fallback when a full name is provided under a Name / Full Name column
+  if (!firstName && !lastName) {
+    for (const [key, val] of Object.entries(displayRow)) {
+      const normalized = normalizeKey(key);
+      const value = (val ?? "").toString().trim();
+      if (value && ["name", "fullname", "employeename"].includes(normalized)) {
+        const parts = value.split(" ").filter(Boolean);
+        firstName = parts[0] || "";
+        lastName = parts.slice(1).join(" ") || "";
+        break;
+      }
+    }
+  }
+
+  const email = mapCell(displayRow, mapping.email).toLowerCase();
+  const phone = mapCell(displayRow, mapping.phone);
+  const department = mapCell(displayRow, mapping.department);
+  const designation = mapCell(displayRow, mapping.designation);
+  const role = mapCell(displayRow, mapping.role) || "EMPLOYEE";
+  const employeeCode = mapCell(displayRow, mapping.employeeCode);
+  const branch = mapCell(displayRow, mapping.branch);
+  const employmentType = mapCell(displayRow, mapping.employmentType);
+  const salary = mapCell(displayRow, mapping.salary);
+  const salaryBasis = mapCell(displayRow, mapping.salaryBasis);
+  const probationMonths = mapCell(displayRow, mapping.probationMonths);
+  const uanNumber = mapCell(displayRow, mapping.uanNumber);
+  const pfAccountNumber = mapCell(displayRow, mapping.pfAccountNumber);
+  const gender = mapCell(displayRow, mapping.gender);
+
+  const warnings: string[] = [];
+  let joiningDate = "";
+  if (mapping.joiningDate) {
+    const resolved = resolveJoiningDate(
+      mapCell(displayRow, mapping.joiningDate),
+      mapCell(rawRow, mapping.joiningDate),
+    );
+    if (resolved.iso) {
+      joiningDate = resolved.iso;
+    } else if (resolved.unrecognized) {
+      warnings.push(
+        `Joining date "${resolved.unrecognized}" not recognized — defaulted to today`,
+      );
+    }
+  }
+
+  // Validation
+  let isValid = true;
+  let validationError = "";
+
+  if (!email) {
+    isValid = false;
+    validationError = "Email is required";
+  } else if (!EMAIL_REGEX.test(email)) {
+    isValid = false;
+    validationError = "Invalid email format";
+  } else if (seenEmails.has(email)) {
+    isValid = false;
+    validationError = "Duplicate email in file";
+  }
+
+  if (isValid && email) {
+    seenEmails.add(email);
+  }
+
+  // Default names if missing (mirrors the backend's behavior)
+  if (!firstName && email) {
+    firstName = email.split("@")[0] || "Team";
+  }
+  if (!lastName) {
+    lastName = "Member";
+  }
+
+  return {
+    id: `row-${index}-${Date.now()}`,
+    firstName,
+    lastName,
+    email,
+    phone,
+    department,
+    designation,
+    role: normalizeRole(role),
+    employeeCode,
+    branch,
+    joiningDate,
+    employmentType,
+    salary,
+    salaryBasis,
+    probationMonths,
+    uanNumber,
+    pfAccountNumber,
+    gender,
+    warnings,
+    isValid,
+    validationError,
+  };
+}
+
+function buildRows(
+  displayRows: Record<string, string>[],
+  rawRows: Record<string, string>[],
+  mapping: ColumnMapping,
+): {
+  rows: ParsedEmployeeRow[];
+  validCount: number;
+  invalidCount: number;
+} {
+  const seenEmails = new Set<string>();
+  const parsedRows = displayRows.map((displayRow, i) =>
+    buildRow(displayRow, rawRows[i] ?? {}, mapping, i, seenEmails),
+  );
+  return {
+    rows: parsedRows,
+    validCount: parsedRows.filter((r) => r.isValid).length,
+    invalidCount: parsedRows.filter((r) => !r.isValid).length,
+  };
+}
+
+/**
+ * Re-runs the mapping when the user changes a column select in the modal.
+ * Requires a ParseResult produced by parseEmployeeFile (rawRows present);
+ * otherwise returns the result untouched.
+ */
+export function applyColumnMapping(
+  result: ParseResult,
+  mapping: ColumnMapping,
+): ParseResult {
+  if (!result.rawRows) return result;
+  const { rows, validCount, invalidCount } = buildRows(
+    result.rawRows,
+    result.rawCellValues ?? [],
+    mapping,
+  );
+  return {
+    ...result,
+    rows,
+    validCount,
+    invalidCount,
+    autoMapping: mapping,
+  };
+}
+
+function stringifyRow(row: Record<string, unknown>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [key, val] of Object.entries(row)) {
+    out[key] = val === null || val === undefined ? "" : String(val).trim();
+  }
+  return out;
+}
+
+// Blank Excel headers surface as "__EMPTY" keys — hide them from the mapper
+function isUsableColumn(header: string): boolean {
+  const label = header.trim();
+  return !!label && !/^__EMPTY/i.test(label);
+}
+
+/**
+ * Parses an Excel (.xlsx, .xls) or CSV (.csv) file into structured employee
+ * records with validation. The raw columns/cells are returned alongside the
+ * auto-mapped rows so the modal's column-mapping step can re-map live.
  */
 export async function parseEmployeeFile(file: File): Promise<ParseResult> {
   const data = await file.arrayBuffer();
@@ -45,216 +418,162 @@ export async function parseEmployeeFile(file: File): Promise<ParseResult> {
   }
 
   const worksheet = workbook.Sheets[firstSheetName];
-  // Parse sheet to array of objects
-  const rawRows: Record<string, any>[] = XLSX.utils.sheet_to_json(worksheet, {
+  // Formatted values (what the user sees) and raw values (Excel serials
+  // preserved for the joining-date resolver)
+  const displayRaw: Record<string, any>[] = XLSX.utils.sheet_to_json(worksheet, {
     defval: "",
     raw: false,
   });
+  const rawValues: Record<string, any>[] = XLSX.utils.sheet_to_json(worksheet, {
+    defval: "",
+    raw: true,
+  });
 
-  if (!rawRows || rawRows.length === 0) {
+  const displayRows = displayRaw.map(stringifyRow);
+  const rawCellValues = rawValues.map(stringifyRow);
+
+  if (!displayRows || displayRows.length === 0) {
     throw new Error("The uploaded file is empty or has no data rows.");
   }
 
-  const seenEmails = new Set<string>();
-  const parsedRows: ParsedEmployeeRow[] = [];
-
-  for (let i = 0; i < rawRows.length; i++) {
-    const raw = rawRows[i];
-    const normalizedRow: Record<string, string> = {};
-
-    for (const [key, val] of Object.entries(raw)) {
-      normalizedRow[normalizeKey(key)] = String(val).trim();
-    }
-
-    // Extract first name and last name
-    let firstName =
-      normalizedRow["firstname"] ||
-      normalizedRow["fname"] ||
-      normalizedRow["givenname"] ||
-      "";
-    let lastName =
-      normalizedRow["lastname"] ||
-      normalizedRow["lname"] ||
-      normalizedRow["surname"] ||
-      "";
-
-    // Fallback if full name is provided under "name" or "fullname"
-    if (!firstName && !lastName) {
-      const fullName =
-        normalizedRow["name"] ||
-        normalizedRow["fullname"] ||
-        normalizedRow["employeename"] ||
-        "";
-      if (fullName) {
-        const parts = fullName.split(" ").filter(Boolean);
-        firstName = parts[0] || "";
-        lastName = parts.slice(1).join(" ") || "";
+  // File columns in file order (union across rows; blank headers excluded)
+  const columns: string[] = [];
+  const seenColumns = new Set<string>();
+  for (const row of displayRows) {
+    for (const key of Object.keys(row)) {
+      if (!seenColumns.has(key)) {
+        seenColumns.add(key);
+        if (isUsableColumn(key)) columns.push(key);
       }
     }
-
-    // Extract email
-    const email = (
-      normalizedRow["email"] ||
-      normalizedRow["emailaddress"] ||
-      normalizedRow["workemail"] ||
-      normalizedRow["mail"] ||
-      ""
-    ).toLowerCase();
-
-    // Extract phone
-    const phone =
-      normalizedRow["phone"] ||
-      normalizedRow["phonenumber"] ||
-      normalizedRow["mobile"] ||
-      normalizedRow["contact"] ||
-      normalizedRow["cell"] ||
-      "";
-
-    // Extract department
-    const department =
-      normalizedRow["department"] ||
-      normalizedRow["dept"] ||
-      normalizedRow["division"] ||
-      "";
-
-    // Extract designation / role
-    const designation =
-      normalizedRow["designation"] ||
-      normalizedRow["jobtitle"] ||
-      normalizedRow["position"] ||
-      normalizedRow["title"] ||
-      "";
-
-    const role =
-      normalizedRow["role"] ||
-      normalizedRow["systemrole"] ||
-      "EMPLOYEE";
-
-    // Validation
-    let isValid = true;
-    let validationError = "";
-
-    if (!email) {
-      isValid = false;
-      validationError = "Email is required";
-    } else if (!EMAIL_REGEX.test(email)) {
-      isValid = false;
-      validationError = "Invalid email format";
-    } else if (seenEmails.has(email)) {
-      isValid = false;
-      validationError = "Duplicate email in file";
-    }
-
-    if (isValid && email) {
-      seenEmails.add(email);
-    }
-
-    // Default names if missing
-    if (!firstName && email) {
-      firstName = email.split("@")[0] || "Team";
-    }
-    if (!lastName) {
-      lastName = "Member";
-    }
-
-    parsedRows.push({
-      id: `row-${i}-${Date.now()}`,
-      firstName,
-      lastName,
-      email,
-      phone,
-      department,
-      designation,
-      role: role.toUpperCase().includes("HR")
-        ? "HR_HEAD"
-        : role.toUpperCase().includes("MANAGE")
-        ? "MANAGER"
-        : "EMPLOYEE",
-      isValid,
-      validationError,
-    });
   }
 
-  const validCount = parsedRows.filter((r) => r.isValid).length;
-  const invalidCount = parsedRows.filter((r) => !r.isValid).length;
+  const autoMapping = autoDetectMapping(columns);
+  const { rows, validCount, invalidCount } = buildRows(
+    displayRows,
+    rawCellValues,
+    autoMapping,
+  );
 
   return {
-    rows: parsedRows,
-    totalCount: parsedRows.length,
+    rows,
+    totalCount: rows.length,
     validCount,
     invalidCount,
     fileName: file.name,
     fileSize: file.size,
+    columns,
+    rawRows: displayRows,
+    rawCellValues,
+    autoMapping,
   };
 }
 
-/**
- * Sample template row definitions
- */
-const SAMPLE_DATA = [
-  {
-    "First Name": "Alexander",
-    "Last Name": "Wright",
-    "Email": "alexander.wright@acmecorp.com",
-    "Phone": "+1 (555) 234-5678",
-    "Department": "IT",
-    "Designation": "Senior Developer",
-    "Role": "EMPLOYEE",
-  },
-  {
-    "First Name": "Sophia",
-    "Last Name": "Chen",
-    "Email": "sophia.chen@acmecorp.com",
-    "Phone": "+1 (555) 345-6789",
-    "Department": "HR",
-    "Designation": "HR Specialist",
-    "Role": "HR_HEAD",
-  },
-  {
-    "First Name": "Marcus",
-    "Last Name": "Vance",
-    "Email": "marcus.vance@acmecorp.com",
-    "Phone": "+1 (555) 456-7890",
-    "Department": "Finance",
-    "Designation": "Financial Analyst",
-    "Role": "EMPLOYEE",
-  },
-  {
-    "First Name": "Elena",
-    "Last Name": "Rostova",
-    "Email": "elena.rostova@acmecorp.com",
-    "Phone": "+1 (555) 567-8901",
-    "Department": "Sales",
-    "Designation": "Account Executive",
-    "Role": "EMPLOYEE",
-  },
-  {
-    "First Name": "David",
-    "Last Name": "Kim",
-    "Email": "david.kim@acmecorp.com",
-    "Phone": "+1 (555) 678-9012",
-    "Department": "Support",
-    "Designation": "Support Lead",
-    "Role": "MANAGER",
-  },
+// ---------------------------------------------------------------
+// Sample template downloads (headers match the parser's aliases; required
+// fields are marked with an asterisk, everything else optional)
+// ---------------------------------------------------------------
+
+const SAMPLE_HEADERS = [
+  "Employee ID",
+  "First Name*",
+  "Last Name*",
+  "Email*",
+  "Phone",
+  "Department",
+  "Designation",
+  "Branch",
+  "Role",
+  "Date of Joining",
+  "Employment Type",
+  "Gender",
+];
+
+// Row 2 demonstrates a DD-MM-YYYY date, row 3 an ambiguous slash date (read
+// day-first), row 4 the optional columns left blank.
+const SAMPLE_ROWS: string[][] = [
+  [
+    "EMP-001",
+    "Alexander",
+    "Wright",
+    "alexander.wright@acmecorp.com",
+    "+91 98400 11111",
+    "IT",
+    "Senior Developer",
+    "Headquarters",
+    "EMPLOYEE",
+    "2026-01-15",
+    "PERMANENT",
+    "MALE",
+  ],
+  [
+    "EMP-002",
+    "Sophia",
+    "Chen",
+    "sophia.chen@acmecorp.com",
+    "+91 98400 22222",
+    "HR",
+    "HR Specialist",
+    "Bangalore Branch",
+    "HR_HEAD",
+    "15-02-2026",
+    "CONTRACT",
+    "FEMALE",
+  ],
+  [
+    "EMP-003",
+    "Marcus",
+    "Vance",
+    "marcus.vance@acmecorp.com",
+    "+1 (555) 456-7890",
+    "Finance",
+    "Financial Analyst",
+    "Pune Office",
+    "EMPLOYEE",
+    "03/03/2026",
+    "PERMANENT",
+    "MALE",
+  ],
+  [
+    "EMP-004",
+    "Elena",
+    "Rostova",
+    "elena.rostova@acmecorp.com",
+    "+1 (555) 567-8901",
+    "Sales",
+    "Account Executive",
+    "",
+    "EMPLOYEE",
+    "",
+    "",
+    "FEMALE",
+  ],
+  [
+    "EMP-005",
+    "David",
+    "Kim",
+    "david.kim@acmecorp.com",
+    "+1 (555) 678-9012",
+    "Support",
+    "Support Lead",
+    "Delhi Branch",
+    "MANAGER",
+    "2025-11-10",
+    "INTERN",
+    "MALE",
+  ],
 ];
 
 /**
  * Downloads a sample Excel (.xlsx) template
  */
 export function downloadSampleExcelTemplate() {
-  const worksheet = XLSX.utils.json_to_sheet(SAMPLE_DATA);
+  const worksheet = XLSX.utils.aoa_to_sheet([SAMPLE_HEADERS, ...SAMPLE_ROWS]);
 
   // Set column widths
-  worksheet["!cols"] = [
-    { wch: 15 }, // First Name
-    { wch: 15 }, // Last Name
-    { wch: 32 }, // Email
-    { wch: 20 }, // Phone
-    { wch: 18 }, // Department
-    { wch: 22 }, // Designation
-    { wch: 15 }, // Role
-  ];
+  worksheet["!cols"] = SAMPLE_HEADERS.map((header, i) => ({
+    wch: [14, 15, 15, 32, 20, 18, 22, 20, 12, 14, 16, 10][i] ?? 15,
+  }));
 
   const workbook = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(workbook, worksheet, "Employees");
@@ -265,7 +584,7 @@ export function downloadSampleExcelTemplate() {
  * Downloads a sample CSV (.csv) template
  */
 export function downloadSampleCsvTemplate() {
-  const worksheet = XLSX.utils.json_to_sheet(SAMPLE_DATA);
+  const worksheet = XLSX.utils.aoa_to_sheet([SAMPLE_HEADERS, ...SAMPLE_ROWS]);
   const csvOutput = XLSX.utils.sheet_to_csv(worksheet);
 
   const blob = new Blob([csvOutput], { type: "text/csv;charset=utf-8;" });

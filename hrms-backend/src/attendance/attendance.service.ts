@@ -690,6 +690,23 @@ export class AttendanceService {
       );
     }
 
+    // 0. v3.21.0 Break system: close any open break at clock-out (endedBy
+    // SYSTEM) so its minutes count toward the day's break total.
+    const openBreak = await this.prisma.attendanceBreak.findFirst({
+      where: { employeeId, companyId, attendanceId: record.id, endedAt: null },
+      orderBy: { startedAt: 'desc' },
+    });
+    if (openBreak) {
+      const breakMinutes = Math.max(
+        1,
+        Math.round((now.getTime() - openBreak.startedAt.getTime()) / 60000),
+      );
+      await this.prisma.attendanceBreak.update({
+        where: { id: openBreak.id },
+        data: { endedAt: now, minutes: breakMinutes, endedBy: 'SYSTEM' },
+      });
+    }
+
     let sessionHours = 0;
 
     // 1. Close active session if exists
@@ -724,6 +741,24 @@ export class AttendanceService {
         now.getTime() - (record.checkInTime?.getTime() || now.getTime());
       totalWorkingHours =
         Math.round((fallbackMs / (1000 * 60 * 60)) * 100) / 100;
+    }
+
+    // v3.21.0 Break system: worked hours are NET of breaks. Session hours
+    // (and the check-in→check-out fallback) include break time because breaks
+    // run inside the clock-in window — subtract every closed break of the day.
+    const closedBreaks = await this.prisma.attendanceBreak.findMany({
+      where: { attendanceId: record.id, endedAt: { not: null } },
+      select: { minutes: true },
+    });
+    const totalBreakMinutes = closedBreaks.reduce(
+      (acc, b) => acc + (b.minutes || 0),
+      0,
+    );
+    if (totalBreakMinutes > 0) {
+      totalWorkingHours = Math.max(
+        0,
+        Math.round((totalWorkingHours - totalBreakMinutes / 60) * 100) / 100,
+      );
     }
 
     // 3. Overtime calculation
@@ -774,6 +809,7 @@ export class AttendanceService {
       data: {
         checkOutTime: now,
         workingHours: totalWorkingHours,
+        totalBreakMinutes,
         overtimeHours,
         status: finalStatus,
         isHalfDay,
@@ -796,6 +832,229 @@ export class AttendanceService {
       sessionHours,
       totalWorkingHours,
     };
+  }
+
+  // ── v3.21.0 Break system ──────────────────────────────────────────────────
+
+  /** Tenant-TZ calendar parts (year / month / day / weekday) for an instant. */
+  private getTenantDateParts(date: Date, timeZone: string) {
+    const fmt = new Intl.DateTimeFormat('en-CA', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      weekday: 'short',
+    });
+    const parts = fmt.formatToParts(date);
+    const get = (t: string) => parts.find((p) => p.type === t)?.value || '';
+    const weekdays = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+    const wdIndex = weekdays.indexOf(get('weekday'));
+    return {
+      year: Number(get('year')),
+      month: Number(get('month')),
+      day: Number(get('day')),
+      weekdayIndex: wdIndex < 0 ? 0 : wdIndex,
+    };
+  }
+
+  /** Break policy for one employee — employee override ?? company default. */
+  private resolveBreakPolicy(
+    employee: {
+      breakAllowanceDailyMinutes: number | null;
+      breakAllowanceWeeklyMinutes: number | null;
+      breakAllowanceMonthlyMinutes: number | null;
+    } | null,
+    settings: {
+      breakAllowanceDailyMinutes?: number | null;
+      breakAllowanceWeeklyMinutes?: number | null;
+      breakAllowanceMonthlyMinutes?: number | null;
+      breakEnforcement?: string | null;
+    } | null,
+  ) {
+    return {
+      daily:
+        employee?.breakAllowanceDailyMinutes ??
+        settings?.breakAllowanceDailyMinutes ??
+        60,
+      weekly:
+        employee?.breakAllowanceWeeklyMinutes ??
+        settings?.breakAllowanceWeeklyMinutes ??
+        null,
+      monthly:
+        employee?.breakAllowanceMonthlyMinutes ??
+        settings?.breakAllowanceMonthlyMinutes ??
+        null,
+      enforcement: settings?.breakEnforcement === 'BLOCK' ? 'BLOCK' : 'WARN',
+    };
+  }
+
+  /** Closed-break minute sums per window (daily/weekly/monthly) + open break. */
+  private async getBreakUsage(
+    employeeId: string,
+    companyId: string,
+    timeZone: string,
+    now: Date,
+  ) {
+    const { startOfDay: dayStart } = this.getTenantDayBounds(timeZone, now);
+    const parts = this.getTenantDateParts(now, timeZone);
+    const mondayOffset = (parts.weekdayIndex + 6) % 7; // Monday = week start
+    const weekStart = this.getTenantDayBounds(
+      timeZone,
+      new Date(Date.UTC(parts.year, parts.month - 1, parts.day - mondayOffset)),
+    ).startOfDay;
+    const monthStart = this.getTenantDayBounds(
+      timeZone,
+      new Date(Date.UTC(parts.year, parts.month - 1, 1)),
+    ).startOfDay;
+
+    const breaks = await this.prisma.attendanceBreak.findMany({
+      where: { employeeId, companyId, startedAt: { gte: monthStart } },
+      orderBy: { startedAt: 'asc' },
+    });
+    const sumSince = (since: Date) =>
+      breaks
+        .filter((b) => b.endedAt && b.startedAt >= since)
+        .reduce((acc, b) => acc + (b.minutes || 0), 0);
+    return {
+      openBreak: breaks.find((b) => !b.endedAt) || null,
+      daily: sumSince(dayStart),
+      weekly: sumSince(weekStart),
+      monthly: sumSince(monthStart),
+    };
+  }
+
+  async startBreak(employeeId: string, companyId: string) {
+    const now = new Date();
+    const settings = await this.prisma.companySettings.findUnique({
+      where: { companyId },
+    });
+    const timeZone = settings?.timeZone || 'UTC';
+    const employee = await this.prisma.employee.findUnique({
+      where: { id: employeeId },
+      select: {
+        breakAllowanceDailyMinutes: true,
+        breakAllowanceWeeklyMinutes: true,
+        breakAllowanceMonthlyMinutes: true,
+      },
+    });
+    const policy = this.resolveBreakPolicy(employee, settings);
+    const usage = await this.getBreakUsage(employeeId, companyId, timeZone, now);
+
+    // Must be clocked in (28h window covers cross-midnight shifts).
+    const record = await this.prisma.attendance.findFirst({
+      where: {
+        employeeId,
+        companyId,
+        checkOutTime: null,
+        createdAt: { gte: new Date(Date.now() - 28 * 60 * 60 * 1000) },
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+    if (!record) {
+      throw new BadRequestException('Clock in before starting a break.');
+    }
+    if (usage.openBreak) {
+      throw new BadRequestException(
+        'You are already on a break. End it before starting another.',
+      );
+    }
+
+    // Allowance enforcement — daily cap, then weekly, then monthly.
+    const capChecks: Array<{ label: string; used: number; cap: number | null }> =
+      [
+        { label: 'daily', used: usage.daily, cap: policy.daily },
+        { label: 'weekly', used: usage.weekly, cap: policy.weekly },
+        { label: 'monthly', used: usage.monthly, cap: policy.monthly },
+      ];
+    const exceeded = capChecks.find(
+      (c) => c.cap !== null && c.cap > 0 && c.used >= c.cap,
+    );
+    let warning: string | null = null;
+    if (exceeded) {
+      const msg = `Your ${exceeded.label} break allowance is used up (${exceeded.used}/${exceeded.cap} min).`;
+      if (policy.enforcement === 'BLOCK') {
+        throw new BadRequestException(msg);
+      }
+      warning = `${msg} Starting anyway (company policy: warn only).`;
+    }
+
+    const created = await this.prisma.attendanceBreak.create({
+      data: {
+        attendanceId: record.id,
+        employeeId,
+        companyId,
+        startedAt: now,
+      },
+    });
+    return {
+      breakId: created.id,
+      startedAt: created.startedAt,
+      warning,
+      usage: {
+        dailyMinutes: usage.daily,
+        dailyAllowance: policy.daily,
+        weeklyMinutes: usage.weekly,
+        weeklyAllowance: policy.weekly,
+        monthlyMinutes: usage.monthly,
+        monthlyAllowance: policy.monthly,
+      },
+    };
+  }
+
+  async endBreak(employeeId: string, companyId: string) {
+    const now = new Date();
+    const settings = await this.prisma.companySettings.findUnique({
+      where: { companyId },
+    });
+    const timeZone = settings?.timeZone || 'UTC';
+    const openBreak = await this.prisma.attendanceBreak.findFirst({
+      where: { employeeId, companyId, endedAt: null },
+      orderBy: { startedAt: 'desc' },
+    });
+    if (!openBreak) {
+      throw new BadRequestException('No open break found. Start a break first.');
+    }
+    const minutes = Math.max(
+      1,
+      Math.round((now.getTime() - openBreak.startedAt.getTime()) / 60000),
+    );
+    await this.prisma.attendanceBreak.update({
+      where: { id: openBreak.id },
+      data: { endedAt: now, minutes, endedBy: 'EMPLOYEE' },
+    });
+    const totalBreakMinutes = await this.prisma.attendanceBreak.aggregate({
+      where: { attendanceId: openBreak.attendanceId, endedAt: { not: null } },
+      _sum: { minutes: true },
+    });
+    const dayTotal = totalBreakMinutes._sum.minutes || 0;
+    await this.prisma.attendance.update({
+      where: { id: openBreak.attendanceId },
+      data: { totalBreakMinutes: dayTotal },
+    });
+
+    const employee = await this.prisma.employee.findUnique({
+      where: { id: employeeId },
+      select: {
+        breakAllowanceDailyMinutes: true,
+        breakAllowanceWeeklyMinutes: true,
+        breakAllowanceMonthlyMinutes: true,
+      },
+    });
+    const policy = this.resolveBreakPolicy(employee, settings);
+    const usage = await this.getBreakUsage(employeeId, companyId, timeZone, now);
+    let warning: string | null = null;
+    if (policy.daily !== null && policy.daily > 0 && usage.daily > policy.daily) {
+      warning = `Daily break allowance exceeded (${usage.daily}/${policy.daily} min).`;
+    }
+    if (
+      !warning &&
+      policy.weekly !== null &&
+      policy.weekly > 0 &&
+      usage.weekly > policy.weekly
+    ) {
+      warning = `Weekly break allowance exceeded (${usage.weekly}/${policy.weekly} min).`;
+    }
+    return { minutes, totalBreakMinutes: dayTotal, warning };
   }
 
   async getMyHistory(employeeId: string, companyId: string) {
@@ -1004,6 +1263,50 @@ export class AttendanceService {
       orderBy: { startDate: 'desc' },
     });
 
+    // v3.21.0 Break system state + company multi-punch flag for the widget.
+    const settings = await this.prisma.companySettings.findUnique({
+      where: { companyId },
+    });
+    const employeeForPolicy = await this.prisma.employee.findUnique({
+      where: { id: employeeId },
+      select: {
+        breakAllowanceDailyMinutes: true,
+        breakAllowanceWeeklyMinutes: true,
+        breakAllowanceMonthlyMinutes: true,
+      },
+    });
+    const policy = this.resolveBreakPolicy(employeeForPolicy, settings);
+    const breakUsage = await this.getBreakUsage(
+      employeeId,
+      companyId,
+      timeZone,
+      new Date(),
+    );
+
+    // Live effective worked seconds: clock-in → (check-out || now), net of
+    // closed breaks and the running open break.
+    let effectiveWorkedSeconds = 0;
+    if (todayRecord?.checkInTime) {
+      const end = todayRecord.checkOutTime || new Date();
+      const grossSeconds = Math.max(
+        0,
+        Math.floor((end.getTime() - todayRecord.checkInTime.getTime()) / 1000),
+      );
+      const closedBreakSeconds = breakUsage.daily * 60;
+      const openBreakSeconds = breakUsage.openBreak
+        ? Math.max(
+            0,
+            Math.floor(
+              (Date.now() - breakUsage.openBreak.startedAt.getTime()) / 1000,
+            ),
+          )
+        : 0;
+      effectiveWorkedSeconds = Math.max(
+        0,
+        grossSeconds - closedBreakSeconds - openBreakSeconds,
+      );
+    }
+
     return {
       todayStatus: todayRecord ? todayRecord.status : 'PENDING',
 
@@ -1012,6 +1315,21 @@ export class AttendanceService {
       checkOutTime: todayRecord?.checkOutTime || null,
 
       workingHours: todayRecord?.workingHours || 0,
+
+      // v3.21.0: lets the widget re-enable Clock In for multi-punch companies.
+      allowMultiPunch: settings?.allowMultiPunch ?? false,
+
+      break: {
+        onBreak: !!breakUsage.openBreak,
+        breakStartedAt: breakUsage.openBreak?.startedAt || null,
+        todayBreakMinutes: breakUsage.daily,
+        todayBreakAllowanceMinutes: policy.daily,
+        weekBreakMinutes: breakUsage.weekly,
+        weekBreakAllowanceMinutes: policy.weekly,
+        monthBreakMinutes: breakUsage.monthly,
+        monthBreakAllowanceMinutes: policy.monthly,
+        effectiveWorkedSeconds,
+      },
 
       presentDays,
       absentDays,

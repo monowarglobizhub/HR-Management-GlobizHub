@@ -16,6 +16,7 @@ import { decrypt } from '../common/utils/encryption.util';
 import {
   calculateCtcBreakdown,
   CtcCalculationInput,
+  validateWageSplit50,
 } from './payroll-calculator.util';
 import { calculateStateProfessionalTax } from './statutory-compliance/common/state-statutory.util';
 import {
@@ -25,6 +26,7 @@ import {
   EPS_MAX_SHARE,
   ESI_WAGE_CEILING,
 } from './statutory-compliance/common/statutory-wage.engine';
+import { BonusType, Prisma } from '../../generated/prisma/client';
 import { calculateTds } from './tax/tds-calculator.util';
 import { Form16GeneratorService } from './tax/form16-generator.service';
 import { PayrollJvService } from './journal/payroll-jv.service';
@@ -434,16 +436,36 @@ export class PayrollService {
         (retainerFee + variableAllowances).toFixed(2),
       );
 
+      // Bonus awards for this consultant-month are paid out with the
+      // professional fees (same treatment as the salaried run: paid in full,
+      // never LOP-prorated, taxable — under 194J here; no EPF/ESI applies).
+      const bonusAwards = await this.prisma.bonusAward.findMany({
+        where: {
+          companyId,
+          employeeId,
+          month,
+          year,
+          status: 'APPROVED',
+        },
+        orderBy: { createdAt: 'asc' },
+      });
+      const bonusTotal = bonusAwards.reduce((s, b) => s + (b.amount || 0), 0);
+      const totalPayoutWithBonus = parseFloat(
+        (grossProfessionalFees + bonusTotal).toFixed(2),
+      );
+
       // Section 194J TDS: Flat 10% (or employee configured rate e.g. 2% or 10%)
       const tdsRate = (employee as any).tdsRate ?? 10;
-      // Section 194J statutory threshold is ₹30,000/year
+      // Section 194J statutory threshold is ₹30,000/year — the bonus is part
+      // of the payment for professional services, so it counts towards the
+      // threshold and the TDS base.
       let calculated194jTds = 0;
       if (
-        grossProfessionalFees * 12 >= 30000 ||
-        grossProfessionalFees >= 30000
+        totalPayoutWithBonus * 12 >= 30000 ||
+        totalPayoutWithBonus >= 30000
       ) {
         calculated194jTds = parseFloat(
-          ((grossProfessionalFees * tdsRate) / 100).toFixed(2),
+          ((totalPayoutWithBonus * tdsRate) / 100).toFixed(2),
         );
       }
 
@@ -468,7 +490,7 @@ export class PayrollService {
         (calculated194jTds + loanDeduction + customDeductionsTotal).toFixed(2),
       );
       const netPayout = parseFloat(
-        Math.max(0, grossProfessionalFees - totalDeductions).toFixed(2),
+        Math.max(0, totalPayoutWithBonus - totalDeductions).toFixed(2),
       );
 
       const consultantRecord = await this.prisma.payrollRecord.create({
@@ -488,6 +510,15 @@ export class PayrollService {
           netSalary: netPayout,
           loanDeductions: loanDeduction,
           tdsDeduction: calculated194jTds,
+
+          // Bonus snapshot — same convention as the salaried snapshot
+          bonusAmount: bonusTotal,
+          bonusBreakdown: bonusAwards.map((b) => ({
+            id: b.id,
+            type: b.type,
+            label: b.label,
+            amount: b.amount,
+          })),
 
           workerType: 'CONSULTANT',
           tdsSection: '194J',
@@ -514,6 +545,16 @@ export class PayrollService {
               customComponents: customBreakdown,
               grossProfessionalFees,
             },
+            bonuses: {
+              // Paid with the fees; taxable under 194J (see taxDetails)
+              total: bonusTotal,
+              awards: bonusAwards.map((b) => ({
+                id: b.id,
+                type: b.type,
+                label: b.label,
+                amount: b.amount,
+              })),
+            },
             taxDetails: {
               section: '194J',
               natureOfPayment: 'Fees for Professional or Technical Services',
@@ -538,6 +579,14 @@ export class PayrollService {
           },
         },
       });
+
+      // Lock the consultant's bonus awards into this snapshot as well.
+      if (bonusAwards.length) {
+        await this.prisma.bonusAward.updateMany({
+          where: { id: { in: bonusAwards.map((b) => b.id) } },
+          data: { appliedToPayroll: true },
+        });
+      }
 
       // Audit Log
       await this.auditService.logAction(
@@ -624,7 +673,11 @@ export class PayrollService {
     let nightShiftsCount = 0;
 
     for (const att of attendanceRecords) {
-      if (att.status === 'PRESENT') {
+      // LATE is a worked day (the employee arrived after shift start but
+      // worked) — treating it as an absence made every late arrival a full
+      // month LOP. Only true non-work statuses (ABSENT, no record) fall
+      // through to the unexcused-absence LOP below.
+      if (att.status === 'PRESENT' || att.status === 'LATE') {
         attendanceWorkedDays += att.isHalfDay ? 0.5 : 1.0;
         if ((att as any).shift?.isNightShift) {
           nightShiftsCount += att.isHalfDay ? 0.5 : 1.0;
@@ -824,16 +877,43 @@ export class PayrollService {
     const payableGross = grossEarned;
 
     // ================================================================
+    // BONUS AWARDS — approved BonusAward rows for this employee+month.
+    // Bonuses are paid on top of the earned (LOP-prorated) gross:
+    //   - NOT prorated by LOP (paid in full),
+    //   - NOT part of EPF wages (PF stays on basic + DA),
+    //   - but IS taxable (flows into the TDS base) and ESI-applicable
+    //     (flows into the ESI gross), and is paid out in net salary.
+    // ================================================================
+    const bonusAwards = await this.prisma.bonusAward.findMany({
+      where: {
+        companyId,
+        employeeId,
+        month,
+        year,
+        status: 'APPROVED',
+      },
+      orderBy: { createdAt: 'asc' },
+    });
+    const bonusTotal = bonusAwards.reduce((s, b) => s + (b.amount || 0), 0);
+    const totalGrossWithBonus = payableGross + bonusTotal;
+
+    // ================================================================
     // STATUTORY WAGES — ONE shared engine (statutory-wage.engine.ts),
     // methodology of the customer's Register of Wages (Form XXVII):
-    //   EPF wages = min(basic + DA earned, ₹15,000);
-    //   EE/ER PF = round(12% of EPF wages); EPS 8.33% capped ₹1,250;
-    //   ESI (gross earned ≤ ₹21,000) EE = ceil(0.75%), ER = ceil(3.25%).
+    //   EPF wages = min(basic + DA earned, statutory ceiling) — the ceiling
+    //   is DATE-AWARE: ₹15,000 (legacy) for wage months before 17 Sep 2026,
+    //   ₹25,000 from 17 Sep 2026 (EPF Schemes 2026); historical months stay
+    //   on the legacy ceiling. EE/ER PF = round(12% of EPF wages); EPS 8.33%
+    //   capped ₹1,250; ESI (gross earned ≤ ₹21,000) EE = ceil(0.75%),
+    //   ER = ceil(3.25%).
     // ================================================================
     const pfEnrolled = (structure.pfContribution || 0) > 0;
     const pfShares = computeEpfoShares({
       earnedBasic,
       earnedDa,
+      // Middle of the wage month selects the ceiling that applied to THIS
+      // wage period — past months always remain on the legacy ₹15,000.
+      onDate: new Date(Date.UTC(year, month - 1, 15)),
     });
     const pfWages = pfEnrolled ? pfShares.pfWages : 0;
     const employeePf = pfEnrolled ? pfShares.employeePf : 0;
@@ -842,7 +922,8 @@ export class PayrollService {
     const employerEpfDiff = pfEnrolled ? pfShares.epfDiff : 0;
 
     const esiShares = computeEsicShares({
-      earnedGross: payableGross,
+      // ESI gross INCLUDES bonus (bonus is ESI-applicable, though not LOP-prorated)
+      earnedGross: totalGrossWithBonus,
       presentDays: Math.max(0, totalScheduledWorkingDays - totalUnpaidDays),
     });
     const employeeEsi = esiShares ? esiShares.employeeEsi : 0;
@@ -854,7 +935,8 @@ export class PayrollService {
     // ₹208/month for earned gross > ₹12,500 (₹115 for ₹7,501–₹12,500).
     const statePt = calculateStateProfessionalTax({
       state: (company?.settings as any)?.state || 'TAMIL NADU',
-      grossSalary: payableGross,
+      // PT gross INCLUDES bonus (bonuses are taxable wages for PT slabs)
+      grossSalary: totalGrossWithBonus,
       month,
     });
     const professionalTax =
@@ -906,8 +988,9 @@ export class PayrollService {
           month,
           year,
           regime,
-          monthlyGross: grossEarnings,
-          annualGross: grossEarnings * 12, // monthlyGross × 12 projection
+          // TDS base INCLUDES bonus (bonuses are taxable salary income)
+          monthlyGross: totalGrossWithBonus,
+          annualGross: totalGrossWithBonus * 12, // monthlyGross × 12 projection
           insurance80c,
           insurance80d,
         });
@@ -930,7 +1013,8 @@ export class PayrollService {
       // Legacy path (declaration-driven) while the monthly TDS service is not
       // registered — same engine as before this change.
       const tdsResult = calculateTds({
-        annualGrossSalary: grossEarnings * 12,
+        // TDS base INCLUDES bonus (annualised: monthly gross with bonus × 12)
+        annualGrossSalary: totalGrossWithBonus * 12,
         annualBasicSalary: structure.basicSalary * 12,
         annualHraReceived: structure.hra * 12,
         regime: (approvedTaxDeclaration.regime as 'OLD' | 'NEW') || 'NEW',
@@ -974,9 +1058,40 @@ export class PayrollService {
       customDeductionsTotal +
       loanDeduction;
     const totalDeductions = standardDeductions + lopDeduction;
+    // Net payout = earned gross + bonus (full, never LOP-prorated) − deductions
     const netSalary = parseFloat(
-      Math.max(0, grossEarnings - totalDeductions).toFixed(2),
+      Math.max(0, totalGrossWithBonus - totalDeductions).toFixed(2),
     );
+
+    // Code on Wages 2019 §7 wage-split check over the SalaryStructure's fixed
+    // monthly components (advisory metadata — never blocks the payroll run).
+    let wageSplitMeta: {
+      excludedTotal: number;
+      excludedSharePct: number;
+      compliant: boolean;
+      addBackToWages: number;
+    } | null = null;
+    try {
+      wageSplitMeta = validateWageSplit50({
+        monthlyCtc:
+          structure.basicSalary +
+          dearnessAllowance +
+          structure.hra +
+          structure.conveyanceAllowance +
+          structure.medicalAllowance +
+          structure.specialAllowance +
+          otherAllowances,
+        basic: structure.basicSalary,
+        da: dearnessAllowance,
+        hra: structure.hra,
+        conveyance: structure.conveyanceAllowance,
+        medical: structure.medicalAllowance,
+        specialAllowance: structure.specialAllowance,
+        otherAllowances: otherAllowances,
+      });
+    } catch {
+      // wageSplit is advisory — ignore malformed structures
+    }
 
     // 7. CREATE IMMUTABLE SNAPSHOT
     const record = await this.prisma.payrollRecord.create({
@@ -998,6 +1113,15 @@ export class PayrollService {
         netSalary,
         loanDeductions: loanDeduction,
         tdsDeduction: calculatedTds,
+
+        // Bonus snapshot — paid on top of earned wages, outside EPF wages
+        bonusAmount: bonusTotal,
+        bonusBreakdown: bonusAwards.map((b) => ({
+          id: b.id,
+          type: b.type,
+          label: b.label,
+          amount: b.amount,
+        })),
 
         // Statutory snapshot — Register of Wages methodology (see engine)
         pfWages,
@@ -1021,6 +1145,8 @@ export class PayrollService {
             companyName: company?.name ?? null,
             letterheadUrl: company?.settings?.payslipHeaderUrl ?? null,
             generatedAt: new Date().toISOString(),
+            // Code on Wages 2019 §7 50%-rule wage-split validation
+            wageSplit: wageSplitMeta,
           },
           payCycle: {
             cycleType: cycle.cycleType,
@@ -1033,6 +1159,17 @@ export class PayrollService {
             totalArrears: totalArrearsPay,
             settledRevisionsCount: pendingRevisions.length,
             details: arrearsBreakdown,
+          },
+          bonuses: {
+            // Paid in full on top of earned wages; excluded from EPF wages,
+            // included in ESI/TDS bases (see statutory snapshot below)
+            total: bonusTotal,
+            awards: bonusAwards.map((b) => ({
+              id: b.id,
+              type: b.type,
+              label: b.label,
+              amount: b.amount,
+            })),
           },
           attendanceSummary: {
             scheduledWorkingDays: totalScheduledWorkingDays,
@@ -1082,8 +1219,9 @@ export class PayrollService {
           },
           statutory: {
             // Register of Wages / challan-ready summary — EPF wages =
-            // min(basic + DA earned, ₹15,000); EE = ER = round(12%); EPS
-            // 8.33% capped ₹1,250; ESI on gross earned ≤ ₹21,000.
+            // min(basic + DA earned, date-aware ceiling: ₹15,000 legacy,
+            // ₹25,000 from 17 Sep 2026); EE = ER = round(12%); EPS 8.33%
+            // capped ₹1,250; ESI on gross earned ≤ ₹21,000.
             method: 'REGISTER_OF_WAGES_V1',
             pfWages,
             employeePf,
@@ -1098,6 +1236,15 @@ export class PayrollService {
         },
       },
     });
+
+    // Bonuses are now carried by an immutable payroll snapshot — lock the
+    // awards so they cannot be silently re-paid in a later run.
+    if (bonusAwards.length) {
+      await this.prisma.bonusAward.updateMany({
+        where: { id: { in: bonusAwards.map((b) => b.id) } },
+        data: { appliedToPayroll: true },
+      });
+    }
 
     // Record loan repayment if loan deducted
     if (loanDeduction > 0 && activeLoan) {
@@ -1436,9 +1583,10 @@ export class PayrollService {
     };
 
     // Register-of-Wages methodology (Form XXVII): EPF wages =
-    // min(basic + DA earned, ₹15,000); EE = ER = round(12%); EPS 8.33% capped
-    // ₹1,250. Stored per-record columns are authoritative for new runs; the
-    // engine recomputes them for historical months.
+    // min(basic + DA earned, date-aware ceiling — ₹15,000 legacy before
+    // 17 Sep 2026, ₹25,000 from that date); EE = ER = round(12%); EPS 8.33%
+    // capped ₹1,250. Stored per-record columns are authoritative for new
+    // runs; the engine recomputes them for historical months.
     const rows = records.map((r: any) => {
       const emp = r.employee;
       const cleanName = `${emp.firstName} ${emp.lastName}`
@@ -1461,6 +1609,8 @@ export class PayrollService {
       const computed = computeEpfoShares({
         earnedBasic: Math.round(r.basicPay),
         earnedDa: Math.round(breakdownDa),
+        // Wage month midpoint — historical months stay on the legacy ceiling
+        onDate: new Date(Date.UTC(year, month - 1, 15)),
       });
       const epfWage = stored.pfWages > 0 ? stored.pfWages : computed.pfWages;
       const eeEpfShare =
@@ -2235,6 +2385,11 @@ export class PayrollService {
       data: { status },
     });
 
+    // Bonus sync: the month's approved bonus awards were paid with the payout
+    if (status === 'PAID') {
+      await this.markBonusesPaidForRecord(updated);
+    }
+
     // S-18 / P-12: Audit log
     await this.auditService.logAction(
       companyId,
@@ -2338,6 +2493,11 @@ export class PayrollService {
           where: { id },
           data: { status },
         });
+        // Bonus sync inside the SAME transaction: awards flip to PAID
+        // atomically with the payroll record's status change.
+        if (status === 'PAID') {
+          await this.markBonusesPaidForRecord(record, tx);
+        }
       }
     });
 
@@ -2358,6 +2518,40 @@ export class PayrollService {
     }
 
     return { updated: updatedCount, status, skipped };
+  }
+
+  /**
+   * Bonus→PAID sync: when a payroll record transitions to PAID, the approved
+   * BonusAward rows for the same employee+month+year were paid with it — flip
+   * them to status 'PAID' so they can no longer be edited or deleted (the
+   * bonus endpoints guard on this). Defensive: a bonus sync failure must
+   * never fail the payout, so errors are logged and swallowed.
+   */
+  private async markBonusesPaidForRecord(
+    record: {
+      employeeId: string;
+      companyId: string;
+      month: number;
+      year: number;
+    },
+    client: Prisma.TransactionClient | PrismaService = this.prisma,
+  ): Promise<void> {
+    try {
+      await client.bonusAward.updateMany({
+        where: {
+          employeeId: record.employeeId,
+          companyId: record.companyId,
+          month: record.month,
+          year: record.year,
+          status: 'APPROVED',
+        },
+        data: { status: 'PAID' },
+      });
+    } catch (err: any) {
+      console.warn(
+        `[payroll] Failed to sync BonusAward → PAID for ${record.employeeId} ${record.month}/${record.year}: ${err?.message || err}`,
+      );
+    }
   }
 
   // ==========================================
@@ -3248,5 +3442,575 @@ export class PayrollService {
       },
       orderBy: { effectiveDate: 'desc' },
     });
+  }
+
+  // ==========================================
+  // BONUS AWARDS (FESTIVAL / PERFORMANCE / EX-GRATIA / ...)
+  // ==========================================
+
+  /** Parse a YYYY-MM-DD query param; null when absent, 400 on garbage. */
+  private parseRangeDate(
+    value: string | undefined | null,
+    label: string,
+  ): Date | null {
+    if (value === undefined || value === null || `${value}`.trim() === '') {
+      return null;
+    }
+    const s = `${value}`.trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) {
+      throw new BadRequestException(
+        `${label} must be a valid YYYY-MM-DD date.`,
+      );
+    }
+    const d = new Date(`${s}T00:00:00.000Z`);
+    if (isNaN(d.getTime())) {
+      throw new BadRequestException(
+        `${label} must be a valid YYYY-MM-DD date.`,
+      );
+    }
+    return d;
+  }
+
+  /** Does the (month, year) wage period overlap the [from, to] range? */
+  private bonusPeriodOverlapsRange(
+    month: number,
+    year: number,
+    from: Date | null,
+    to: Date | null,
+  ): boolean {
+    const periodStart = new Date(Date.UTC(year, month - 1, 1));
+    const periodEnd = new Date(Date.UTC(year, month, 1)); // 1st of next month (exclusive)
+    if (from && periodEnd <= from) return false;
+    if (to && periodStart > to) return false;
+    return true;
+  }
+
+  private roundMoney(value: number): number {
+    return Math.round((Number(value) || 0) * 100) / 100;
+  }
+
+  /** Shared DTO shape for bonus rows across the list/finance endpoints. */
+  private mapBonusAwardRow(b: any) {
+    const emp = b.employee;
+    return {
+      id: b.id,
+      employeeId: b.employeeId,
+      employeeCode: emp?.employeeCode ?? null,
+      employeeName: emp
+        ? `${emp.firstName ?? ''} ${emp.lastName ?? ''}`.trim()
+        : null,
+      month: b.month,
+      year: b.year,
+      type: b.type,
+      label: b.label ?? null,
+      amount: this.roundMoney(b.amount),
+      note: b.note ?? null,
+      status: b.status,
+    };
+  }
+
+  /** Bonus awards for a company whose wage period overlaps [from, to] (+ optional branch filter). */
+  private async listBonusRows(
+    companyId: string,
+    fromDate: Date | null,
+    toDate: Date | null,
+    branchId?: string | null,
+  ) {
+    const awards = await this.prisma.bonusAward.findMany({
+      where: {
+        companyId,
+        ...(branchId && branchId !== 'all'
+          ? { employee: { branchId } }
+          : {}),
+      },
+      include: {
+        employee: {
+          select: { employeeCode: true, firstName: true, lastName: true },
+        },
+      },
+      orderBy: [{ year: 'desc' }, { month: 'desc' }, { createdAt: 'desc' }],
+    });
+    return awards
+      .filter((b) =>
+        this.bonusPeriodOverlapsRange(b.month, b.year, fromDate, toDate),
+      )
+      .map((b) => this.mapBonusAwardRow(b));
+  }
+
+  /**
+   * GET payroll/bonuses?from=YYYY-MM-DD&to=YYYY-MM-DD — every bonus award
+   * whose (month, year) wage period overlaps the given range, with employee
+   * code/name attached.
+   */
+  async getCompanyBonuses(
+    companyId: string,
+    from?: string | null,
+    to?: string | null,
+  ) {
+    const fromDate = this.parseRangeDate(from, 'from');
+    const toDate = this.parseRangeDate(to, 'to');
+    const bonuses = await this.listBonusRows(companyId, fromDate, toDate);
+    return { bonuses };
+  }
+
+  /**
+   * POST payroll/bonuses — create an APPROVED bonus award for an employee's
+   * wage month. Blocked when the month's payroll record is already PAID
+   * (money paid out cannot be adjusted by adding a new bonus).
+   */
+  async createBonus(companyId: string, body: any, actorId: string) {
+    const employeeId = `${body?.employeeId ?? ''}`.trim();
+    if (!employeeId) {
+      throw new BadRequestException('employeeId is required.');
+    }
+
+    const month = Number(body?.month);
+    const year = Number(body?.year);
+    if (!Number.isInteger(month) || month < 1 || month > 12) {
+      throw new BadRequestException(
+        'month must be an integer between 1 and 12.',
+      );
+    }
+    if (!Number.isInteger(year) || year < 2020 || year > 2100) {
+      throw new BadRequestException('Invalid payroll year.');
+    }
+
+    const type = `${body?.type ?? ''}`.trim().toUpperCase();
+    const validTypes = Object.values(BonusType) as string[];
+    if (!validTypes.includes(type)) {
+      throw new BadRequestException(
+        `type must be one of: ${validTypes.join(', ')}.`,
+      );
+    }
+
+    const amount = Number(body?.amount);
+    if (!Number.isFinite(amount) || amount <= 0) {
+      throw new BadRequestException('amount must be a number greater than 0.');
+    }
+
+    const label =
+      body?.label !== undefined &&
+      body?.label !== null &&
+      `${body.label}`.trim() !== ''
+        ? `${body.label}`.trim()
+        : null;
+    const note =
+      body?.note !== undefined &&
+      body?.note !== null &&
+      `${body.note}`.trim() !== ''
+        ? `${body.note}`.trim()
+        : null;
+
+    const employee = await this.prisma.employee.findFirst({
+      where: { id: employeeId, companyId },
+      select: { id: true },
+    });
+    if (!employee) {
+      throw new NotFoundException('Employee not found in your company.');
+    }
+
+    // PayrollRecord @@unique([employeeId, month, year]) — compound unique lookup
+    const paidRecord = await this.prisma.payrollRecord.findUnique({
+      where: { employeeId_month_year: { employeeId, month, year } },
+      select: { id: true, status: true },
+    });
+    if (paidRecord?.status === 'PAID') {
+      throw new BadRequestException(
+        `Payroll for ${month}/${year} is already PAID for this employee — new bonuses can no longer be added for that month.`,
+      );
+    }
+
+    const created = await this.prisma.bonusAward.create({
+      data: {
+        companyId,
+        employeeId,
+        month,
+        year,
+        type: type as BonusType,
+        label,
+        amount,
+        note,
+        status: 'APPROVED',
+        createdById: actorId || null,
+      },
+      include: {
+        employee: {
+          select: { employeeCode: true, firstName: true, lastName: true },
+        },
+      },
+    });
+
+    await this.auditService.logAction(
+      companyId,
+      actorId || null,
+      'CREATE',
+      'BonusAward',
+      created.id,
+      null,
+      {
+        employeeId,
+        month,
+        year,
+        type,
+        amount: this.roundMoney(amount),
+      },
+    );
+
+    return this.mapBonusAwardRow(created);
+  }
+
+  /**
+   * DELETE payroll/bonuses/:id — blocked once the award is PAID, or once it
+   * has been applied to a payroll record that is now PAID (immutable history).
+   */
+  async deleteBonus(companyId: string, id: string) {
+    const award = await this.prisma.bonusAward.findFirst({
+      where: { id, companyId },
+    });
+    if (!award) {
+      throw new NotFoundException('Bonus award not found.');
+    }
+
+    if (award.status === 'PAID') {
+      throw new BadRequestException(
+        'A PAID bonus award cannot be deleted.',
+      );
+    }
+    if (award.appliedToPayroll) {
+      const paidRecord = await this.prisma.payrollRecord.findFirst({
+        where: {
+          employeeId: award.employeeId,
+          month: award.month,
+          year: award.year,
+          status: 'PAID',
+        },
+        select: { id: true },
+      });
+      if (paidRecord) {
+        throw new BadRequestException(
+          'This bonus has been applied to a PAID payroll record and can no longer be deleted.',
+        );
+      }
+    }
+
+    await this.prisma.bonusAward.delete({ where: { id: award.id } });
+
+    await this.auditService.logAction(
+      companyId,
+      null,
+      'DELETE',
+      'BonusAward',
+      award.id,
+      { month: award.month, year: award.year, amount: award.amount },
+      null,
+    );
+
+    return {
+      success: true,
+      id: award.id,
+      message: 'Bonus award deleted.',
+    };
+  }
+
+  // ==========================================
+  // FINANCE SUMMARY (Reports → Finance view)
+  // ==========================================
+
+  /**
+   * GET payroll/finance-summary?from=YYYY-MM-DD&to=YYYY-MM-DD&branchId=all|<uuid>
+   * Employer-cost view over every payroll record whose (month, year) wage
+   * period overlaps the range: company KPIs, department/branch/designation
+   * breakouts, a per-employee cost table (sorted by employer cost desc) and
+   * the period's bonus awards. All money is rounded to 2 decimals.
+   */
+  async getFinanceSummary(
+    companyId: string,
+    from?: string | null,
+    to?: string | null,
+    branchId?: string | null,
+  ) {
+    const fromDate = this.parseRangeDate(from, 'from');
+    const toDate = this.parseRangeDate(to, 'to');
+
+    // Iterate (month, year) wage periods overlapping the range — inclusive on
+    // both ends. Without an explicit range, fall back to "every month that has
+    // payroll" (no month filter) and filter by overlap below.
+    const periods: Array<{ month: number; year: number }> = [];
+    if (fromDate && toDate) {
+      const cursor = new Date(
+        Date.UTC(fromDate.getUTCFullYear(), fromDate.getUTCMonth(), 1),
+      );
+      const endMonth = new Date(
+        Date.UTC(toDate.getUTCFullYear(), toDate.getUTCMonth(), 1),
+      );
+      for (
+        let m = new Date(cursor.getTime());
+        m <= endMonth;
+        m = new Date(Date.UTC(m.getUTCFullYear(), m.getUTCMonth() + 1, 1))
+      ) {
+        periods.push({
+          month: m.getUTCMonth() + 1,
+          year: m.getUTCFullYear(),
+        });
+      }
+    }
+
+    const records = await this.prisma.payrollRecord.findMany({
+      where: {
+        companyId,
+        ...(periods.length
+          ? { OR: periods.map((p) => ({ month: p.month, year: p.year })) }
+          : {}),
+        ...(branchId && branchId !== 'all'
+          ? { employee: { branchId } }
+          : {}),
+      },
+      include: {
+        employee: {
+          select: {
+            id: true,
+            employeeCode: true,
+            firstName: true,
+            lastName: true,
+            department: { select: { name: true } },
+            designation: { select: { name: true } },
+            branch: { select: { name: true } },
+            salaryStructure: { select: { dearnessAllowance: true } },
+            // v3.23.0 — journey fields for the phase / type finance breakdowns
+            employmentType: true,
+            joiningDate: true,
+            probationMonths: true,
+            confirmationDate: true,
+          },
+        },
+      },
+    });
+
+    const filtered = records.filter((rec) =>
+      this.bonusPeriodOverlapsRange(rec.month, rec.year, fromDate, toDate),
+    );
+
+    const grossOfRecord = (rec: any): number =>
+      Number(rec.basicPay || 0) +
+      Number(rec.allowances || 0) +
+      Number(rec.arrearsPay || 0) +
+      Number(rec.nightShiftAllowance || 0) +
+      Number(rec.bonusAmount || 0);
+
+    // Gratuity provision: 4.81% of (basic pay + DA of the employee's salary
+    // structure) — matches the 15/26 estimate provision of the Payment of
+    // Gratuity Act practice used by the gratuity engine.
+    const gratuityOfRecord = (rec: any): number =>
+      Math.round(
+        0.0481 *
+          (Number(rec.basicPay || 0) +
+            Number(
+              (rec.employee as any)?.salaryStructure?.dearnessAllowance ?? 0,
+            )) *
+          100,
+      ) / 100;
+
+    const employerCostOfRecord = (rec: any): number =>
+      grossOfRecord(rec) +
+      Number(rec.employerPf || 0) +
+      Number(rec.employerEsi || 0) +
+      gratuityOfRecord(rec);
+
+    // ---- Company KPIs ----
+    const headcount = new Set(filtered.map((r) => r.employeeId)).size;
+    const gross = filtered.reduce((s, r) => s + grossOfRecord(r), 0);
+    const net = filtered.reduce((s, r) => s + Number(r.netSalary || 0), 0);
+    const totalDeductions = filtered.reduce(
+      (s, r) => s + Number(r.deductions || 0),
+      0,
+    );
+    const employerPf = filtered.reduce(
+      (s, r) => s + Number(r.employerPf || 0),
+      0,
+    );
+    const employerEsi = filtered.reduce(
+      (s, r) => s + Number(r.employerEsi || 0),
+      0,
+    );
+    const gratuityProvision = filtered.reduce(
+      (s, r) => s + gratuityOfRecord(r),
+      0,
+    );
+    const bonusTotal = filtered.reduce(
+      (s, r) => s + Number(r.bonusAmount || 0),
+      0,
+    );
+    const totalEmployerCost =
+      gross + employerPf + employerEsi + gratuityProvision;
+
+    // ---- Department / branch / designation breakouts ----
+    interface GroupAgg {
+      name: string;
+      employees: Set<string>;
+      gross: number;
+      deductions: number;
+      net: number;
+      employerPf: number;
+      employerEsi: number;
+      gratuity: number;
+    }
+    const buildBreakout = (
+      nameOf: (rec: any) => string | null | undefined,
+    ): Array<{
+      name: string;
+      headcount: number;
+      gross: number;
+      deductions: number;
+      net: number;
+      employerCost: number;
+    }> => {
+      const map = new Map<string, GroupAgg>();
+      for (const rec of filtered) {
+        const raw = nameOf(rec);
+        const name = raw && `${raw}`.trim() !== '' ? `${raw}`.trim() : 'Unassigned';
+        let g = map.get(name);
+        if (!g) {
+          g = {
+            name,
+            employees: new Set<string>(),
+            gross: 0,
+            deductions: 0,
+            net: 0,
+            employerPf: 0,
+            employerEsi: 0,
+            gratuity: 0,
+          };
+          map.set(name, g);
+        }
+        g.employees.add(rec.employeeId);
+        g.gross += grossOfRecord(rec);
+        g.deductions += Number(rec.deductions || 0);
+        g.net += Number(rec.netSalary || 0);
+        g.employerPf += Number(rec.employerPf || 0);
+        g.employerEsi += Number(rec.employerEsi || 0);
+        g.gratuity += gratuityOfRecord(rec);
+      }
+      return [...map.values()]
+        .map((g) => ({
+          name: g.name,
+          headcount: g.employees.size,
+          gross: this.roundMoney(g.gross),
+          deductions: this.roundMoney(g.deductions),
+          net: this.roundMoney(g.net),
+          employerCost: this.roundMoney(
+            g.gross + g.employerPf + g.employerEsi + g.gratuity,
+          ),
+        }))
+        .sort((a, b) => b.employerCost - a.employerCost);
+    };
+
+    const byDepartment = buildBreakout(
+      (rec) => (rec.employee as any)?.department?.name,
+    );
+    const byBranch = buildBreakout(
+      (rec) => (rec.employee as any)?.branch?.name,
+    );
+    const byDesignation = buildBreakout(
+      (rec) => (rec.employee as any)?.designation?.name,
+    );
+
+    // ---- v3.23.0 journey breakdowns ----------------------------------------
+    // byEmploymentType: full-time / part-time / intern / contract payroll.
+    // byPhase: probation vs confirmed measured AT the wage period (an
+    // employee mid-probation in March shows under PROBATION for March even if
+    // confirmed later), using confirmationDate when set, else joiningDate +
+    // probationMonths (the Employee model's default window is 3 months).
+    const phaseOfRecord = (rec: any): 'PROBATION' | 'CONFIRMED' => {
+      const emp = rec.employee;
+      const periodEnd = new Date(Date.UTC(rec.year, rec.month, 0));
+      if (emp?.confirmationDate) {
+        return new Date(emp.confirmationDate) <= periodEnd
+          ? 'CONFIRMED'
+          : 'PROBATION';
+      }
+      const joining = emp?.joiningDate ? new Date(emp.joiningDate) : null;
+      if (joining) {
+        const months = emp.probationMonths ?? 3;
+        const probationEnd = new Date(
+          joining.getFullYear(),
+          joining.getMonth() + months,
+          joining.getDate(),
+        );
+        return probationEnd.getTime() <= periodEnd.getTime()
+          ? 'CONFIRMED'
+          : 'PROBATION';
+      }
+      return 'CONFIRMED';
+    };
+    const byEmploymentType = buildBreakout((rec) =>
+      (rec.employee as any)?.employmentType
+        ? String((rec.employee as any).employmentType).replace('_', ' ')
+        : 'Full time',
+    );
+    const byPhase = buildBreakout((rec) => phaseOfRecord(rec));
+
+    // ---- Per-employee cost table (employer cost desc) ----
+    const employees = filtered
+      .map((rec) => {
+        const emp = rec.employee as any;
+        return {
+          employeeId: rec.employeeId,
+          employeeCode: emp?.employeeCode ?? null,
+          name: emp
+            ? `${emp.firstName ?? ''} ${emp.lastName ?? ''}`.trim()
+            : null,
+          department:
+            emp?.department?.name && `${emp.department.name}`.trim() !== ''
+              ? emp.department.name
+              : 'Unassigned',
+          designation:
+            emp?.designation?.name && `${emp.designation.name}`.trim() !== ''
+              ? emp.designation.name
+              : 'Unassigned',
+          branch:
+            emp?.branch?.name && `${emp.branch.name}`.trim() !== ''
+              ? emp.branch.name
+              : 'Unassigned',
+          employmentType: emp?.employmentType
+            ? String(emp.employmentType).replace('_', ' ')
+            : 'Full time',
+          phase: phaseOfRecord(rec),
+          gross: this.roundMoney(grossOfRecord(rec)),
+          deductions: this.roundMoney(Number(rec.deductions || 0)),
+          net: this.roundMoney(Number(rec.netSalary || 0)),
+          employerCost: this.roundMoney(employerCostOfRecord(rec)),
+        };
+      })
+      .sort((a, b) => b.employerCost - a.employerCost);
+
+    const bonuses = await this.listBonusRows(
+      companyId,
+      fromDate,
+      toDate,
+      branchId,
+    );
+
+    return {
+      from: fromDate ? fromDate.toISOString() : null,
+      to: toDate ? toDate.toISOString() : null,
+      kpis: {
+        headcount,
+        gross: this.roundMoney(gross),
+        net: this.roundMoney(net),
+        totalDeductions: this.roundMoney(totalDeductions),
+        employerPf: this.roundMoney(employerPf),
+        employerEsi: this.roundMoney(employerEsi),
+        gratuityProvision: this.roundMoney(gratuityProvision),
+        bonusTotal: this.roundMoney(bonusTotal),
+        totalEmployerCost: this.roundMoney(totalEmployerCost),
+      },
+      byDepartment,
+      byBranch,
+      byDesignation,
+      byEmploymentType,
+      byPhase,
+      employees,
+      bonuses,
+    };
   }
 }

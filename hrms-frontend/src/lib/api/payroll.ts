@@ -128,6 +128,35 @@ export const payrollApi = {
     return res.data;
   },
 
+  // v3.22.0: per-employee gratuity detail — service history, act estimate,
+  // payouts and net liability. GET /payroll/gratuity/:employeeId/detail
+  gratuityDetail: async (employeeId: string) => {
+    const res = await api.get(`/payroll/gratuity/${employeeId}/detail`);
+    return res.data;
+  },
+
+  // v3.22.0: record a gratuity payout.
+  // POST /payroll/gratuity/payouts { employeeId, amount, paidDate?, mode?,
+  // reference?, notes? } → { success, payout, message }
+  createGratuityPayout: async (data: {
+    employeeId: string;
+    amount: number;
+    paidDate?: string;
+    mode?: "CASH" | "CHEQUE" | "NEFT";
+    reference?: string;
+    notes?: string;
+  }) => {
+    const res = await api.post("/payroll/gratuity/payouts", data);
+    return res.data as { success: boolean; payout: any; message: string };
+  },
+
+  // v3.22.0: company-wide gratuity payout ledger.
+  // GET /payroll/gratuity/payouts?from&to → { payouts, totals: { count, totalPaid } }
+  listGratuityPayouts: async (params?: { from?: string; to?: string }) => {
+    const res = await api.get("/payroll/gratuity/payouts", { params });
+    return res.data;
+  },
+
   // v3.13.0: graphical payroll insights — 12-month trend + department split
   insights: async (year: number) => {
     const res = await api.get("/payroll/insights", { params: { year } });
@@ -297,6 +326,16 @@ export const payrollApi = {
   getSalaryRegisterXlsx: async (month: number, year: number) => {
     const res = await api.get("/payroll/salary-register-xlsx", {
       params: { month, year },
+      responseType: "blob",
+    });
+    return res;
+  },
+
+  // v3.22.0: Register of Wages (Form XXVII — Tamil Nadu Rule 78(1)(a)) Excel.
+  // GET /payroll/wage-register-xlsx?month=&year=&branchId=<id|all> → blob.
+  getWageRegisterXlsx: async (month: number, year: number, branchId?: string) => {
+    const res = await api.get("/payroll/wage-register-xlsx", {
+      params: { month, year, branchId: branchId || "all" },
       responseType: "blob",
     });
     return res;

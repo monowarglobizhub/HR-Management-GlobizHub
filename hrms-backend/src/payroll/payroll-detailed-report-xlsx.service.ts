@@ -74,7 +74,7 @@ const COL = {
   daysWorked: 12, // L
   daysInPeriod: 13, // M
   unpaidLeaves: 14, // N
-  // Earnings O..Y
+  // Earnings O..Z
   basic: 15,
   da: 16,
   hra: 17,
@@ -85,27 +85,28 @@ const COL = {
   overtime: 22,
   nightShift: 23,
   arrears: 24,
-  gross: 25,
-  // Statutory deductions Z..AI
-  pfWages: 26,
-  pfEe: 27,
-  eps: 28,
-  pfEr: 29,
-  esiEe: 30,
-  esiEr: 31,
-  profTax: 32,
-  tds: 33,
-  insurance: 34,
-  lwf: 35,
-  // Other deductions + totals AJ..AN
-  loanEmi: 36,
-  salaryAdvance: 37,
-  otherDeductions: 38,
-  totalDeductions: 39,
-  netPay: 40,
+  bonus: 25, // v3.21.0 — PayrollRecord.bonusAmount (periodic BonusAward payouts)
+  gross: 26,
+  // Statutory deductions AA..AJ
+  pfWages: 27,
+  pfEe: 28,
+  eps: 29,
+  pfEr: 30,
+  esiEe: 31,
+  esiEr: 32,
+  profTax: 33,
+  tds: 34,
+  insurance: 35,
+  lwf: 36,
+  // Other deductions + totals AK..AO
+  loanEmi: 37,
+  salaryAdvance: 38,
+  otherDeductions: 39,
+  totalDeductions: 40,
+  netPay: 41,
 } as const;
 
-const LAST_COL = 40; // AN
+const LAST_COL = 41; // AO
 
 // Columns carrying money (rupees) — SUM'd in the totals row
 const MONEY_FIRST_COL = COL.basic;
@@ -122,6 +123,7 @@ const EARNINGS_GROUP: Record<number, string> = {
   [COL.overtime]: 'Overtime',
   [COL.nightShift]: 'Night Shift Allow.',
   [COL.arrears]: 'Arrears',
+  [COL.bonus]: 'Bonus',
   [COL.gross]: 'GROSS Earnings',
 };
 
@@ -187,6 +189,7 @@ export interface DetailedRow {
   overtime: number;
   nightShift: number;
   arrears: number;
+  bonus: number;
   gross: number;
   pfWages: number | null;
   pfEe: number | null;
@@ -213,6 +216,7 @@ interface PayrollRecordRowData {
   netSalary: number;
   arrearsPay: number;
   nightShiftAllowance: number;
+  bonusAmount: number; // v3.21.0 periodic bonus snapshot
   totalWorkingDays: number;
   presentDays: number;
   unpaidLeaves: number;
@@ -492,6 +496,9 @@ export class PayrollDetailedReportXlsxService {
     // gross = every earnings column summed. When the breakdown is missing,
     // record.allowances already includes overtime + night-shift pay, so the
     // night-shift figure is only added when we have the explicit snapshot.
+    // v3.21.0: the periodic bonus snapshot (own Bonus column) is always added
+    // on top — it is stored separately from allowances, like arrearsPay.
+    const bonus = Math.round(Number(record.bonusAmount) || 0);
     let gross: number;
     if (breakdown.earnings) {
       const nightShift = record.nightShiftAllowance || 0;
@@ -505,11 +512,15 @@ export class PayrollDetailedReportXlsxService {
           otherAllowances +
           overtime +
           nightShift +
-          (record.arrearsPay || 0),
+          (record.arrearsPay || 0) +
+          bonus,
       );
     } else {
       gross = Math.round(
-        record.basicPay + record.allowances + (record.arrearsPay || 0),
+        record.basicPay +
+          record.allowances +
+          (record.arrearsPay || 0) +
+          bonus,
       );
     }
 
@@ -679,6 +690,7 @@ export class PayrollDetailedReportXlsxService {
       overtime: Math.round(overtime),
       nightShift: Math.round(record.nightShiftAllowance || 0),
       arrears: Math.round(record.arrearsPay || 0),
+      bonus,
       gross,
       pfWages,
       pfEe,
@@ -869,6 +881,7 @@ export class PayrollDetailedReportXlsxService {
       [COL.overtime]: row.overtime,
       [COL.nightShift]: row.nightShift,
       [COL.arrears]: row.arrears,
+      [COL.bonus]: row.bonus,
       [COL.gross]: row.gross,
       [COL.pfWages]: row.pfWages ?? 0,
       [COL.pfEe]: row.pfEe ?? 0,
@@ -980,6 +993,7 @@ export class PayrollDetailedReportXlsxService {
       case COL.overtime: return row.overtime;
       case COL.nightShift: return row.nightShift;
       case COL.arrears: return row.arrears;
+      case COL.bonus: return row.bonus;
       case COL.gross: return row.gross;
       case COL.pfWages: return row.pfWages ?? 0;
       case COL.pfEe: return row.pfEe ?? 0;

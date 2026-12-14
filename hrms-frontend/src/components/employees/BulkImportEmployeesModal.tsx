@@ -1,11 +1,11 @@
 "use client";
 
 import { useState, useRef } from "react";
-import { employeesApi } from "@/lib/api";
+import api, { employeesApi } from "@/lib/api";
+import { downloadEmployeeBlob } from "@/lib/api/employees";
 import {
   Upload,
   FileSpreadsheet,
-  FileText,
   Loader2,
   CheckCircle2,
   AlertCircle,
@@ -16,6 +16,8 @@ import {
   X,
   UserCheck,
   AlertTriangle,
+  SlidersHorizontal,
+  ArrowRight,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -39,6 +41,10 @@ import {
 } from "@/components/ui/table";
 import {
   parseEmployeeFile,
+  applyColumnMapping,
+  autoDetectMapping,
+  SYSTEM_FIELDS,
+  ColumnMapping,
   ParsedEmployeeRow,
   ParseResult,
   downloadSampleCsvTemplate,
@@ -47,18 +53,39 @@ import {
 
 interface BulkImportEmployeesModalProps {
   onImportSuccess?: () => void;
+  // v3.22: branch context from the directory page — the NAME of the currently
+  // selected branch, or null/undefined when "All Branches" is active. When set,
+  // it is the fallback for rows whose mapped Branch cell is empty (a value in
+  // the file always wins); when null, rows without a branch import branchless
+  // with a per-row warning.
+  fallbackBranchName?: string | null;
 }
 
 interface ImportSummary {
   totalProcessed: number;
   importedCount: number;
   skippedCount: number;
-  imported: Array<{ id: string; email: string; name: string }>;
+  imported: Array<{
+    id: string;
+    email: string;
+    name: string;
+    warnings?: string[];
+  }>;
   skipped: Array<{ email: string; reason: string }>;
 }
 
-export function BulkImportEmployeesModal({ onImportSuccess }: BulkImportEmployeesModalProps) {
+type WizardStep = "upload" | "preview" | "mapping";
+
+// Salary basis sent as the top-level default for rows without their own
+// "Salary Basis" column (a per-row value in the file always wins)
+type SalaryBasisOption = "GROSS" | "BASIC" | "CTC_ANNUAL" | "NONE";
+
+export function BulkImportEmployeesModal({
+  onImportSuccess,
+  fallbackBranchName,
+}: BulkImportEmployeesModalProps) {
   const [open, setOpen] = useState(false);
+  const [step, setStep] = useState<WizardStep>("upload");
   const [isParsing, setIsParsing] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
@@ -70,17 +97,30 @@ export function BulkImportEmployeesModal({ onImportSuccess }: BulkImportEmployee
   // Parsed Preview State
   const [previewData, setPreviewData] = useState<ParseResult | null>(null);
   const [previewRows, setPreviewRows] = useState<ParsedEmployeeRow[]>([]);
+  const [mapping, setMapping] = useState<ColumnMapping | null>(null);
+  const [removedEmails, setRemovedEmails] = useState<Set<string>>(new Set());
   const [searchFilter, setSearchFilter] = useState("");
   const [statusFilter, setStatusFilter] = useState<"ALL" | "VALID" | "INVALID">("ALL");
+  const [salaryBasis, setSalaryBasis] = useState<SalaryBasisOption>("GROSS");
 
   // Post-Import Result State
   const [importSummary, setImportSummary] = useState<ImportSummary | null>(null);
 
+  const fileColumns = previewData?.columns ?? [];
+
+  const missingRequired = SYSTEM_FIELDS.filter(
+    (field) => field.required && !(mapping?.[field.key] ?? "")
+  );
+
   const resetState = () => {
+    setStep("upload");
     setPreviewData(null);
     setPreviewRows([]);
+    setMapping(null);
+    setRemovedEmails(new Set());
     setSearchFilter("");
     setStatusFilter("ALL");
+    setSalaryBasis("GROSS");
     setParseError(null);
     setImportSummary(null);
     setIsParsing(false);
@@ -102,8 +142,14 @@ export function BulkImportEmployeesModal({ onImportSuccess }: BulkImportEmployee
       const result = await parseEmployeeFile(file);
       setPreviewData(result);
       setPreviewRows(result.rows);
+      setMapping(
+        result.autoMapping ??
+          autoDetectMapping(result.columns ?? [])
+      );
+      setRemovedEmails(new Set());
       setSearchFilter("");
       setStatusFilter("ALL");
+      setStep("preview");
     } catch (err: any) {
       console.error("Failed to parse file:", err);
       setParseError(err.message || "Failed to parse the uploaded file.");
@@ -144,8 +190,22 @@ export function BulkImportEmployeesModal({ onImportSuccess }: BulkImportEmployee
     }
   };
 
-  const handleRemoveRow = (rowId: string) => {
-    setPreviewRows((prev) => prev.filter((r) => r.id !== rowId));
+  const handleRemoveRow = (row: ParsedEmployeeRow) => {
+    setPreviewRows((prev) => prev.filter((r) => r.id !== row.id));
+    if (row.email) {
+      setRemovedEmails((prev) => new Set(prev).add(row.email));
+    }
+  };
+
+  // Re-maps the parsed rows whenever the user adjusts a column select
+  const handleMappingChange = (key: keyof ColumnMapping, column: string) => {
+    if (!previewData || !mapping) return;
+    const nextMapping: ColumnMapping = { ...mapping, [key]: column };
+    setMapping(nextMapping);
+    const remapped = applyColumnMapping(previewData, nextMapping);
+    setPreviewRows(
+      remapped.rows.filter((r) => !removedEmails.has(r.email))
+    );
   };
 
   const validRows = previewRows.filter((r) => r.isValid);
@@ -162,11 +222,37 @@ export function BulkImportEmployeesModal({ onImportSuccess }: BulkImportEmployee
         r.email.toLowerCase().includes(query) ||
         r.department.toLowerCase().includes(query) ||
         r.designation.toLowerCase().includes(query) ||
+        r.branch?.toLowerCase().includes(query) ||
+        r.employeeCode?.toLowerCase().includes(query) ||
         (r.role || "").toLowerCase().includes(query)
       );
     }
     return true;
   });
+
+  // Client-side row warnings shown in the mapping preview: parser warnings
+  // (e.g. unrecognized dates) plus the branchless-row warning when no branch
+  // is pre-selected on the page.
+  const rowPreviewWarnings = (row: ParsedEmployeeRow): string[] => {
+    const list = [...(row.warnings ?? [])];
+    if (!fallbackBranchName && !(row.branch ?? "").trim()) {
+      list.push("No branch in file — will import without branch");
+    }
+    return list;
+  };
+
+  // v3.22: the standard template is served by the backend
+  // (GET /employees/import-template — "Employees" + "Instructions" sheets);
+  // falls back to the locally generated template when the API is unreachable.
+  const handleDownloadExcelTemplate = async () => {
+    try {
+      const res = await employeesApi.downloadImportTemplate();
+      downloadEmployeeBlob(res, "employees-import-template.xlsx");
+    } catch (err) {
+      console.error("Falling back to the local Excel template:", err);
+      downloadSampleExcelTemplate();
+    }
+  };
 
   const handleExecuteImport = async () => {
     if (validRows.length === 0) return;
@@ -182,10 +268,29 @@ export function BulkImportEmployeesModal({ onImportSuccess }: BulkImportEmployee
         department: r.department || undefined,
         designation: r.designation || undefined,
         role: r.role || "EMPLOYEE",
+        // v3.22 enrichment columns passed through to the backend
+        employeeCode: r.employeeCode?.trim() || undefined,
+        // Branch fallback: a specific page-branch pre-fills empty cells;
+        // with "All Branches" the file value is the only source.
+        branch: r.branch?.trim() || fallbackBranchName || undefined,
+        joiningDate: r.joiningDate || undefined,
+        employmentType: r.employmentType?.trim() || undefined,
+        // Journey & salary columns parsed from the file (all optional)
+        salary: r.salary?.trim() || undefined,
+        salaryBasis: r.salaryBasis?.trim() || undefined,
+        probationMonths: r.probationMonths?.trim() || undefined,
+        uanNumber: r.uanNumber?.trim() || undefined,
+        pfAccountNumber: r.pfAccountNumber?.trim() || undefined,
+        gender: r.gender?.trim() || undefined,
       }));
 
-      const res = await employeesApi.bulkImport(payload);
-      setImportSummary(res);
+      // salaryBasis (top level) = default basis for rows without their own;
+      // rows carrying a Salary Basis column override it on the backend.
+      const res = await api.post("/employees/bulk-import", {
+        salaryBasis,
+        employees: payload,
+      });
+      setImportSummary(res.data);
       if (onImportSuccess) {
         onImportSuccess();
       }
@@ -213,7 +318,7 @@ export function BulkImportEmployeesModal({ onImportSuccess }: BulkImportEmployee
             Bulk Import & Invite Employees
           </DialogTitle>
           <DialogDescription className="text-xs text-muted-foreground">
-            Import multiple team members at once via CSV or Excel sheet. System auto-matches departments, validates emails, and dispatches onboarding invitations.
+            Import multiple team members at once via CSV or Excel sheet. System auto-matches columns, departments, and branches, validates emails, and dispatches onboarding invitations.
           </DialogDescription>
         </DialogHeader>
 
@@ -267,27 +372,184 @@ export function BulkImportEmployeesModal({ onImportSuccess }: BulkImportEmployee
               </div>
             )}
 
-            {/* Successfully Imported List */}
+            {/* Successfully Imported List (with per-row backend warnings) */}
             {importSummary.importedCount > 0 && (
               <div className="border border-border rounded-xl overflow-hidden">
                 <div className="bg-muted/40 px-3 py-2 text-xs font-semibold text-muted-foreground border-b border-border">
                   Invited Employees ({importSummary.importedCount})
                 </div>
-                <div className="max-h-48 overflow-y-auto divide-y divide-border">
+                <div className="max-h-64 overflow-y-auto divide-y divide-border">
                   {importSummary.imported.map((emp) => (
-                    <div key={emp.id} className="p-2.5 flex items-center justify-between text-xs">
-                      <div>
-                        <p className="font-medium text-foreground">{emp.name}</p>
-                        <p className="text-muted-foreground font-mono text-[11px]">{emp.email}</p>
+                    <div key={emp.id} className="p-2.5 text-xs">
+                      <div className="flex items-center justify-between">
+                        <div>
+                          <p className="font-medium text-foreground">{emp.name}</p>
+                          <p className="text-muted-foreground font-mono text-[11px]">{emp.email}</p>
+                        </div>
+                        <Badge variant="outline" className="bg-emerald-500/10 text-emerald-600 border-emerald-500/20 text-[10px]">
+                          Invitation Sent
+                        </Badge>
                       </div>
-                      <Badge variant="outline" className="bg-emerald-500/10 text-emerald-600 border-emerald-500/20 text-[10px]">
-                        Invitation Sent
-                      </Badge>
+                      {emp.warnings && emp.warnings.length > 0 && (
+                        <div className="mt-1.5 space-y-0.5">
+                          {emp.warnings.map((warning, wi) => (
+                            <p
+                              key={wi}
+                              className="text-[11px] text-amber-700 dark:text-amber-300 flex items-start gap-1"
+                            >
+                              <AlertTriangle className="h-3 w-3 mt-0.5 shrink-0 text-amber-500" />
+                              <span>{warning}</span>
+                            </p>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   ))}
                 </div>
               </div>
             )}
+          </div>
+        ) : step === "mapping" && previewData && mapping ? (
+          /* COLUMN MAPPING VIEW */
+          <div className="flex-1 flex flex-col min-h-0 space-y-3">
+            <div className="shrink-0 rounded-xl border border-border bg-muted/30 p-3 flex items-start gap-2">
+              <SlidersHorizontal className="h-4 w-4 mt-0.5 shrink-0 text-primary" />
+              <div className="text-xs">
+                <p className="font-semibold text-foreground">
+                  Map your file&apos;s columns to the system fields
+                </p>
+                <p className="text-muted-foreground mt-0.5">
+                  Auto-matched from the header row — adjust any dropdown. Required fields are marked{" "}
+                  <span className="text-destructive font-bold">*</span>.{" "}
+                  {fallbackBranchName ? (
+                    <>
+                      Rows with an empty <strong>Branch</strong> cell will be assigned to{" "}
+                      <strong>{fallbackBranchName}</strong> (a branch written in the file wins).
+                    </>
+                  ) : (
+                    "Rows without a Branch value will be imported without a branch."
+                  )}
+                </p>
+              </div>
+            </div>
+
+            {/* Mapping table */}
+            <div className="shrink-0 max-h-52 overflow-y-auto border border-border rounded-xl">
+              <Table>
+                <TableHeader className="bg-muted/40 sticky top-0 z-10 backdrop-blur-xs">
+                  <TableRow>
+                    <TableHead className="w-1/2 text-[11px]">System field</TableHead>
+                    <TableHead className="text-[11px]">Column in your file</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {SYSTEM_FIELDS.map((field) => {
+                    const selected = mapping[field.key] ?? "";
+                    const isMissing = field.required && !selected;
+                    return (
+                      <TableRow key={field.key}>
+                        <TableCell className="text-xs font-medium">
+                          {field.label}
+                          {field.required && (
+                            <span className="text-destructive font-bold"> *</span>
+                          )}
+                        </TableCell>
+                        <TableCell>
+                          <select
+                            value={selected}
+                            onChange={(e) => handleMappingChange(field.key, e.target.value)}
+                            className={`h-8 w-full px-2 rounded-lg border bg-card text-xs cursor-pointer focus:outline-none focus:ring-1 focus:ring-primary ${
+                              isMissing ? "border-destructive" : "border-border"
+                            }`}
+                          >
+                            <option value="">— Not mapped —</option>
+                            {fileColumns.map((col) => (
+                              <option key={col} value={col}>
+                                {col}
+                              </option>
+                            ))}
+                          </select>
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })}
+                </TableBody>
+              </Table>
+            </div>
+
+            <div className="shrink-0 flex items-center justify-between gap-2">
+              <p className="text-[11px] text-muted-foreground font-medium">
+                Mapped preview (first 5 rows)
+              </p>
+              {missingRequired.length > 0 && (
+                <p className="text-[11px] text-destructive font-medium flex items-center gap-1">
+                  <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                  Map required fields: {missingRequired.map((f) => f.label).join(", ")}
+                </p>
+              )}
+            </div>
+
+            {/* Live 5-row mapped preview */}
+            <div className="flex-1 min-h-0 overflow-y-auto border border-border rounded-xl">
+              <Table>
+                <TableHeader className="bg-muted/40 sticky top-0 z-10 backdrop-blur-xs">
+                  <TableRow>
+                    <TableHead className="text-[11px]">Name</TableHead>
+                    <TableHead className="text-[11px]">Email</TableHead>
+                    <TableHead className="text-[11px]">Branch</TableHead>
+                    <TableHead className="text-[11px]">Employee ID</TableHead>
+                    <TableHead className="text-[11px]">Date of Joining</TableHead>
+                    <TableHead className="text-[11px]">Type</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {previewRows.slice(0, 5).map((row) => {
+                    return (
+                      <TableRow key={row.id}>
+                        <TableCell className="text-xs font-medium whitespace-nowrap">
+                          {row.firstName} {row.lastName}
+                        </TableCell>
+                        <TableCell className="font-mono text-[11px] text-muted-foreground whitespace-nowrap">
+                          {row.email || "—"}
+                        </TableCell>
+                        <TableCell className="text-xs text-muted-foreground whitespace-nowrap">
+                          {row.branch?.trim() || fallbackBranchName || "—"}
+                        </TableCell>
+                        <TableCell className="text-xs text-muted-foreground whitespace-nowrap">
+                          {row.employeeCode || "—"}
+                        </TableCell>
+                        <TableCell className="text-xs text-muted-foreground whitespace-nowrap">
+                          {row.joiningDate || "today"}
+                        </TableCell>
+                        <TableCell className="text-xs text-muted-foreground whitespace-nowrap">
+                          {row.employmentType || "—"}
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })}
+                  {previewRows.slice(0, 5).map((row) => {
+                    const warnings = rowPreviewWarnings(row);
+                    return warnings.length > 0 ? (
+                      <TableRow key={`${row.id}-warnings`} className="hover:bg-transparent">
+                        <TableCell colSpan={6} className="py-1.5 border-0">
+                          <div className="space-y-0.5">
+                            {warnings.map((warning, wi) => (
+                              <p
+                                key={wi}
+                                className="text-[11px] text-amber-700 dark:text-amber-300 flex items-start gap-1"
+                              >
+                                <AlertTriangle className="h-3 w-3 mt-0.5 shrink-0 text-amber-500" />
+                                <span>{warning}</span>
+                              </p>
+                            ))}
+                          </div>
+                        </TableCell>
+                      </TableRow>
+                    ) : null;
+                  })}
+                </TableBody>
+              </Table>
+            </div>
           </div>
         ) : previewData ? (
           /* PREVIEW TABLE VIEW */
@@ -344,6 +606,7 @@ export function BulkImportEmployeesModal({ onImportSuccess }: BulkImportEmployee
                     <TableHead className="text-[11px]">Email</TableHead>
                     <TableHead className="text-[11px]">Department</TableHead>
                     <TableHead className="text-[11px]">Designation</TableHead>
+                    <TableHead className="text-[11px]">Branch</TableHead>
                     <TableHead className="text-[11px]">Role</TableHead>
                     <TableHead className="w-10 text-[11px]"></TableHead>
                   </TableRow>
@@ -351,7 +614,7 @@ export function BulkImportEmployeesModal({ onImportSuccess }: BulkImportEmployee
                 <TableBody>
                   {displayedRows.length === 0 ? (
                     <TableRow>
-                      <TableCell colSpan={7} className="text-center py-8 text-xs text-muted-foreground">
+                      <TableCell colSpan={8} className="text-center py-8 text-xs text-muted-foreground">
                         No rows matching filter
                       </TableCell>
                     </TableRow>
@@ -379,6 +642,9 @@ export function BulkImportEmployeesModal({ onImportSuccess }: BulkImportEmployee
                         <TableCell className="text-xs text-muted-foreground">
                           {row.designation || "—"}
                         </TableCell>
+                        <TableCell className="text-xs text-muted-foreground">
+                          {row.branch || "—"}
+                        </TableCell>
                         <TableCell>
                           <Badge variant="outline" className="text-[10px] font-mono capitalize">
                             {(row.role || "").toLowerCase()}
@@ -389,7 +655,7 @@ export function BulkImportEmployeesModal({ onImportSuccess }: BulkImportEmployee
                             variant="ghost"
                             size="icon"
                             className="h-6 w-6 text-muted-foreground hover:text-destructive cursor-pointer"
-                            onClick={() => handleRemoveRow(row.id)}
+                            onClick={() => handleRemoveRow(row)}
                             title="Remove row"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
@@ -434,6 +700,34 @@ export function BulkImportEmployeesModal({ onImportSuccess }: BulkImportEmployee
               </div>
             </div>
 
+            {/* Salary basis default for rows without a "Salary Basis" column */}
+            <div className="bg-muted/30 border border-border rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="size-9 rounded-lg bg-indigo-500/10 flex items-center justify-center text-indigo-600 shrink-0">
+                  <SlidersHorizontal className="h-5 w-5" />
+                </div>
+                <div className="min-w-0">
+                  <label htmlFor="bulk-import-salary-basis" className="text-xs font-semibold text-foreground">
+                    Salary basis for rows without a basis column
+                  </label>
+                  <p className="text-[11px] text-muted-foreground mt-0.5">
+                    The quoted figure becomes the full structure: Basic 50% · DA 20% · HRA 10% · Other — plus statutory PF &amp; Professional Tax (Register of Wages methodology).
+                  </p>
+                </div>
+              </div>
+              <select
+                id="bulk-import-salary-basis"
+                value={salaryBasis}
+                onChange={(e) => setSalaryBasis(e.target.value as SalaryBasisOption)}
+                className="h-9 px-3 rounded-lg border border-border bg-card text-xs cursor-pointer focus:outline-none focus:ring-1 focus:ring-primary shrink-0 w-full sm:w-44"
+              >
+                <option value="GROSS">Monthly Gross</option>
+                <option value="BASIC">Monthly Basic</option>
+                <option value="CTC_ANNUAL">Annual CTC</option>
+                <option value="NONE">Skip salary</option>
+              </select>
+            </div>
+
             {/* Template Download Card */}
             <div className="bg-muted/30 border border-border rounded-xl p-3.5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
               <div className="flex items-center gap-3">
@@ -461,7 +755,7 @@ export function BulkImportEmployeesModal({ onImportSuccess }: BulkImportEmployee
                   size="sm"
                   variant="outline"
                   className="h-8 text-xs cursor-pointer gap-1.5"
-                  onClick={downloadSampleExcelTemplate}
+                  onClick={handleDownloadExcelTemplate}
                 >
                   <Download className="h-3.5 w-3.5" />
                   Excel
@@ -480,6 +774,51 @@ export function BulkImportEmployeesModal({ onImportSuccess }: BulkImportEmployee
             >
               Done
             </Button>
+          ) : step === "mapping" && previewData ? (
+            <div className="w-full flex items-center justify-between">
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => setStep("preview")}
+                className="text-xs text-muted-foreground cursor-pointer"
+                disabled={isSubmitting}
+              >
+                ← Back to preview
+              </Button>
+              <div className="flex items-center gap-2">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => handleOpenChange(false)}
+                  disabled={isSubmitting}
+                  className="cursor-pointer text-xs"
+                >
+                  Cancel
+                </Button>
+                <Button
+                  size="sm"
+                  disabled={
+                    validRows.length === 0 ||
+                    missingRequired.length > 0 ||
+                    isSubmitting
+                  }
+                  onClick={handleExecuteImport}
+                  className="cursor-pointer text-xs gap-1.5"
+                >
+                  {isSubmitting ? (
+                    <>
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      Importing ({validRows.length})...
+                    </>
+                  ) : (
+                    <>
+                      <UserCheck className="h-3.5 w-3.5" />
+                      Import & Invite ({validRows.length})
+                    </>
+                  )}
+                </Button>
+              </div>
+            </div>
           ) : previewData ? (
             <div className="w-full flex items-center justify-between">
               <Button
@@ -504,20 +843,11 @@ export function BulkImportEmployeesModal({ onImportSuccess }: BulkImportEmployee
                 <Button
                   size="sm"
                   disabled={validRows.length === 0 || isSubmitting}
-                  onClick={handleExecuteImport}
+                  onClick={() => setStep("mapping")}
                   className="cursor-pointer text-xs gap-1.5"
                 >
-                  {isSubmitting ? (
-                    <>
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      Importing ({validRows.length})...
-                    </>
-                  ) : (
-                    <>
-                      <UserCheck className="h-3.5 w-3.5" />
-                      Import & Invite ({validRows.length})
-                    </>
-                  )}
+                  Map Columns
+                  <ArrowRight className="h-3.5 w-3.5" />
                 </Button>
               </div>
             </div>

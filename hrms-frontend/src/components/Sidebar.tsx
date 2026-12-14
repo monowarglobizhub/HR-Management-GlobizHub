@@ -25,6 +25,7 @@ import {
   Network,
   CreditCard,
   Wallet,
+  IndianRupee,
   FileBarChart2,
   PiggyBank,
   ArrowLeftRight,
@@ -142,6 +143,17 @@ export default function Sidebar({
           icon: FileBarChart2,
           adminOnly: true,
           planModuleKey: "reports",
+        },
+        {
+          // v3.21.0: Finance dashboard (admin/HR) — employer cost, bonuses
+          // and payroll registers; rides on the "payroll" plan entitlement
+          // (all finance APIs are /payroll/*, backend-enforced on "payroll")
+          key: "finance",
+          name: "Finance",
+          href: "/workspace/finance",
+          icon: IndianRupee,
+          adminOnly: true,
+          planModuleKey: "payroll",
         },
       ],
     },
@@ -486,6 +498,21 @@ export default function Sidebar({
       return false;
     }
 
+    // v3.22.1: EMPLOYEES see ONLY their own related items. The blanket
+    // bypasses further below (loans, messages, assets, appraisal, expenses,
+    // my_profile, ocr/surveys) were hardcoded-visible for every role; from
+    // now on employees get exactly what their designation/role grants via
+    // permissions.ts SIDEBAR_MODULES defaultRoles, plus dashboard and
+    // my_profile. The adminOnly + plan gates above still apply to them.
+    if (role === "EMPLOYEE") {
+      return (
+        item.key === "dashboard" ||
+        item.key === "my_profile" ||
+        sidebarModuleKeys.includes(item.key) ||
+        canAccessModule(item.key)
+      );
+    }
+
     // Designations is accessible for Admins and HR
     if (item.key === "designations") {
       return isAdminOrHR || sidebarModuleKeys.includes("designations");
@@ -543,6 +570,8 @@ export default function Sidebar({
       const adminKeys = [
         "dashboard",
         "reports",
+        // v3.21.0: Finance dashboard (admin/HR console)
+        "finance",
         "onboarding",
         "recruitment",
         "training",

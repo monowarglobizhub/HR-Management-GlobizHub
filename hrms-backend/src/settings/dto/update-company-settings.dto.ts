@@ -112,6 +112,26 @@ export class UpdateCompanySettingsDto {
   @IsOptional()
   halfDayMinHours?: number;
 
+  // v3.21.0 Break policy — company-wide defaults (employees may override).
+  @IsNumber()
+  @Min(0)
+  @IsOptional()
+  breakAllowanceDailyMinutes?: number;
+
+  @IsNumber()
+  @Min(0)
+  @IsOptional()
+  breakAllowanceWeeklyMinutes?: number | null;
+
+  @IsNumber()
+  @Min(0)
+  @IsOptional()
+  breakAllowanceMonthlyMinutes?: number | null;
+
+  @IsIn(['WARN', 'BLOCK'])
+  @IsOptional()
+  breakEnforcement?: string;
+
   // Leave Defaults
   @IsNumber()
   @Min(0)

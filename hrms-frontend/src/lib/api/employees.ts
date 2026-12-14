@@ -1,5 +1,27 @@
 import api from "../api";
 
+// v3.22: shared blob-download helper for the employee import/export endpoints.
+// Reads the attachment filename from Content-Disposition (falling back to the
+// supplied name) and triggers a browser download. Reused by the employees page
+// export buttons and the bulk-import modal's template download.
+export function downloadEmployeeBlob(
+  res: { data: Blob; headers: unknown },
+  fallbackFilename: string,
+): void {
+  const headers = (res.headers ?? {}) as Record<string, unknown>;
+  const disposition = String(headers["content-disposition"] ?? "");
+  const match = disposition.match(/filename\*?=(?:UTF-8'')?"?([^";]+)"?/i);
+  const filename = match?.[1] || fallbackFilename;
+  const url = URL.createObjectURL(res.data);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = decodeURIComponent(filename);
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+}
+
 export const employeesApi = {
   getAll: async (params?: any) => {
     const res = await api.get("/employees", { params });
@@ -58,9 +80,62 @@ export const employeesApi = {
     return res.data;
   },
 
-  bulkImport: async (employees: any[]) => {
+  // v3.22: bulk import rows carry the optional enrichment columns parsed from
+  // the import template (branch is the branch NAME as written in the file; the
+  // backend matches it case-insensitively). joiningDate is an ISO yyyy-mm-dd
+  // string produced by the frontend parser.
+  bulkImport: async (
+    employees: Array<{
+      firstName?: string;
+      lastName?: string;
+      email: string;
+      phone?: string;
+      department?: string;
+      designation?: string;
+      role?: string;
+      employeeCode?: string;
+      branch?: string;
+      joiningDate?: string;
+      employmentType?: string;
+      gender?: string;
+    }>
+  ) => {
     const res = await api.post("/employees/bulk-import", { employees });
-    return res.data;
+    return res.data as {
+      success: boolean;
+      totalProcessed: number;
+      importedCount: number;
+      skippedCount: number;
+      imported: Array<{
+        id: string;
+        email: string;
+        name: string;
+        warnings?: string[];
+      }>;
+      skipped: Array<{ email: string; reason: string }>;
+    };
+  },
+
+  // v3.22: standardized import template (.xlsx with "Employees" + "Instructions"
+  // sheets) — returns the raw axios response so callers can read the
+  // Content-Disposition filename.
+  downloadImportTemplate: async () => {
+    const res = await api.get("/employees/import-template", {
+      responseType: "blob",
+    });
+    return res;
+  },
+
+  // v3.22: company-wide employee export. branchId "all" → "All Employees"
+  // sheet plus one sheet per branch; a branch uuid → that branch only.
+  // format "xlsx" → workbook, "csv" → single flat file. Returns the raw axios
+  // response (Blob data + headers).
+  exportEmployees: async (branchId: string, format: "xlsx" | "csv") => {
+    const res = await api.get("/employees/export", {
+      params: { branchId, format },
+      responseType: "blob",
+    });
+    return res;
   },
 
   resendInvite: async (employeeId: string) => {

@@ -1,10 +1,10 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import Link from "next/link";
 import { attendanceApi, organizationApi } from "@/lib/api";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Clock, MapPin, Loader2, LogIn, LogOut, AlertCircle, CheckCircle, Building2, Clock3, ShieldAlert } from "lucide-react";
+import { Clock, MapPin, Loader2, LogIn, LogOut, AlertCircle, CheckCircle, Building2, Clock3, ShieldAlert, Coffee } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -27,12 +27,26 @@ async function reverseGeocode(lat: number, lon: number): Promise<string | null> 
   }
 }
 
+/** 75 → "1h 15m", 45 → "45m", 180 → "3h" — break usage counters display. */
+function formatBreakDuration(minutes: number): string {
+  const m = Math.max(0, Math.round(minutes));
+  const h = Math.floor(m / 60);
+  const rem = m % 60;
+  if (h === 0) return `${rem}m`;
+  return rem ? `${h}h ${rem}m` : `${h}h`;
+}
+
+/** Break-type quick picker options. POST /attendance/break-start takes no
+ *  payload yet (no note param), so the selection only tags the confirmation
+ *  message — it is forwarded as a note the moment the API accepts one. */
+const BREAK_TYPES = ["Tea", "Lunch", "Personal"] as const;
+type BreakType = (typeof BREAK_TYPES)[number];
+
 export function AttendanceWidget() {
   const queryClient = useQueryClient();
   const [locationError, setLocationError] = useState("");
   const [locationNotice, setLocationNotice] = useState("");
   const [successMessage, setSuccessMessage] = useState("");
-  const [secondsWorked, setSecondsWorked] = useState(0);
   // Live wall-clock time (ticking) so the widget doubles as an office clock
   const [now, setNow] = useState<Date | null>(null);
   useEffect(() => {
@@ -45,6 +59,8 @@ export function AttendanceWidget() {
   // FIELD / DEPUTATION: the outsource client (deputation point) this field
   // clock-in is being marked against.
   const [selectedDeputationPoint, setSelectedDeputationPoint] = useState<string>("");
+  // Break-type quick picker selection (Tea / Lunch / Personal)
+  const [breakType, setBreakType] = useState<BreakType>("Tea");
 
   // Branches for branch-wise location marking
   const { data: branches = [] } = useQuery({
@@ -63,38 +79,82 @@ export function AttendanceWidget() {
 
   const selectedBranch = branches.find((b: any) => b.id === selectedBranchId);
 
-  // 1. Fetch today's attendance stats for the logged-in user
+  // 1. Fetch today's attendance stats for the logged-in user.
+  //    60s refetchInterval resyncs the local worked/break timers with the server.
   const { data: stats, isLoading: statsLoading } = useQuery({
     queryKey: ["myDashboardStats"],
     queryFn: attendanceApi.getMyStats,
+    refetchInterval: 60_000,
   });
 
-  // Calculate work duration in seconds and manage ticking clock interval
+  // BREAK USAGE (contract: stats.break) — onBreak state + live counters.
+  const breakInfo = stats?.break;
+  const onBreak = !!breakInfo?.onBreak;
+  const breakStartedAt = breakInfo?.breakStartedAt ?? null;
+
+  // Effective worked seconds: the backend returns clock-in→now minus closed +
+  // open break seconds (`effectiveWorkedSeconds`); we tick +1s locally from
+  // that base and resync on every refetch (clock in/out, break end, 60s poll).
+  // This no longer counts break/multi-punch gaps as work.
+  const [secondsWorked, setSecondsWorked] = useState(0);
+  const statsFetchedAtRef = useRef<number>(Date.now());
   useEffect(() => {
-    let interval: NodeJS.Timeout;
-
-    const updateTimer = () => {
-      if (stats?.checkInTime) {
-        const start = new Date(stats.checkInTime).getTime();
-        const end = stats.checkOutTime ? new Date(stats.checkOutTime).getTime() : Date.now();
-        const diff = Math.max(0, Math.floor((end - start) / 1000));
-        setSecondsWorked(diff);
-      } else {
-        setSecondsWorked(0);
-      }
-    };
-
-    updateTimer();
-
-    // Only tick when clocked in and not clocked out yet
-    if (stats?.checkInTime && !stats?.checkOutTime) {
-      interval = setInterval(updateTimer, 1000);
+    statsFetchedAtRef.current = Date.now();
+    let base = 0;
+    if (breakInfo && typeof breakInfo.effectiveWorkedSeconds === "number") {
+      base = Math.max(0, breakInfo.effectiveWorkedSeconds);
+    } else if (stats?.checkInTime) {
+      // Fallback if the break block is absent: raw wall-clock span
+      const start = new Date(stats.checkInTime).getTime();
+      const end = stats.checkOutTime
+        ? new Date(stats.checkOutTime).getTime()
+        : Date.now();
+      base = Math.max(0, Math.floor((end - start) / 1000));
     }
+    const clockedIn = !!stats?.checkInTime && !stats?.checkOutTime;
+    // While on break the worked timer freezes (the open break is already
+    // excluded from effectiveWorkedSeconds) — the break timer shows elapsed.
+    setSecondsWorked(base);
+    if (!clockedIn || onBreak) return;
 
-    return () => {
-      if (interval) clearInterval(interval);
-    };
-  }, [stats?.checkInTime, stats?.checkOutTime]);
+    const interval = setInterval(() => {
+      const drift = Math.floor(
+        (Date.now() - statsFetchedAtRef.current) / 1000
+      );
+      setSecondsWorked(Math.max(0, base + drift));
+    }, 1000);
+    return () => clearInterval(interval);
+  }, [stats, onBreak]);
+
+  // Live break elapsed while onBreak (driven by the ticking `now` clock)
+  const breakElapsedSeconds =
+    onBreak && breakStartedAt && now
+      ? Math.max(
+          0,
+          Math.floor(
+            (now.getTime() - new Date(breakStartedAt).getTime()) / 1000
+          )
+        )
+      : 0;
+
+  // Usage segments for the line under the break button + worst severity
+  const breakUsageSegments: Array<{
+    label: string;
+    used: number;
+    cap: number | null;
+  }> = [
+    { label: "Today", used: breakInfo?.todayBreakMinutes ?? 0, cap: breakInfo?.todayBreakAllowanceMinutes ?? null },
+    { label: "Week", used: breakInfo?.weekBreakMinutes ?? 0, cap: breakInfo?.weekBreakAllowanceMinutes ?? null },
+    { label: "Month", used: breakInfo?.monthBreakMinutes ?? 0, cap: breakInfo?.monthBreakAllowanceMinutes ?? null },
+  ];
+  const breakUsageSeverity: "ok" | "warn" | "over" = breakUsageSegments.reduce(
+    (acc, s) => {
+      if (s.cap == null) return acc;
+      if (s.used > s.cap) return "over";
+      return acc === "over" ? acc : s.used / s.cap >= 0.8 ? "warn" : acc;
+    },
+    "ok" as "ok" | "warn" | "over"
+  );
 
   // Mutation for Clocking In
   const clockInMutation = useMutation({
@@ -109,6 +169,8 @@ export function AttendanceWidget() {
     onSuccess: (data) => {
       setSuccessMessage(data.message || "Successfully clocked in!");
       setLocationError("");
+      setBreakWarning("");
+      setBreakError("");
       queryClient.invalidateQueries({ queryKey: ["myDashboardStats"] });
       queryClient.invalidateQueries({ queryKey: ["adminDashboardStats"] });
     },
@@ -125,6 +187,8 @@ export function AttendanceWidget() {
     onSuccess: (data) => {
       setSuccessMessage(data.message || "Successfully clocked out!");
       setLocationError("");
+      setBreakWarning("");
+      setBreakError("");
       queryClient.invalidateQueries({ queryKey: ["myDashboardStats"] });
       queryClient.invalidateQueries({ queryKey: ["adminDashboardStats"] });
     },
@@ -133,6 +197,57 @@ export function AttendanceWidget() {
       setSuccessMessage("");
     },
   });
+
+  // BREAK: warning/error feedback ("WARN" enforcement surfaces a warning from
+  // break-start instead of rejecting) — shown as a small alert under the timer.
+  const [breakWarning, setBreakWarning] = useState("");
+  const [breakError, setBreakError] = useState("");
+
+  // Mutation for starting a break (POST /attendance/break-start)
+  const startBreakMutation = useMutation({
+    mutationFn: () => attendanceApi.startBreak(),
+    onSuccess: (data) => {
+      setBreakError("");
+      setBreakWarning(data.warning || "");
+      setSuccessMessage(`${breakType} break started — timer running.`);
+      queryClient.invalidateQueries({ queryKey: ["myDashboardStats"] });
+    },
+    onError: (error: any) => {
+      setBreakWarning("");
+      setBreakError(
+        error.response?.data?.message || "Could not start break. Please try again."
+      );
+    },
+  });
+
+  // Mutation for ending a break (POST /attendance/break-end)
+  const endBreakMutation = useMutation({
+    mutationFn: () => attendanceApi.endBreak(),
+    onSuccess: (data) => {
+      setBreakError("");
+      setBreakWarning(data.warning || "");
+      setSuccessMessage(`Break ended — ${data.minutes} min this break.`);
+      queryClient.invalidateQueries({ queryKey: ["myDashboardStats"] });
+    },
+    onError: (error: any) => {
+      setBreakWarning("");
+      setBreakError(
+        error.response?.data?.message || "Could not end break. Please try again."
+      );
+    },
+  });
+
+  const handleStartBreak = () => {
+    setBreakError("");
+    setBreakWarning("");
+    startBreakMutation.mutate();
+  };
+
+  const handleEndBreak = () => {
+    setBreakError("");
+    setBreakWarning("");
+    endBreakMutation.mutate();
+  };
 
   const handleClockIn = () => {
     setLocationError("");
@@ -302,14 +417,21 @@ export function AttendanceWidget() {
             />
           </svg>
           
-          {/* Central digital clock values */}
+          {/* Central digital clock values — while on break, the break elapsed
+              timer is shown prominently in amber (worked timer is frozen) */}
           <div className="absolute inset-0 flex flex-col items-center justify-center text-center px-2">
-            <span className="text-lg sm:text-xl font-bold tracking-tighter text-foreground font-mono whitespace-nowrap">
-              {statsLoading ? "00:00:00" : formatTime(secondsWorked)}
+            <span className={`text-lg sm:text-xl font-bold tracking-tighter font-mono whitespace-nowrap ${onBreak ? "text-amber-600 dark:text-amber-400" : "text-foreground"}`}>
+              {statsLoading
+                ? "00:00:00"
+                : onBreak
+                  ? formatTime(breakElapsedSeconds)
+                  : formatTime(secondsWorked)}
             </span>
             <span className="text-[9px] font-bold uppercase tracking-wider text-muted-foreground mt-1">
               {statsLoading ? (
                 "Loading..."
+              ) : onBreak ? (
+                "On Break"
               ) : isClockedIn ? (
                 "Working Today"
               ) : hasClockedOut ? (
@@ -339,6 +461,18 @@ export function AttendanceWidget() {
             <Alert className="py-2 bg-muted text-muted-foreground border-border">
               <MapPin className="h-4 w-4" />
               <AlertDescription className="text-xs ml-2">{locationNotice}</AlertDescription>
+            </Alert>
+          )}
+          {breakWarning && (
+            <Alert className="py-2 bg-amber-50 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300 border-amber-200">
+              <Coffee className="h-4 w-4 text-amber-600" />
+              <AlertDescription className="text-xs ml-2 font-medium">{breakWarning}</AlertDescription>
+            </Alert>
+          )}
+          {breakError && (
+            <Alert variant="destructive" className="py-2">
+              <AlertCircle className="h-4 w-4 animate-bounce" />
+              <AlertDescription className="text-xs ml-2">{breakError}</AlertDescription>
             </Alert>
           )}
           {hasClockedOut && (
@@ -436,11 +570,11 @@ export function AttendanceWidget() {
         <div className="grid grid-cols-2 gap-3 w-full pt-2">
           <Button
             onClick={handleClockIn}
-            disabled={statsLoading || clockInMutation.isPending || clockOutMutation.isPending || isClockedIn || (hasClockedOut && !(stats as any)?.allowMultiPunch)}
-            className="w-full bg-primary hover:bg-primary/90 text-secondary font-bold shadow-sm h-12"
+            disabled={statsLoading || clockInMutation.isPending || clockOutMutation.isPending || isClockedIn || (hasClockedOut && !stats?.allowMultiPunch)}
+            className="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-bold shadow-sm h-11"
           >
             {clockInMutation.isPending ? (
-              <Loader2 className="h-4 w-4 animate-spin text-secondary" />
+              <Loader2 className="h-4 w-4 animate-spin text-white" />
             ) : (
               <>
                 <LogIn className="mr-2 h-4 w-4" /> Clock In
@@ -452,16 +586,110 @@ export function AttendanceWidget() {
             onClick={handleClockOut}
             disabled={statsLoading || clockInMutation.isPending || clockOutMutation.isPending || hasNotClockedIn || hasClockedOut}
             variant="outline"
-            className="w-full text-foreground border-border hover:bg-muted/10 h-12"
+            className="w-full text-destructive border-destructive/40 hover:bg-destructive/10 h-11"
           >
             {clockOutMutation.isPending ? (
-              <Loader2 className="h-4 w-4 animate-spin text-muted-foreground/60" />
+              <Loader2 className="h-4 w-4 animate-spin text-destructive" />
             ) : (
               <>
                 <LogOut className="mr-2 h-4 w-4" /> Clock Out
               </>
             )}
           </Button>
+        </div>
+
+        {/* BREAKS — isolated sub-section: allowance caption, break-type
+            picker, Start/End break with live elapsed timer + usage caps */}
+        <div className="w-full rounded-xl border border-border bg-muted/20 p-3 space-y-2">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <span className="text-xs font-semibold uppercase tracking-wide text-foreground flex items-center gap-1.5">
+              <Coffee className="h-3.5 w-3.5 text-amber-600" /> Breaks
+            </span>
+            {/* Allowance caption — "Used X of Y min today" (null cap = no cap) */}
+            {breakInfo && (
+              <span className="text-[10px] text-muted-foreground tabular-nums">
+                Used {breakInfo.todayBreakMinutes ?? 0}
+                {breakInfo.todayBreakAllowanceMinutes != null
+                  ? ` of ${breakInfo.todayBreakAllowanceMinutes}`
+                  : ""}{" "}
+                min today
+              </span>
+            )}
+          </div>
+
+          {/* Break-type quick picker — hidden while a break is running */}
+          {!onBreak && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {BREAK_TYPES.map((t) => (
+                <button
+                  key={t}
+                  type="button"
+                  onClick={() => setBreakType(t)}
+                  className={`rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                    breakType === t
+                      ? "border-amber-500 bg-amber-500/15 text-amber-700 dark:text-amber-400"
+                      : "border-border text-muted-foreground hover:border-amber-400/60"
+                  }`}
+                >
+                  {t}
+                </button>
+              ))}
+            </div>
+          )}
+
+          <Button
+            onClick={onBreak ? handleEndBreak : handleStartBreak}
+            disabled={
+              statsLoading ||
+              clockInMutation.isPending ||
+              clockOutMutation.isPending ||
+              startBreakMutation.isPending ||
+              endBreakMutation.isPending ||
+              hasNotClockedIn ||
+              hasClockedOut
+            }
+            variant={onBreak ? "default" : "outline"}
+            className={
+              onBreak
+                ? "w-full bg-amber-500 hover:bg-amber-600 text-white font-bold shadow-sm h-11"
+                : "w-full text-foreground border-border hover:bg-muted/10 h-11"
+            }
+          >
+            {startBreakMutation.isPending || endBreakMutation.isPending ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : (
+              <>
+                <Coffee className="mr-2 h-4 w-4" />
+                {onBreak
+                  ? `End Break · ${formatTime(breakElapsedSeconds)}`
+                  : `Start ${breakType} Break`}
+              </>
+            )}
+          </Button>
+          {/* Usage line: Today / Week / Month break allowance consumption.
+              Amber at ≥80% of a cap, red once exceeded; a null cap shows the
+              used minutes only (no cap). */}
+          {breakInfo && (
+            <p
+              className={`text-center text-[11px] tabular-nums ${
+                breakUsageSeverity === "over"
+                  ? "text-red-600 dark:text-red-400 font-semibold"
+                  : breakUsageSeverity === "warn"
+                    ? "text-amber-600 dark:text-amber-400 font-semibold"
+                    : "text-muted-foreground"
+              }`}
+            >
+              {breakUsageSegments.map((s, i) => (
+                <span key={s.label}>
+                  {i > 0 && " · "}
+                  {s.label} {formatBreakDuration(s.used)}
+                  {s.cap != null && s.cap > 0
+                    ? `/${formatBreakDuration(s.cap)}`
+                    : ""}
+                </span>
+              ))}
+            </p>
+          )}
         </div>
 
         <div className="flex items-center justify-between w-full text-xs px-1">

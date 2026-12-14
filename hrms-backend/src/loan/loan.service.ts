@@ -679,12 +679,24 @@ export class LoanService {
 
   async listCompany(
     companyId: string,
-    filters: { status?: string; type?: string; employeeId?: string },
+    filters: {
+      status?: string;
+      type?: string;
+      employeeId?: string;
+      // v3.23.0 — branch / department scoping so loan reports match the
+      // branch & department views used across the platform
+      branchId?: string;
+      departmentId?: string;
+    },
   ) {
     const where: any = { companyId };
     if (filters.status) where.status = filters.status;
     if (filters.type) where.type = filters.type;
     if (filters.employeeId) where.employeeId = filters.employeeId;
+    if (filters.branchId && filters.branchId !== 'all')
+      where.employee = { branchId: filters.branchId };
+    if (filters.departmentId && filters.departmentId !== 'all')
+      where.employee = { ...(where.employee ?? {}), departmentId: filters.departmentId };
 
     const loans = await this.prisma.employeeLoan.findMany({
       where,

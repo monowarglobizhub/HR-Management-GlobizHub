@@ -92,8 +92,8 @@ export default function InvoiceReceiptModal({ invoice, isOpen, onClose }: Props)
   if (!isOpen || !invoice) return null;
 
   // ✅ PDF via jsPDF (real vector PDF — replaces the window.print flow)
-  const handlePrint = () => {
-    const doc = generateInvoicePdf({
+  const handlePrint = async () => {
+    const doc = await generateInvoicePdf({
       invoiceNumber: invoice.invoiceNumber,
       status: invoice.status,
       createdAt: invoice.createdAt,

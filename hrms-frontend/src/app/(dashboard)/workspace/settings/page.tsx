@@ -459,6 +459,26 @@ export default function SettingsPage() {
       nightShiftAllowanceRate: formData.nightShiftAllowanceRate !== undefined && formData.nightShiftAllowanceRate !== null && formData.nightShiftAllowanceRate !== ""
         ? parseFloat(formData.nightShiftAllowanceRate)
         : 0,
+      // Break policy (daily base allowance; weekly/monthly empty → null = no cap)
+      breakAllowanceDailyMinutes:
+        formData.breakAllowanceDailyMinutes !== undefined &&
+        formData.breakAllowanceDailyMinutes !== null &&
+        formData.breakAllowanceDailyMinutes !== ""
+          ? parseInt(formData.breakAllowanceDailyMinutes, 10)
+          : undefined,
+      breakAllowanceWeeklyMinutes:
+        formData.breakAllowanceWeeklyMinutes !== undefined &&
+        formData.breakAllowanceWeeklyMinutes !== null &&
+        formData.breakAllowanceWeeklyMinutes !== ""
+          ? parseInt(formData.breakAllowanceWeeklyMinutes, 10)
+          : null,
+      breakAllowanceMonthlyMinutes:
+        formData.breakAllowanceMonthlyMinutes !== undefined &&
+        formData.breakAllowanceMonthlyMinutes !== null &&
+        formData.breakAllowanceMonthlyMinutes !== ""
+          ? parseInt(formData.breakAllowanceMonthlyMinutes, 10)
+          : null,
+      breakEnforcement: formData.breakEnforcement === "BLOCK" ? "BLOCK" : "WARN",
       workingDays: Array.isArray(formData.workingDays)
         ? formData.workingDays.map((d: string) => d.toUpperCase())
         : undefined,
@@ -2213,6 +2233,74 @@ export default function SettingsPage() {
                 When enabled, employees marked as field staff (set per employee on their profile page) are not
                 blocked by the GPS geofence or IP restriction above. Defaults to on.
               </p>
+            </CardContent>
+          </Card>
+          <Card>
+            <CardHeader>
+              <CardTitle>Break Policy</CardTitle>
+              <CardDescription>
+                Set the paid break allowances employees can take per day, week and month, and what happens when a cap is exceeded.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                <div className="space-y-2">
+                  <label className="text-sm font-medium">
+                    Daily Allowance (minutes)
+                  </label>
+                  <Input
+                    type="number"
+                    min="0"
+                    name="breakAllowanceDailyMinutes"
+                    value={formData.breakAllowanceDailyMinutes ?? ""}
+                    onChange={handleChange}
+                    placeholder="e.g. 60"
+                  />
+                </div>
+                <div className="space-y-2">
+                  <label className="text-sm font-medium">
+                    Weekly Allowance (minutes)
+                  </label>
+                  <Input
+                    type="number"
+                    min="0"
+                    name="breakAllowanceWeeklyMinutes"
+                    value={formData.breakAllowanceWeeklyMinutes ?? ""}
+                    onChange={handleChange}
+                    placeholder="No separate cap"
+                  />
+                </div>
+                <div className="space-y-2">
+                  <label className="text-sm font-medium">
+                    Monthly Allowance (minutes)
+                  </label>
+                  <Input
+                    type="number"
+                    min="0"
+                    name="breakAllowanceMonthlyMinutes"
+                    value={formData.breakAllowanceMonthlyMinutes ?? ""}
+                    onChange={handleChange}
+                    placeholder="No separate cap"
+                  />
+                </div>
+              </div>
+              <div className="space-y-2 max-w-xs">
+                <label className="text-sm font-medium">
+                  When a cap is exceeded
+                </label>
+                <select
+                  name="breakEnforcement"
+                  value={formData.breakEnforcement || "WARN"}
+                  onChange={handleChange}
+                  className="w-full border rounded-md p-2 text-sm bg-white"
+                >
+                  <option value="WARN">Warn only — allow but flag the break</option>
+                  <option value="BLOCK">Block break — refuse once cap is exceeded</option>
+                </select>
+                <p className="text-xs text-slate-500">
+                  Employees see live break usage on their dashboard. Weekly and monthly caps are optional — leave them empty for no separate cap.
+                </p>
+              </div>
             </CardContent>
           </Card>
         </TabsContent>

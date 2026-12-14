@@ -42,6 +42,7 @@ import {
 } from "@/components/ui/kit";
 import { BarChart, HBars } from "@/components/ui/charts";
 import { useViewMode } from "@/context/ViewModeContext";
+import { useBulkSelection, SelectAllCheckbox, BulkActionBar } from "@/components/ui/bulk-select";
 
 const prettyLeaveType = (t?: string) =>
   (t || "—").replace(/_/g, " ").toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase());
@@ -123,6 +124,67 @@ function AdminLeaveApprovalPageInner() {
     () => (Array.isArray(leaves) ? leaves : []),
     [leaves]
   );
+
+  // ── Bulk selection (mark-all + bulk approve/reject) ────────────────────────
+  // Selectable ids = the VISIBLE requests that actually show Approve/Reject
+  // buttons: PENDING rows that are not the viewer's own (self-approval is
+  // escalated to a higher authority, same condition as the row actions).
+  const actionablePendingIds = useMemo(
+    () =>
+      leaveList
+        .filter(
+          (r: any) =>
+            r.status === "PENDING" && (r as any).employeeId !== (user as any)?.id
+        )
+        .map((r: any) => r.id),
+    [leaveList, user]
+  );
+  const bulk = useBulkSelection(actionablePendingIds);
+  const [bulkBusy, setBulkBusy] = useState(false);
+
+  // Loops the SAME single-request endpoint the row buttons call
+  // (leavesApi.updateStatus → PATCH /leaves/:id/status), sequentially with
+  // per-row error capture, then invalidates the same query key.
+  const runBulkStatus = async (
+    status: "APPROVED" | "REJECTED",
+    rejectionReason?: string
+  ) => {
+    const ids = Array.from(bulk.selected);
+    if (ids.length === 0) return;
+    setBulkBusy(true);
+    let failed = 0;
+    try {
+      for (const id of ids) {
+        try {
+          await leavesApi.updateStatus(id, { status, rejectionReason });
+        } catch {
+          failed += 1;
+        }
+      }
+    } finally {
+      queryClient.invalidateQueries({ queryKey: ["adminCompanyLeaves"] });
+      bulk.clear();
+      setBulkBusy(false);
+    }
+    const verb = status === "APPROVED" ? "Approved" : "Rejected";
+    alert(
+      `${verb} ${ids.length - failed} request(s)${failed > 0 ? ` (${failed} failed)` : ""}`
+    );
+  };
+
+  // Rejections must carry a reason (enforced server-side) — prompt once and
+  // apply it to every selected request, mirroring the per-row reject modal.
+  const handleBulkReject = () => {
+    const reason = window.prompt(
+      `Rejection reason (applied to all ${bulk.count} selected request(s)):`
+    );
+    if (!reason || !reason.trim()) {
+      alert("A rejection reason is required — tell the employee why.");
+      return;
+    }
+    runBulkStatus("REJECTED", reason.trim());
+  };
+
 
   const now = new Date();
   const pendingCount = leaveList.filter((r) => r.status === "PENDING").length;
@@ -241,6 +303,14 @@ function AdminLeaveApprovalPageInner() {
           <DataTableShell className="rounded-t-none border-0 shadow-none border-t border-slate-100">
             <thead>
               <tr>
+                <th className={`${th} w-10`}>
+                  <SelectAllCheckbox
+                    checked={bulk.isAllSelected}
+                    indeterminate={bulk.count > 0 && !bulk.isAllSelected}
+                    onChange={bulk.toggleAll}
+                    label="Select all pending requests"
+                  />
+                </th>
                 <th className={th}>Employee</th>
                 <th className={th}>Branch</th>
                 <th className={th}>Type</th>
@@ -254,6 +324,18 @@ function AdminLeaveApprovalPageInner() {
             <tbody>
               {leaveList.map((req: any) => (
                 <tr key={req.id} className="transition-colors hover:bg-slate-50/70">
+                  <td className={td}>
+                    {req.status === "PENDING" &&
+                      (req as any).employeeId !== (user as any)?.id && (
+                        <input
+                          type="checkbox"
+                          className="h-4 w-4 accent-indigo-600 cursor-pointer"
+                          checked={bulk.isSelected(req.id)}
+                          onChange={() => bulk.toggle(req.id)}
+                          aria-label={`Select leave request from ${req.employee?.firstName} ${req.employee?.lastName}`}
+                        />
+                      )}
+                  </td>
                   <td className={td}>
                     <span className="font-medium text-slate-900">
                       {req.employee?.firstName} {req.employee?.lastName}
@@ -322,6 +404,20 @@ function AdminLeaveApprovalPageInner() {
           </DataTableShell>
         )}
       </SectionCard>
+
+      {/* Bulk actions — approve/reject every selected pending request */}
+      <BulkActionBar count={bulk.count} onClear={bulk.clear}>
+        <button
+          className={btn.success}
+          onClick={() => runBulkStatus("APPROVED")}
+          disabled={bulkBusy}
+        >
+          <Check className="h-4 w-4" /> Approve selected
+        </button>
+        <button className={btn.danger} onClick={handleBulkReject} disabled={bulkBusy}>
+          <X className="h-4 w-4" /> Reject selected
+        </button>
+      </BulkActionBar>
 
       {/* REJECTION REASON MODAL */}
       <Dialog open={rejectModalOpen} onOpenChange={setRejectModalOpen}>

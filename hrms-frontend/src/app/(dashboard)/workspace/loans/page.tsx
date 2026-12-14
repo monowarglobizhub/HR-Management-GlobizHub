@@ -24,6 +24,8 @@ import {
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { btn, PageHeader, SectionCard } from "@/components/ui/kit";
+import { useQuery } from "@tanstack/react-query";
+import api from "@/lib/api";
 import { DonutChart, HBars, compact, inrFmt } from "@/components/ui/charts";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -87,6 +89,50 @@ function LoansPageInner() {
   const [showSettings, setShowSettings] = useState(false);
   const [busy, setBusy] = useState(false);
 
+  // Admin loan-book scope filters — sent as query params to /loans/company
+  // and /loans/export (status & type & branchId & departmentId).
+  const [statusFilter, setStatusFilter] = useState("all");
+  const [typeFilter, setTypeFilter] = useState("all");
+  const [branchFilter, setBranchFilter] = useState("all");
+  const [deptFilter, setDeptFilter] = useState("all");
+
+  // Scope option lists (admin console) — lazy queries, fetched only when this
+  // page mounts. Endpoints may return a bare array or {branches}/{departments}.
+  const { data: adminBranches = [] } = useQuery({
+    queryKey: ["adminBranches"],
+    queryFn: async () => {
+      const res = await api.get("/organization/branches");
+      const d = res.data;
+      return (Array.isArray(d) ? d : d?.branches ?? d?.data ?? []) as Array<{
+        id: string;
+        name: string;
+      }>;
+    },
+    staleTime: 5 * 60 * 1000,
+  });
+  const { data: adminDepartments = [] } = useQuery({
+    queryKey: ["adminDepartments"],
+    queryFn: async () => {
+      const res = await api.get("/organization/departments");
+      const d = res.data;
+      return (Array.isArray(d) ? d : d?.departments ?? d?.data ?? []) as Array<{
+        id: string;
+        name: string;
+      }>;
+    },
+    staleTime: 5 * 60 * 1000,
+  });
+
+  /** Active scope filters as query params (shared by the list fetch + export). */
+  const scopeParams = useMemo(() => {
+    const p: Record<string, string> = {};
+    if (statusFilter !== "all") p.status = statusFilter;
+    if (typeFilter !== "all") p.type = typeFilter;
+    if (branchFilter !== "all") p.branchId = branchFilter;
+    if (deptFilter !== "all") p.departmentId = deptFilter;
+    return p;
+  }, [statusFilter, typeFilter, branchFilter, deptFilter]);
+
   // request form
   const [form, setForm] = useState({
     employeeId: "",
@@ -116,8 +162,12 @@ function LoansPageInner() {
     setLoading(true);
     try {
       if (isAdmin) {
+        // Scope filters ride on the query URL exactly like status/type
+        // (GET /loans/company?status&type&branchId&departmentId).
         const [list, s] = await Promise.all([
-          loansApi.listCompany(),
+          api
+            .get("/loans/company", { params: scopeParams })
+            .then((r) => r.data as LoanCompanyList),
           loansApi.getSettings(),
         ]);
         setCompanyData(list);
@@ -134,11 +184,41 @@ function LoansPageInner() {
     } finally {
       setLoading(false);
     }
-  }, [isAdmin, toast]);
+  }, [isAdmin, toast, scopeParams]);
 
   useEffect(() => {
     load();
   }, [load]);
+
+  // "Export Excel" — GET /loans/export with the SAME active scope filters,
+  // streamed as a Blob download (loan-book-YYYY-MM-DD.xlsx from the backend).
+  const [exporting, setExporting] = useState(false);
+  const handleExportExcel = async () => {
+    setExporting(true);
+    try {
+      const res = await api.get("/loans/export", {
+        params: scopeParams,
+        responseType: "blob",
+      });
+      const blobUrl = window.URL.createObjectURL(new Blob([res.data]));
+      const link = document.createElement("a");
+      link.href = blobUrl;
+      link.download = `loan-book-${new Date().toISOString().split("T")[0]}.xlsx`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.URL.revokeObjectURL(blobUrl);
+      toast({ title: "Loan book exported" });
+    } catch (e: any) {
+      toast({
+        title: "Export failed",
+        description: e?.response?.data?.message ?? e?.message,
+        variant: "destructive",
+      });
+    } finally {
+      setExporting(false);
+    }
+  };
 
   const openDetail = async (id: string) => {
     setDetailLoading(true);
@@ -433,6 +513,73 @@ function LoansPageInner() {
           </>
         }
       />
+
+      {/* Admin scope filters + Excel export — all params go to the server
+          (/loans/company & /loans/export), row wraps on narrow screens. */}
+      {isAdmin && (
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value)}
+            className="h-9 rounded-md border border-input bg-background px-3 text-xs text-foreground focus:outline-none focus:border-primary"
+            title="Filter by approval status"
+          >
+            <option value="all">All statuses</option>
+            {Object.keys(STATUS_STYLES).map((s) => (
+              <option key={s} value={s}>
+                {s.replace(/_/g, " ")}
+              </option>
+            ))}
+          </select>
+          <select
+            value={typeFilter}
+            onChange={(e) => setTypeFilter(e.target.value)}
+            className="h-9 rounded-md border border-input bg-background px-3 text-xs text-foreground focus:outline-none focus:border-primary"
+            title="Filter by loan type"
+          >
+            <option value="all">All types</option>
+            {Object.entries(TYPE_LABELS).map(([k, v]) => (
+              <option key={k} value={k}>
+                {v}
+              </option>
+            ))}
+          </select>
+          <select
+            value={branchFilter}
+            onChange={(e) => setBranchFilter(e.target.value)}
+            className="h-9 rounded-md border border-input bg-background px-3 text-xs text-foreground focus:outline-none focus:border-primary"
+            title="Scope the loan book to one branch"
+          >
+            <option value="all">All branches</option>
+            {adminBranches.map((b) => (
+              <option key={b.id} value={b.id}>
+                {b.name}
+              </option>
+            ))}
+          </select>
+          <select
+            value={deptFilter}
+            onChange={(e) => setDeptFilter(e.target.value)}
+            className="h-9 rounded-md border border-input bg-background px-3 text-xs text-foreground focus:outline-none focus:border-primary"
+            title="Scope the loan book to one department"
+          >
+            <option value="all">All departments</option>
+            {adminDepartments.map((d) => (
+              <option key={d.id} value={d.id}>
+                {d.name}
+              </option>
+            ))}
+          </select>
+          <button className={btn.outline} onClick={handleExportExcel} disabled={exporting}>
+            {exporting ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : (
+              <Download className="h-4 w-4" />
+            )}
+            Export Excel
+          </button>
+        </div>
+      )}
 
       {/* Admin summary strip */}
       {isAdmin && (

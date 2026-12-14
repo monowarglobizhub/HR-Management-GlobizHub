@@ -10,12 +10,15 @@ import {
   Delete,
   UseGuards,
   Request,
+  Response,
   ForbiddenException,
   UseInterceptors,
   UploadedFile,
 } from '@nestjs/common';
+import type { Response as ExpressResponse } from 'express';
 
 import { EmployeeService } from './employee.service';
+import { EmployeeImportExportService } from './employee-import-export.service';
 import { AuthGuard } from '../auth/auth.guard';
 import { ProfilePhotoFile } from './profile-photo.util';
 import { CreateEmployeeDto } from './dto/create-employee.dto';
@@ -36,7 +39,10 @@ import { RequirePermissions } from '../auth/decorators/require-permissions.decor
 @Controller('employees')
 @UseGuards(AuthGuard, PermissionsGuard)
 export class EmployeeController {
-  constructor(private readonly employeeService: EmployeeService) {}
+  constructor(
+    private readonly employeeService: EmployeeService,
+    private readonly importExportService: EmployeeImportExportService,
+  ) {}
 
   @Get()
   async getDirectory(@Request() req, @Query() query: QueryEmployeesDto) {
@@ -78,7 +84,93 @@ export class EmployeeController {
       req.user.companyId,
       dto.employees,
       req.user.sub,
+      { salaryBasis: dto.salaryBasis },
     );
+  }
+
+  // v3.22: standardized bulk-import template (.xlsx, "Employees" header +
+  // sample rows and an "Instructions" sheet). Declared before the :id routes
+  // so the literal path wins over GET :id/export.
+  @Get('import-template')
+  @RequirePermissions('employee.create')
+  async downloadImportTemplate(@Response() res: ExpressResponse) {
+    const buffer =
+      await this.importExportService.generateImportTemplateWorkbook();
+    res.setHeader(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    );
+    res.setHeader(
+      'Content-Disposition',
+      'attachment; filename="employees-import-template.xlsx"',
+    );
+    return res.status(200).send(buffer);
+  }
+
+  // v3.22: company-wide employee export. branchId=all → "All Employees" sheet
+  // plus one sheet per branch (branchless rows land in "No Branch"); a
+  // specific branchId → that branch only; format=csv → single flat file with
+  // the same columns. Same binary-response pattern as the payroll xlsx routes.
+  @Get('export')
+  @RequirePermissions('employee.manage')
+  async exportEmployees(
+    @Request() req,
+    @Query('branchId') branchId: string | undefined,
+    @Query('format') format: string | undefined,
+    @Query('employmentType') employmentType: string | undefined,
+    @Query('statutory') statutory: string | undefined,
+    @Query('journeyPhase') journeyPhase: string | undefined,
+    @Query('joinedFrom') joinedFrom: string | undefined,
+    @Query('joinedTo') joinedTo: string | undefined,
+    @Response() res: ExpressResponse,
+  ) {
+    const scope = branchId || 'all';
+    // v3.23.0 — the export honours the same journey / statutory / DOJ filters
+    // as the directory, so "what you filtered" is "what you export".
+    const filters = {
+      employmentType,
+      statutory,
+      journeyPhase,
+      joinedFrom,
+      joinedTo,
+    };
+    if (format === 'csv') {
+      const { content, filename } =
+        await this.importExportService.generateEmployeesExportCsv(
+          req.user.companyId,
+          scope,
+          filters,
+        );
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="${filename}"`,
+      );
+      return res.status(200).send(content);
+    }
+    if (format === 'pdf') {
+      const { buffer, filename } =
+        await this.importExportService.generateEmployeesExportPdf(
+          req.user.companyId,
+          scope,
+          filters,
+        );
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+      return res.status(200).send(buffer);
+    }
+    const { buffer, filename } =
+      await this.importExportService.generateEmployeesExportWorkbook(
+        req.user.companyId,
+        scope,
+        filters,
+      );
+    res.setHeader(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    );
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    return res.status(200).send(buffer);
   }
 
   // S-01 fix: typed DTO replaces raw `body: any` so role escalation fields are stripped by ValidationPipe
@@ -178,6 +270,17 @@ export class EmployeeController {
   }
 
   // Update an employee (Admin feature)
+  // v3.23.0 — employee journey: confirm out of probation
+  @Patch(':id/confirm-probation')
+  @RequirePermissions('employee.edit')
+  async confirmProbation(@Request() req, @Param('id') id: string) {
+    return this.employeeService.confirmProbation(
+      req.user.companyId,
+      id,
+      req.user.sub,
+    );
+  }
+
   @Patch(':id')
   @Put(':id')
   @RequirePermissions('employee.edit')

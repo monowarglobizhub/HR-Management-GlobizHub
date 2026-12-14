@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
+import { useState, useEffect, useRef, type ReactNode } from "react";
 import api from "@/lib/api";
 import Link from "next/link";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -22,7 +22,6 @@ import {
   Filter,
   Moon,
   Sun,
-  Users,
   Layers,
   ArrowRight,
   Activity,
@@ -41,6 +40,15 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, Di
 import { TableSkeleton } from "@/components/skeletons";
 import { SectionCard, StatusChip, btn } from "@/components/ui/kit";
 import { HBars, ProgressBar } from "@/components/ui/charts";
+
+/** Org roles that can be targeted by "By Role" shift assignment. */
+const ROLES_ASSIGNABLE = [
+  { value: "EMPLOYEE", label: "Employees" },
+  { value: "MANAGER", label: "Managers" },
+  { value: "HR_HEAD", label: "HR Heads" },
+  { value: "OWNER", label: "Owners" },
+  { value: "SUPER_ADMIN", label: "Super Admins" },
+];
 
 export default function EnterpriseScheduleManager() {
   const queryClient = useQueryClient();
@@ -79,8 +87,12 @@ export default function EnterpriseScheduleManager() {
   // Bulk Assignment Form
   const [bulkMode, setBulkMode] = useState<"RANGE" | "ROTATION">("RANGE");
   const [bulkForm, setBulkForm] = useState({
-    targetType: "DEPARTMENT", // "DEPARTMENT" | "EMPLOYEES"
+    // Who gets the shift: a whole department, a whole branch, everyone with a
+    // given org role, or individually picked employees.
+    targetType: "DEPARTMENT", // "DEPARTMENT" | "BRANCH" | "ROLE" | "EMPLOYEES"
     departmentId: "",
+    branchId: "",
+    role: "",
     employeeIds: [] as string[],
     shiftId: "",
     isDayOff: false,
@@ -89,7 +101,12 @@ export default function EnterpriseScheduleManager() {
     daysOfWeek: [1, 2, 3, 4, 5], // Mon-Fri default
     overrideConflict: false,
     overrideReason: "",
+    // false (default): days that already have a schedule are left untouched;
+    // true: existing assignments on the target dates are overwritten.
+    overwrite: false,
   });
+  // Search box for the individual-employee picker (shared by assign + rotation)
+  const [employeePickerSearch, setEmployeePickerSearch] = useState("");
 
   // Cyclical Rotational Pattern Form
   const [rotationForm, setRotationForm] = useState({
@@ -113,16 +130,6 @@ export default function EnterpriseScheduleManager() {
   // v4.0: Department-wise shift management (CEO requirement, Dec 2026)
   // (a) "Group by Department" view toggle for the roster matrix grid
   const [groupByDepartment, setGroupByDepartment] = useState(false);
-  // (b) "Assign Shift to Department" bulk action with confirmation summary
-  const [isDeptAssignOpen, setIsDeptAssignOpen] = useState(false);
-  const [deptAssignForm, setDeptAssignForm] = useState({
-    departmentId: "",
-    shiftId: "",
-    isDayOff: false,
-    startDate: initialWeek.start,
-    endDate: initialWeek.end,
-    overwrite: false,
-  });
 
   // 1. Fetch Employees
   const { data: employees, isLoading: loadingEmps } = useQuery({
@@ -142,6 +149,18 @@ export default function EnterpriseScheduleManager() {
     queryFn: async () => {
       const token = localStorage.getItem("hrms_token");
       const res = await api.get(`/organization/departments`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      return res.data;
+    },
+  });
+
+  // 2b. Fetch Branches (for "By Branch" shift assignment)
+  const { data: branches } = useQuery({
+    queryKey: ["adminBranches"],
+    queryFn: async () => {
+      const token = localStorage.getItem("hrms_token");
+      const res = await api.get(`/organization/branches`, {
         headers: { Authorization: `Bearer ${token}` },
       });
       return res.data;
@@ -439,39 +458,19 @@ export default function EnterpriseScheduleManager() {
         setPendingAction("BULK");
         setIsConflictModalOpen(true);
       } else {
-        alert(`Success: Assigned ${data.totalAssigned || 0} shift slots successfully!`);
+        alert(
+          data?.message ||
+            `Success: Assigned ${data.totalAssigned || 0} shift slots successfully!`
+        );
         queryClient.invalidateQueries({ queryKey: ["rosterMatrix"] });
+        // Assignments can affect today's live roster + attendance summary too
+        queryClient.invalidateQueries({ queryKey: ["onShiftNow"] });
+        queryClient.invalidateQueries({ queryKey: ["shiftAttendanceSummary"] });
         setIsConflictModalOpen(false);
       }
     },
     onError: (err: any) => {
       alert(err.response?.data?.message || "Failed to bulk assign schedules.");
-    },
-  });
-
-  // Rotational Pattern Mutation
-  // Department bulk-assign mutation (POST /schedules/bulk-assign-department)
-  const deptAssignMutation = useMutation({
-    mutationFn: async (payload: any) => {
-      const token = localStorage.getItem("hrms_token");
-      const res = await api.post(`/schedules/bulk-assign-department`, payload, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      return res.data;
-    },
-    onSuccess: (data: any) => {
-      queryClient.invalidateQueries({ queryKey: ["rosterMatrix"] });
-      setIsDeptAssignOpen(false);
-      const skippedNote =
-        data.skippedCount > 0
-          ? ` ${data.skippedCount} slot(s) skipped — existing assignments kept.`
-          : "";
-      alert(
-        `Success: Assigned ${data.assignedCount} shift slot(s) across ${data.totalEmployees} employee(s) in "${data.department?.name}".${skippedNote}`,
-      );
-    },
-    onError: (err: any) => {
-      alert(err.response?.data?.message || "Failed to assign shift to the department.");
     },
   });
 
@@ -500,20 +499,156 @@ export default function EnterpriseScheduleManager() {
   });
 
   // Week Navigator Handlers
-  // Active employees of the department selected in the
-  // "Assign Shift to Department" dialog (drives the confirmation summary)
-  const deptTargetEmployees = (employees || []).filter(
-    (emp: any) =>
-      (emp.department?.id === deptAssignForm.departmentId ||
-        emp.departmentId === deptAssignForm.departmentId) &&
-      emp.employmentStatus === "ACTIVE"
+  // ── Unified bulk-assign preview ──────────────────────────────────────────
+  // Active employees matching the selected department / branch / role, or the
+  // individually picked set. Drives the live "who gets this shift" summary.
+  const activeEmployees = (employees || []).filter(
+    (emp: any) => emp.employmentStatus === "ACTIVE"
   );
-  const DEPT_NAMES_PREVIEW_LIMIT = 8;
-  const deptPreviewNames = deptTargetEmployees
-    .slice(0, DEPT_NAMES_PREVIEW_LIMIT)
+  const bulkTargetEmployees = (() => {
+    if (bulkForm.targetType === "EMPLOYEES") {
+      return activeEmployees.filter((emp: any) =>
+        bulkForm.employeeIds.includes(emp.id)
+      );
+    }
+    return activeEmployees.filter((emp: any) => {
+      if (bulkForm.targetType === "DEPARTMENT" && bulkForm.departmentId) {
+        return (
+          emp.department?.id === bulkForm.departmentId ||
+          emp.departmentId === bulkForm.departmentId
+        );
+      }
+      if (bulkForm.targetType === "BRANCH" && bulkForm.branchId) {
+        return (
+          emp.branch?.id === bulkForm.branchId ||
+          emp.branchId === bulkForm.branchId
+        );
+      }
+      if (bulkForm.targetType === "ROLE" && bulkForm.role) {
+        return emp.role === bulkForm.role;
+      }
+      return false;
+    });
+  })();
+  const BULK_NAMES_PREVIEW_LIMIT = 8;
+  const bulkPreviewNames = bulkTargetEmployees
+    .slice(0, BULK_NAMES_PREVIEW_LIMIT)
     .map((emp: any) => `${emp.firstName} ${emp.lastName}`.trim());
+  const bulkSelectedShift = shifts?.find((s: any) => s.id === bulkForm.shiftId);
+  const bulkCriteriaLabel =
+    bulkForm.targetType === "DEPARTMENT"
+      ? departments?.find((d: any) => d.id === bulkForm.departmentId)?.name
+      : bulkForm.targetType === "BRANCH"
+        ? branches?.find((b: any) => b.id === bulkForm.branchId)?.name
+        : bulkForm.targetType === "ROLE"
+          ? ROLES_ASSIGNABLE.find((r) => r.value === bulkForm.role)?.label
+          : "selected employees";
+  // Working days in range that match the selected weekdays
+  const bulkDayCount = (() => {
+    const s = new Date(`${bulkForm.startDate}T00:00:00Z`);
+    const e = new Date(`${bulkForm.endDate}T00:00:00Z`);
+    if (isNaN(s.getTime()) || isNaN(e.getTime()) || s > e) return 0;
+    let count = 0;
+    const cur = new Date(s);
+    while (cur <= e) {
+      if (bulkForm.daysOfWeek.length === 0 || bulkForm.daysOfWeek.includes(cur.getUTCDay())) count++;
+      cur.setUTCDate(cur.getUTCDate() + 1);
+    }
+    return count;
+  })();
+  // Employees shown in the individual picker (search-filtered actives)
+  const pickerEmployees = activeEmployees.filter((emp: any) => {
+    const q = employeePickerSearch.trim().toLowerCase();
+    if (!q) return true;
+    return `${emp.firstName} ${emp.lastName} ${emp.employeeCode || ""} ${emp.department?.name || ""}`
+      .toLowerCase()
+      .includes(q);
+  });
+  // Branch list can arrive as a bare array or wrapped — normalize once.
+  const branchList: any[] = Array.isArray(branches)
+    ? branches
+    : branches?.branches ?? branches?.data ?? [];
 
-  // Week Navigator Handlers
+  // Shared searchable employee picker (used by Assign-Shift "Pick Employees"
+  // and the Rotation builder). Search filters ACTIVE employees by name, code
+  // and department; "Select all shown" adds every filtered employee at once.
+  const renderEmployeePicker = (
+    selectedIds: string[],
+    setSelectedIds: (ids: string[]) => void
+  ) => (
+    <div className="border rounded-md bg-white overflow-hidden">
+      <div className="flex items-center gap-2 border-b border-slate-200 px-3 py-2 bg-white">
+        <Filter className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+        <input
+          value={employeePickerSearch}
+          onChange={(e) => setEmployeePickerSearch(e.target.value)}
+          placeholder="Search name, employee code, department…"
+          className="flex-1 text-xs outline-none bg-transparent min-w-0"
+        />
+        <button
+          type="button"
+          onClick={() =>
+            setSelectedIds(
+              Array.from(new Set([...selectedIds, ...pickerEmployees.map((e: any) => e.id)]))
+            )
+          }
+          className="text-[11px] font-semibold text-indigo-600 hover:underline shrink-0"
+        >
+          Select all shown
+        </button>
+        {selectedIds.length > 0 && (
+          <button
+            type="button"
+            onClick={() => setSelectedIds([])}
+            className="text-[11px] font-semibold text-slate-400 hover:text-slate-600 shrink-0"
+          >
+            Clear
+          </button>
+        )}
+      </div>
+      <div className="max-h-48 overflow-y-auto p-2 space-y-1 bg-slate-50/50">
+        {pickerEmployees.length === 0 ? (
+          <div className="text-center text-slate-400 text-xs py-3">
+            No active employees match this search.
+          </div>
+        ) : (
+          pickerEmployees.map((emp: any) => {
+            const selected = selectedIds.includes(emp.id);
+            return (
+              <label
+                key={emp.id}
+                className="flex items-center gap-2 text-xs text-slate-700 hover:bg-slate-100 p-1.5 rounded cursor-pointer"
+              >
+                <input
+                  type="checkbox"
+                  checked={selected}
+                  onChange={(e) =>
+                    setSelectedIds(
+                      e.target.checked
+                        ? [...selectedIds, emp.id]
+                        : selectedIds.filter((id) => id !== emp.id)
+                    )
+                  }
+                />
+                <span className="font-medium">
+                  {emp.firstName} {emp.lastName}
+                </span>
+                <span className="text-slate-400">
+                  ({emp.employeeCode ? `${emp.employeeCode} · ` : ""}
+                  {emp.department?.name || "General"})
+                </span>
+              </label>
+            );
+          })
+        )}
+      </div>
+      <div className="border-t border-slate-100 px-3 py-1.5 text-[11px] text-slate-400 bg-white">
+        {selectedIds.length} selected · {pickerEmployees.length} shown · {activeEmployees.length}{" "}
+        active employees in total
+      </div>
+    </div>
+  );
+
   // "On Shift Now" chip helpers (same pattern as the employee directory)
   const getProfilePhotoUrl = (photoPath?: string | null) => {
     if (!photoPath) return "";
@@ -540,12 +675,22 @@ export default function EnterpriseScheduleManager() {
   // Conflict Override Confirmation Handler
   const handleConfirmOverride = () => {
     if (pendingAction === "BULK") {
-      bulkAssignMutation.mutate({
-        ...bulkForm,
-        employeeIds: bulkForm.targetType === "EMPLOYEES" ? bulkForm.employeeIds : undefined,
+      // Same payload shape as the Assign button, forced through the override.
+      const payload: any = {
+        startDate: bulkForm.startDate,
+        endDate: bulkForm.endDate,
+        daysOfWeek: bulkForm.daysOfWeek,
+        overwrite: bulkForm.overwrite,
+        isDayOff: bulkForm.isDayOff,
+        shiftId: bulkForm.isDayOff ? undefined : bulkForm.shiftId,
         overrideConflict: true,
         overrideReason: bulkForm.overrideReason || "Manager statutory emergency override",
-      });
+      };
+      if (bulkForm.targetType === "EMPLOYEES") payload.employeeIds = bulkForm.employeeIds;
+      if (bulkForm.targetType === "DEPARTMENT") payload.departmentId = bulkForm.departmentId;
+      if (bulkForm.targetType === "BRANCH") payload.branchId = bulkForm.branchId;
+      if (bulkForm.targetType === "ROLE") payload.role = bulkForm.role;
+      bulkAssignMutation.mutate(payload);
     } else if (pendingAction === "ROTATION") {
       applyRotationMutation.mutate({
         ...rotationForm,
@@ -554,6 +699,22 @@ export default function EnterpriseScheduleManager() {
       });
     }
   };
+
+  // When the active tab changes, re-anchor the view on the tab bar so the new
+  // tab's content is immediately visible — previously the always-rendered
+  // live sections kept the viewport anchored and tab switches appeared to
+  // "do nothing" until the user scrolled down manually. scrollIntoView works
+  // no matter which container actually scrolls (window or <main>).
+  const lastTabRef = useRef(activeTab);
+  useEffect(() => {
+    if (lastTabRef.current !== activeTab) {
+      lastTabRef.current = activeTab;
+      document.getElementById("shift-tabs-bar")?.scrollIntoView({
+        behavior: "smooth",
+        block: "start",
+      });
+    }
+  }, [activeTab]);
 
   if (loadingEmps || loadingShifts) {
     return (
@@ -565,29 +726,30 @@ export default function EnterpriseScheduleManager() {
 
   return (
     <div className="p-6 md:p-8 max-w-7xl mx-auto space-y-6">
-      {/* Top Header */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-slate-200 pb-5">
-        <div>
-          <div className="flex items-center gap-2">
-            <h1 className="text-3xl font-bold tracking-tight text-slate-900">Enterprise Roster & Shift Operations</h1>
-            <Badge variant="outline" className="bg-emerald-50 text-emerald-700 border-emerald-200 text-xs">
-              SaaS Ready
-            </Badge>
-          </div>
-          <p className="text-slate-500 mt-1 text-sm">
-            Visual matrix grids, rotational cyclic roster generation, statutory 11h rest compliance, and manager RBAC.
-          </p>
-        </div>
+      {/* Page title */}
+      <div className="pb-5">
+        <h1 className="text-3xl font-bold tracking-tight text-slate-900">Shifts & Schedule</h1>
+        <p className="text-slate-500 mt-1 text-sm">
+          See who is on shift right now, assign shifts to your team in a few clicks, and manage shift templates.
+        </p>
+      </div>
 
-        {/* Tab Controls */}
-        <div className="flex items-center bg-slate-100 p-1 rounded-lg border border-slate-200">
+      {/* Sticky tab bar — stays pinned at the top of the page while the roster
+          scrolls, so switching tabs is always one click away. (When the app
+          shell constrains height this pins via position:sticky; either way the
+          tab-change handler below re-anchors the view here.) */}
+      <div
+        id="shift-tabs-bar"
+        className="sticky top-0 z-30 -mx-6 md:-mx-8 px-6 md:px-8 py-2.5 bg-background/95 backdrop-blur border-b border-slate-200 shadow-sm"
+      >
+        <div className="flex items-center bg-slate-100 p-1 rounded-lg border border-slate-200 w-fit">
           <button
             onClick={() => setActiveTab("matrix")}
             className={`flex items-center gap-2 px-3.5 py-1.5 text-xs font-semibold rounded-md transition-all ${
               activeTab === "matrix" ? "bg-white text-slate-900 shadow-sm" : "text-slate-600 hover:text-slate-900"
             }`}
           >
-            <Grid className="w-3.5 h-3.5 text-indigo-500" /> Roster Matrix Grid
+            <Grid className="w-3.5 h-3.5 text-indigo-500" /> Roster
           </button>
           <button
             onClick={() => setActiveTab("bulk")}
@@ -595,7 +757,7 @@ export default function EnterpriseScheduleManager() {
               activeTab === "bulk" ? "bg-white text-slate-900 shadow-sm" : "text-slate-600 hover:text-slate-900"
             }`}
           >
-            <Repeat className="w-3.5 h-3.5 text-emerald-500" /> Bulk & Rotation Generator
+            <Repeat className="w-3.5 h-3.5 text-emerald-500" /> Assign Shift
           </button>
           <button
             onClick={() => setActiveTab("templates")}
@@ -612,7 +774,11 @@ export default function EnterpriseScheduleManager() {
       {/* ON SHIFT NOW — LIVE ROSTER (CEO requirement, 08/12/26)        */}
       {/* One card per shift scheduled today; employees who are inside  */}
       {/* their shift window right now are flagged ACTIVE NOW.          */}
+      {/* Rendered inside the Roster tab only, so switching to Assign   */}
+      {/* Shift or Templates puts that tab's content right at the top.  */}
       {/* ============================================================ */}
+      {activeTab === "matrix" && (
+      <>
       <Card className="border-slate-200 shadow-sm">
         <CardHeader className="bg-slate-50/75 border-b border-slate-100 py-3">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
@@ -965,6 +1131,8 @@ export default function EnterpriseScheduleManager() {
           </div>
         )}
       </SectionCard>
+      </>
+      )}
 
       {/* ============================================================ */}
       {/* TAB 1: VISUAL ROSTER MATRIX GRID */}
@@ -1210,224 +1378,334 @@ export default function EnterpriseScheduleManager() {
               <div className="flex items-center justify-between">
                 <div>
                   <CardTitle className="text-base font-semibold text-slate-900">
-                    {bulkMode === "RANGE" ? "Bulk Shift Allocator" : "Cyclical Rotational Pattern Generator"}
+                    {bulkMode === "RANGE" ? "Assign a Shift" : "Rotation Pattern (advanced)"}
                   </CardTitle>
                   <CardDescription className="text-xs">
                     {bulkMode === "RANGE"
-                      ? "Assign fixed shift timings across multiple employees or an entire department."
-                      : "Build recurring rotation patterns (e.g. 2 Morning, 2 Evening, 2 Night, 2 Off) across cycles."}
+                      ? "Pick who gets the shift, pick the shift, pick the days — done."
+                      : "Build a repeating cycle (e.g. 2 Morning, 2 Evening, 2 Night, 1 Off) for selected employees."}
                   </CardDescription>
                 </div>
-                <div className="flex items-center gap-2">
-                  {/* v4.0: dedicated department bulk action (CEO requirement) */}
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    className="h-8 text-xs bg-white"
-                    onClick={() => setIsDeptAssignOpen(true)}
+                <div className="flex items-center bg-slate-200 p-0.5 rounded-md text-xs">
+                  <button
+                    onClick={() => setBulkMode("RANGE")}
+                    className={`px-2.5 py-1 rounded font-medium ${
+                      bulkMode === "RANGE" ? "bg-white text-slate-900 shadow-xs" : "text-slate-600"
+                    }`}
                   >
-                    <Users className="w-3.5 h-3.5 text-indigo-500 mr-1" />
-                    Assign Shift to Department
-                  </Button>
-                  <div className="flex items-center bg-slate-200 p-0.5 rounded-md text-xs">
-                    <button
-                      onClick={() => setBulkMode("RANGE")}
-                      className={`px-2.5 py-1 rounded font-medium ${
-                        bulkMode === "RANGE" ? "bg-white text-slate-900 shadow-xs" : "text-slate-600"
-                      }`}
-                    >
-                      Fixed Date Range
-                    </button>
-                    <button
-                      onClick={() => setBulkMode("ROTATION")}
-                      className={`px-2.5 py-1 rounded font-medium ${
-                        bulkMode === "ROTATION" ? "bg-white text-slate-900 shadow-xs" : "text-slate-600"
-                      }`}
-                    >
-                      Rotational Pattern
-                    </button>
-                  </div>
+                    Simple Assign
+                  </button>
+                  <button
+                    onClick={() => setBulkMode("ROTATION")}
+                    className={`px-2.5 py-1 rounded font-medium ${
+                      bulkMode === "ROTATION" ? "bg-white text-slate-900 shadow-xs" : "text-slate-600"
+                    }`}
+                  >
+                    Rotation Pattern
+                  </button>
                 </div>
               </div>
             </CardHeader>
             <CardContent className="p-6 space-y-5">
-              {/* Target Selector */}
+              {bulkMode === "RANGE" ? (
+              <>
+              {/* STEP 1 — WHO */}
               <div>
-                <label className="text-xs font-semibold text-slate-700 block mb-1.5">Target Audience</label>
-                {bulkMode === "RANGE" && (
-                  <div className="flex gap-4 mb-3 text-xs">
-                    <label className="flex items-center gap-1.5 cursor-pointer">
-                      <input
-                        type="radio"
-                        checked={bulkForm.targetType === "DEPARTMENT"}
-                        onChange={() => setBulkForm({ ...bulkForm, targetType: "DEPARTMENT" })}
-                      />
-                      Entire Department
-                    </label>
-                    <label className="flex items-center gap-1.5 cursor-pointer">
-                      <input
-                        type="radio"
-                        checked={bulkForm.targetType === "EMPLOYEES"}
-                        onChange={() => setBulkForm({ ...bulkForm, targetType: "EMPLOYEES" })}
-                      />
-                      Specific Staff Members
-                    </label>
-                  </div>
-                )}
+                <label className="text-xs font-semibold text-slate-700 block mb-1.5">
+                  Step 1 · Who should get this shift?
+                </label>
+                <div className="flex flex-wrap gap-2 mb-3 text-xs">
+                  {(["DEPARTMENT", "BRANCH", "ROLE", "EMPLOYEES"] as const).map((t) => (
+                    <button
+                      key={t}
+                      type="button"
+                      onClick={() =>
+                        setBulkForm({
+                          ...bulkForm,
+                          targetType: t,
+                          // keep one criteria at a time clean
+                          ...(t !== "DEPARTMENT" ? { departmentId: "" } : {}),
+                          ...(t !== "BRANCH" ? { branchId: "" } : {}),
+                          ...(t !== "ROLE" ? { role: "" } : {}),
+                        })
+                      }
+                      className={`px-3 py-1.5 rounded-md font-semibold border transition-colors ${
+                        bulkForm.targetType === t
+                          ? "bg-indigo-600 text-white border-indigo-600"
+                          : "bg-white text-slate-600 border-slate-200 hover:bg-slate-50"
+                      }`}
+                    >
+                      {t === "DEPARTMENT"
+                        ? "By Department"
+                        : t === "BRANCH"
+                          ? "By Branch"
+                          : t === "ROLE"
+                            ? "By Role"
+                            : "Pick Employees"}
+                    </button>
+                  ))}
+                </div>
 
-                {bulkMode === "RANGE" && bulkForm.targetType === "DEPARTMENT" ? (
+                {bulkForm.targetType === "DEPARTMENT" && (
                   <select
                     value={bulkForm.departmentId}
                     onChange={(e) => setBulkForm({ ...bulkForm, departmentId: e.target.value })}
                     className="w-full border rounded-md p-2 text-sm bg-white"
                   >
-                    <option value="">-- Choose Target Department --</option>
+                    <option value="">— Choose department —</option>
                     {departments?.map((dept: any) => (
                       <option key={dept.id} value={dept.id}>
                         {dept.name}
                       </option>
                     ))}
                   </select>
-                ) : (
-                  <div className="border rounded-md p-3 max-h-48 overflow-y-auto space-y-1.5 bg-slate-50/50">
-                    {employees?.map((emp: any) => {
-                      const selected =
-                        bulkMode === "RANGE"
-                          ? bulkForm.employeeIds.includes(emp.id)
-                          : rotationForm.employeeIds.includes(emp.id);
-                      return (
-                        <label
-                          key={emp.id}
-                          className="flex items-center gap-2 text-xs text-slate-700 hover:bg-slate-100 p-1.5 rounded cursor-pointer"
-                        >
-                          <input
-                            type="checkbox"
-                            checked={selected}
-                            onChange={(e) => {
-                              if (bulkMode === "RANGE") {
-                                const next = e.target.checked
-                                  ? [...bulkForm.employeeIds, emp.id]
-                                  : bulkForm.employeeIds.filter((id) => id !== emp.id);
-                                setBulkForm({ ...bulkForm, employeeIds: next });
-                              } else {
-                                const next = e.target.checked
-                                  ? [...rotationForm.employeeIds, emp.id]
-                                  : rotationForm.employeeIds.filter((id) => id !== emp.id);
-                                setRotationForm({ ...rotationForm, employeeIds: next });
-                              }
-                            }}
-                          />
-                          <span className="font-medium">
-                            {emp.firstName} {emp.lastName}
-                          </span>
-                          <span className="text-slate-400">({emp.department?.name || "General"})</span>
-                        </label>
-                      );
-                    })}
+                )}
+
+                {bulkForm.targetType === "BRANCH" && (
+                  <select
+                    value={bulkForm.branchId}
+                    onChange={(e) => setBulkForm({ ...bulkForm, branchId: e.target.value })}
+                    className="w-full border rounded-md p-2 text-sm bg-white"
+                  >
+                    <option value="">— Choose branch —</option>
+                    {branchList.map((b: any) => (
+                      <option key={b.id} value={b.id}>
+                        {b.name}
+                      </option>
+                    ))}
+                  </select>
+                )}
+
+                {bulkForm.targetType === "ROLE" && (
+                  <select
+                    value={bulkForm.role}
+                    onChange={(e) => setBulkForm({ ...bulkForm, role: e.target.value })}
+                    className="w-full border rounded-md p-2 text-sm bg-white"
+                  >
+                    <option value="">— Choose role —</option>
+                    {ROLES_ASSIGNABLE.map((r) => (
+                      <option key={r.value} value={r.value}>
+                        {r.label}
+                      </option>
+                    ))}
+                  </select>
+                )}
+
+                {bulkForm.targetType === "EMPLOYEES" &&
+                  renderEmployeePicker(bulkForm.employeeIds, (ids) =>
+                    setBulkForm({ ...bulkForm, employeeIds: ids })
+                  )}
+              </div>
+
+              {/* STEP 2 — WHICH SHIFT */}
+              <div>
+                <label className="text-xs font-semibold text-slate-700 block mb-1">
+                  Step 2 · Which shift?
+                </label>
+                <select
+                  value={bulkForm.isDayOff ? "OFF" : bulkForm.shiftId}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    if (val === "OFF") {
+                      setBulkForm({ ...bulkForm, isDayOff: true, shiftId: "" });
+                    } else {
+                      setBulkForm({ ...bulkForm, isDayOff: false, shiftId: val });
+                    }
+                  }}
+                  className="w-full border rounded-md p-2 text-sm bg-white"
+                >
+                  <option value="">— Choose shift —</option>
+                  <option value="OFF">Day Off (no shift)</option>
+                  {shifts?.map((s: any) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name} ({s.startTime} - {s.endTime}) {s.isNightShift ? "🌙 Night" : "☀️ Day"}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {/* STEP 3 — WHICH DAYS */}
+              <div className="grid grid-cols-2 gap-4">
+                <div>
+                  <label className="text-xs font-semibold text-slate-700 block mb-1">From</label>
+                  <Input
+                    type="date"
+                    value={bulkForm.startDate}
+                    onChange={(e) => setBulkForm({ ...bulkForm, startDate: e.target.value })}
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-semibold text-slate-700 block mb-1">To</label>
+                  <Input
+                    type="date"
+                    value={bulkForm.endDate}
+                    onChange={(e) => setBulkForm({ ...bulkForm, endDate: e.target.value })}
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="text-xs font-semibold text-slate-700 block mb-1.5">
+                  Only on these days (leave all on to use every day in the range)
+                </label>
+                <div className="flex flex-wrap gap-2 text-xs">
+                  {[
+                    { label: "Mon", day: 1 },
+                    { label: "Tue", day: 2 },
+                    { label: "Wed", day: 3 },
+                    { label: "Thu", day: 4 },
+                    { label: "Fri", day: 5 },
+                    { label: "Sat", day: 6 },
+                    { label: "Sun", day: 0 },
+                  ].map((item) => {
+                    const active = bulkForm.daysOfWeek.includes(item.day);
+                    return (
+                      <button
+                        key={item.day}
+                        type="button"
+                        onClick={() => {
+                          const next = active
+                            ? bulkForm.daysOfWeek.filter((d) => d !== item.day)
+                            : [...bulkForm.daysOfWeek, item.day];
+                          setBulkForm({ ...bulkForm, daysOfWeek: next });
+                        }}
+                        className={`px-3 py-1.5 rounded-md font-medium border transition-colors ${
+                          active
+                            ? "bg-indigo-600 text-white border-indigo-600"
+                            : "bg-white text-slate-600 border-slate-200 hover:bg-slate-50"
+                        }`}
+                      >
+                        {item.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* OPTIONS — overwrite semantics */}
+              <div className="flex items-center space-x-2">
+                <input
+                  type="checkbox"
+                  id="bulkOverwrite"
+                  checked={bulkForm.overwrite}
+                  onChange={(e) => setBulkForm({ ...bulkForm, overwrite: e.target.checked })}
+                  className="w-4 h-4 text-emerald-600 rounded"
+                />
+                <label htmlFor="bulkOverwrite" className="text-xs font-medium text-slate-700 cursor-pointer">
+                  Replace existing schedules on those days
+                  <span className="text-slate-400 font-normal">
+                    {" "}
+                    (leave unchecked to keep days that already have a schedule)
+                  </span>
+                </label>
+              </div>
+
+              {/* LIVE PREVIEW */}
+              <div
+                className={`rounded-md border p-3.5 text-xs space-y-1.5 ${
+                  bulkTargetEmployees.length > 0 && (bulkForm.shiftId || bulkForm.isDayOff)
+                    ? "border-indigo-200 bg-indigo-50/60"
+                    : "border-slate-200 bg-slate-50"
+                }`}
+              >
+                {!bulkForm.departmentId &&
+                !bulkForm.branchId &&
+                !bulkForm.role &&
+                (bulkForm.targetType !== "EMPLOYEES" || bulkForm.employeeIds.length === 0) ? (
+                  <div className="text-slate-500">
+                    Choose a department, branch or role above — or pick employees — and a live
+                    summary of who gets the shift appears here.
                   </div>
+                ) : (
+                  <>
+                    <div className="font-semibold text-slate-800">
+                      {bulkForm.isDayOff
+                        ? "A Day Off"
+                        : bulkSelectedShift
+                          ? `${bulkSelectedShift.name} (${bulkSelectedShift.startTime} - ${bulkSelectedShift.endTime})`
+                          : "The selected shift"}{" "}
+                      →{" "}
+                      <span className="text-indigo-700">
+                        {bulkTargetEmployees.length} active employee{bulkTargetEmployees.length === 1 ? "" : "s"}
+                      </span>
+                      {bulkCriteriaLabel ? ` · ${bulkCriteriaLabel}` : ""} · {bulkDayCount} day
+                      {bulkDayCount === 1 ? "" : "s"} ={" "}
+                      {bulkTargetEmployees.length * bulkDayCount} schedule entr
+                      {bulkTargetEmployees.length * bulkDayCount === 1 ? "y" : "ies"}
+                    </div>
+                    {bulkPreviewNames.length > 0 && (
+                      <div className="text-slate-500 leading-relaxed">
+                        {bulkPreviewNames.join(", ")}
+                        {bulkTargetEmployees.length > BULK_NAMES_PREVIEW_LIMIT &&
+                          ` and ${bulkTargetEmployees.length - BULK_NAMES_PREVIEW_LIMIT} more`}
+                      </div>
+                    )}
+                    {bulkTargetEmployees.length === 0 && (
+                      <div className="text-amber-700">
+                        No active employees match this selection yet.
+                      </div>
+                    )}
+                    <div className="text-slate-400">
+                      {bulkForm.overwrite
+                        ? "Existing schedules on the target days will be replaced."
+                        : "Days that already have a schedule will be kept untouched."}
+                      {bulkForm.daysOfWeek.length > 0 &&
+                        bulkForm.daysOfWeek.length < 7 &&
+                        " · Weekend/weekday filters apply."}
+                    </div>
+                  </>
                 )}
               </div>
 
-              {/* Mode 1: Fixed Date Range Inputs */}
-              {bulkMode === "RANGE" ? (
-                <>
-                  <div className="grid grid-cols-2 gap-4">
-                    <div>
-                      <label className="text-xs font-semibold text-slate-700 block mb-1">Start Date</label>
-                      <Input
-                        type="date"
-                        value={bulkForm.startDate}
-                        onChange={(e) => setBulkForm({ ...bulkForm, startDate: e.target.value })}
-                      />
-                    </div>
-                    <div>
-                      <label className="text-xs font-semibold text-slate-700 block mb-1">End Date</label>
-                      <Input
-                        type="date"
-                        value={bulkForm.endDate}
-                        onChange={(e) => setBulkForm({ ...bulkForm, endDate: e.target.value })}
-                      />
-                    </div>
-                  </div>
-
-                  {/* Shift Selection */}
-                  <div>
-                    <label className="text-xs font-semibold text-slate-700 block mb-1">Shift Assignment</label>
-                    <select
-                      value={bulkForm.shiftId}
-                      onChange={(e) => setBulkForm({ ...bulkForm, shiftId: e.target.value, isDayOff: false })}
-                      className="w-full border rounded-md p-2 text-sm bg-white"
-                    >
-                      <option value="">-- Choose Shift Template --</option>
-                      {shifts?.map((s: any) => (
-                        <option key={s.id} value={s.id}>
-                          {s.name} ({s.startTime} - {s.endTime}) {s.isNightShift ? "🌙 Night" : "☀️ Day"}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  {/* Days of Week Filter */}
-                  <div>
-                    <label className="text-xs font-semibold text-slate-700 block mb-1.5">
-                      Apply On Days of the Week
-                    </label>
-                    <div className="flex flex-wrap gap-2 text-xs">
-                      {[
-                        { label: "Mon", day: 1 },
-                        { label: "Tue", day: 2 },
-                        { label: "Wed", day: 3 },
-                        { label: "Thu", day: 4 },
-                        { label: "Fri", day: 5 },
-                        { label: "Sat", day: 6 },
-                        { label: "Sun", day: 0 },
-                      ].map((item) => {
-                        const active = bulkForm.daysOfWeek.includes(item.day);
-                        return (
-                          <button
-                            key={item.day}
-                            type="button"
-                            onClick={() => {
-                              const next = active
-                                ? bulkForm.daysOfWeek.filter((d) => d !== item.day)
-                                : [...bulkForm.daysOfWeek, item.day];
-                              setBulkForm({ ...bulkForm, daysOfWeek: next });
-                            }}
-                            className={`px-3 py-1.5 rounded-md font-medium border transition-colors ${
-                              active
-                                ? "bg-indigo-600 text-white border-indigo-600"
-                                : "bg-white text-slate-600 border-slate-200 hover:bg-slate-50"
-                            }`}
-                          >
-                            {item.label}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  <Button
-                    onClick={() => {
-                      bulkAssignMutation.mutate({
-                        ...bulkForm,
-                        employeeIds: bulkForm.targetType === "EMPLOYEES" ? bulkForm.employeeIds : undefined,
-                        overrideConflict: false,
-                      });
-                    }}
-                    disabled={bulkAssignMutation.isPending || (!bulkForm.shiftId && !bulkForm.isDayOff)}
-                    className="w-full bg-indigo-600 hover:bg-indigo-700 text-white"
-                  >
-                    {bulkAssignMutation.isPending ? (
-                      <Loader2 className="w-4 h-4 animate-spin mr-2" />
-                    ) : (
-                      <CheckCircle2 className="w-4 h-4 mr-2" />
-                    )}
-                    Execute Bulk Shift Assignment
-                  </Button>
-                </>
+              <Button
+                onClick={() => {
+                  const payload: any = {
+                    startDate: bulkForm.startDate,
+                    endDate: bulkForm.endDate,
+                    daysOfWeek: bulkForm.daysOfWeek,
+                    overwrite: bulkForm.overwrite,
+                    isDayOff: bulkForm.isDayOff,
+                    shiftId: bulkForm.isDayOff ? undefined : bulkForm.shiftId,
+                    overrideConflict: false,
+                  };
+                  if (bulkForm.targetType === "EMPLOYEES") payload.employeeIds = bulkForm.employeeIds;
+                  if (bulkForm.targetType === "DEPARTMENT") payload.departmentId = bulkForm.departmentId;
+                  if (bulkForm.targetType === "BRANCH") payload.branchId = bulkForm.branchId;
+                  if (bulkForm.targetType === "ROLE") payload.role = bulkForm.role;
+                  bulkAssignMutation.mutate(payload);
+                }}
+                disabled={
+                  bulkAssignMutation.isPending ||
+                  (!bulkForm.shiftId && !bulkForm.isDayOff) ||
+                  bulkTargetEmployees.length === 0 ||
+                  bulkDayCount === 0
+                }
+                className="w-full bg-indigo-600 hover:bg-indigo-700 text-white"
+              >
+                {bulkAssignMutation.isPending ? (
+                  <Loader2 className="w-4 h-4 animate-spin mr-2" />
+                ) : (
+                  <CheckCircle2 className="w-4 h-4 mr-2" />
+                )}
+                Assign {bulkForm.isDayOff ? "Day Off" : bulkSelectedShift?.name || "shift"} to{" "}
+                {bulkTargetEmployees.length} employee{bulkTargetEmployees.length === 1 ? "" : "s"}
+              </Button>
+              </>
               ) : (
                 /* Mode 2: Rotational Pattern Builder */
                 <div className="space-y-4">
+                  <div>
+                    <label className="text-xs font-semibold text-slate-700 block mb-1.5">
+                      Step 1 · Who follows this rotation?
+                    </label>
+                    {renderEmployeePicker(rotationForm.employeeIds, (ids) =>
+                      setRotationForm({ ...rotationForm, employeeIds: ids })
+                    )}
+                    <p className="text-[11px] text-slate-400 mt-1">
+                      {rotationForm.employeeIds.length} employee
+                      {rotationForm.employeeIds.length === 1 ? "" : "s"} selected
+                    </p>
+                  </div>
                   <div className="grid grid-cols-2 gap-4">
                     <div>
                       <label className="text-xs font-semibold text-slate-700 block mb-1">Rotation Starts On</label>
@@ -1799,170 +2077,6 @@ export default function EnterpriseScheduleManager() {
               className="bg-rose-600 hover:bg-rose-700 text-white"
             >
               Acknowledge & Force Override
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-      {/* ============================================================ */}
-      {/* MODAL 3: ASSIGN SHIFT TO DEPARTMENT (CEO requirement, Dec 2026) */}
-      {/* ============================================================ */}
-      <Dialog open={isDeptAssignOpen} onOpenChange={setIsDeptAssignOpen}>
-        <DialogContent className="max-w-lg">
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2 text-base text-slate-900">
-              <Users className="w-5 h-5 text-indigo-500" /> Assign Shift to Department
-            </DialogTitle>
-            <DialogDescription className="text-xs text-slate-500">
-              Apply one shift to every active employee of a department across a
-              date range. Employees who already have an assignment on a target
-              date are skipped unless you enable overwrite.
-            </DialogDescription>
-          </DialogHeader>
-
-          <div className="space-y-4 pt-2 text-xs">
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="font-semibold text-slate-700 block mb-1">Department</label>
-                <select
-                  value={deptAssignForm.departmentId}
-                  onChange={(e) =>
-                    setDeptAssignForm({ ...deptAssignForm, departmentId: e.target.value })
-                  }
-                  className="w-full border rounded-md p-2 text-sm bg-white"
-                >
-                  <option value="">-- Choose Department --</option>
-                  {departments?.map((dept: any) => (
-                    <option key={dept.id} value={dept.id}>
-                      {dept.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="font-semibold text-slate-700 block mb-1">Shift</label>
-                <select
-                  value={deptAssignForm.isDayOff ? "OFF" : deptAssignForm.shiftId}
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    if (val === "OFF") {
-                      setDeptAssignForm({ ...deptAssignForm, isDayOff: true, shiftId: "" });
-                    } else {
-                      setDeptAssignForm({ ...deptAssignForm, isDayOff: false, shiftId: val });
-                    }
-                  }}
-                  className="w-full border rounded-md p-2 text-sm bg-white"
-                >
-                  <option value="">-- Choose Shift --</option>
-                  <option value="OFF">Day Off</option>
-                  {shifts?.map((s: any) => (
-                    <option key={s.id} value={s.id}>
-                      {s.name} ({s.startTime} - {s.endTime}) {s.isNightShift ? "🌙" : "☀️"}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="font-semibold text-slate-700 block mb-1">Start Date</label>
-                <Input
-                  type="date"
-                  value={deptAssignForm.startDate}
-                  onChange={(e) =>
-                    setDeptAssignForm({ ...deptAssignForm, startDate: e.target.value })
-                  }
-                />
-              </div>
-              <div>
-                <label className="font-semibold text-slate-700 block mb-1">End Date</label>
-                <Input
-                  type="date"
-                  value={deptAssignForm.endDate}
-                  onChange={(e) =>
-                    setDeptAssignForm({ ...deptAssignForm, endDate: e.target.value })
-                  }
-                />
-              </div>
-            </div>
-
-            <div className="flex items-center space-x-2">
-              <input
-                type="checkbox"
-                id="deptOverwrite"
-                checked={deptAssignForm.overwrite}
-                onChange={(e) =>
-                  setDeptAssignForm({ ...deptAssignForm, overwrite: e.target.checked })
-                }
-                className="w-4 h-4 text-emerald-600 rounded"
-              />
-              <label htmlFor="deptOverwrite" className="font-medium text-slate-700 cursor-pointer">
-                Overwrite existing assignments (otherwise conflicting dates are skipped)
-              </label>
-            </div>
-
-            {/* Confirmation summary: employee count + name preview */}
-            <div className="rounded-md border border-slate-200 bg-slate-50 p-3 space-y-1.5">
-              <div className="font-semibold text-slate-800">
-                This will assign{" "}
-                {deptAssignForm.isDayOff
-                  ? "a Day Off"
-                  : shifts?.find((s: any) => s.id === deptAssignForm.shiftId)?.name || "the selected shift"}{" "}
-                to{" "}
-                <span className="text-indigo-700">
-                  {deptAssignForm.departmentId
-                    ? `${deptTargetEmployees.length} active employee(s)`
-                    : "— select a department"}
-                </span>
-                .
-              </div>
-              {deptAssignForm.departmentId && deptTargetEmployees.length > 0 && (
-                <div className="text-slate-500 leading-relaxed">
-                  {deptPreviewNames.join(", ")}
-                  {deptTargetEmployees.length > DEPT_NAMES_PREVIEW_LIMIT &&
-                    ` and ${deptTargetEmployees.length - DEPT_NAMES_PREVIEW_LIMIT} more`}
-                </div>
-              )}
-              {deptAssignForm.departmentId && deptTargetEmployees.length === 0 && (
-                <div className="text-amber-700">
-                  No active employees found in this department.
-                </div>
-              )}
-            </div>
-          </div>
-
-          <DialogFooter className="gap-2 sm:gap-0 pt-2">
-            <Button variant="outline" size="sm" onClick={() => setIsDeptAssignOpen(false)}>
-              Cancel
-            </Button>
-            <Button
-              size="sm"
-              onClick={() =>
-                deptAssignMutation.mutate({
-                  departmentId: deptAssignForm.departmentId,
-                  shiftId: deptAssignForm.isDayOff ? undefined : deptAssignForm.shiftId,
-                  isDayOff: deptAssignForm.isDayOff,
-                  startDate: deptAssignForm.startDate,
-                  endDate: deptAssignForm.endDate,
-                  overwrite: deptAssignForm.overwrite,
-                })
-              }
-              disabled={
-                deptAssignMutation.isPending ||
-                !deptAssignForm.departmentId ||
-                (!deptAssignForm.shiftId && !deptAssignForm.isDayOff) ||
-                deptTargetEmployees.length === 0
-              }
-              className="bg-indigo-600 hover:bg-indigo-700 text-white"
-            >
-              {deptAssignMutation.isPending ? (
-                <Loader2 className="w-4 h-4 animate-spin mr-2" />
-              ) : (
-                <CheckCircle2 className="w-4 h-4 mr-2" />
-              )}
-              {deptAssignForm.departmentId
-                ? `Assign to ${deptTargetEmployees.length} Employee(s)`
-                : "Assign"}
             </Button>
           </DialogFooter>
         </DialogContent>

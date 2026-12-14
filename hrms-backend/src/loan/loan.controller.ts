@@ -9,8 +9,11 @@ import {
   Put,
   Query,
   Request,
+  Res,
   UseGuards,
 } from '@nestjs/common';
+import type { Response as ExpressResponse } from 'express';
+import * as ExcelJS from 'exceljs';
 import { RequirePlanModule } from '../platform/subscriptions/guards/module-entitlement.guard';
 import { AuthGuard } from '../auth/auth.guard';
 import { PermissionsGuard } from '../auth/guards/permissions.guard';
@@ -68,8 +71,98 @@ export class LoanController {
     @Query('status') status?: string,
     @Query('type') type?: string,
     @Query('employeeId') employeeId?: string,
+    @Query('branchId') branchId?: string,
+    @Query('departmentId') departmentId?: string,
   ) {
-    return this.loans.listCompany(req.user.companyId, { status, type, employeeId });
+    return this.loans.listCompany(req.user.companyId, {
+      status,
+      type,
+      employeeId,
+      branchId,
+      departmentId,
+    });
+  }
+
+  // v3.23.0 — Loan book Excel report: one row per loan with employee,
+  // branch / department scope, EMI, balance and repayment progress; honours
+  // the same status / type / branch / department filters as the console.
+  @Get('export')
+  @RequirePermissions('payroll.view')
+  async exportLoanBook(
+    @Request() req,
+    @Query('status') status: string | undefined,
+    @Query('type') type: string | undefined,
+    @Query('branchId') branchId: string | undefined,
+    @Query('departmentId') departmentId: string | undefined,
+    @Res() res: ExpressResponse,
+  ) {
+    const { loans } = await this.loans.listCompany(req.user.companyId, {
+      status,
+      type,
+      branchId,
+      departmentId,
+    });
+
+    const wb = new ExcelJS.Workbook();
+    wb.creator = 'GlobizHR';
+    const sheet = wb.addWorksheet('Loan Book');
+    sheet.columns = [
+      { header: 'Employee ID', key: 'code', width: 14 },
+      { header: 'Employee', key: 'name', width: 22 },
+      { header: 'Branch', key: 'branch', width: 18 },
+      { header: 'Department', key: 'dept', width: 18 },
+      { header: 'Loan Type', key: 'type', width: 16 },
+      { header: 'Status', key: 'status', width: 12 },
+      { header: 'Principal', key: 'principal', width: 13 },
+      { header: 'EMI', key: 'emi', width: 12 },
+      { header: 'Tenure (mo)', key: 'tenure', width: 11 },
+      { header: 'Paid To Date', key: 'paid', width: 13 },
+      { header: 'Outstanding', key: 'balance', width: 13 },
+      { header: 'Repayments', key: 'repayments', width: 11 },
+      { header: 'Start Month', key: 'start', width: 12 },
+    ].map((c) => ({ ...c }));
+    sheet.getRow(1).font = { bold: true };
+    for (const l of loans as any[]) {
+      sheet.addRow({
+        code: l.employee?.employeeCode ?? '',
+        name: l.employee
+          ? `${l.employee.firstName} ${l.employee.lastName}`.trim()
+          : '',
+        branch: l.employee?.department?.branch?.name ?? '',
+        dept: l.employee?.department?.name ?? '',
+        type: String(l.type ?? '').replace(/_/g, ' '),
+        status: String(l.status ?? '').replace(/_/g, ' '),
+        principal: l.principalAmount,
+        emi: l.monthlyEmi,
+        tenure: l.tenureMonths,
+        paid: l.totalPaid,
+        balance: l.remainingBalance,
+        repayments: l._count?.repayments ?? 0,
+        start: l.deductionStartMonth
+          ? `${String(l.deductionStartMonth).padStart(2, '0')}/${l.deductionStartYear ?? ''}`
+          : '',
+      });
+    }
+    // Totals strip
+    const tr = sheet.addRow({});
+    tr.font = { bold: true };
+    tr.getCell(7).value = { formula: `SUM(G2:G${sheet.rowCount - 1})` };
+    tr.getCell(10).value = { formula: `SUM(J2:J${sheet.rowCount - 1})` };
+    tr.getCell(11).value = { formula: `SUM(K2:K${sheet.rowCount - 1})` };
+    for (const c of [7, 8, 9, 10, 11]) {
+      sheet.getColumn(c).numFmt = '#,##0';
+    }
+
+    const buf = Buffer.from((await wb.xlsx.writeBuffer()) as ArrayBuffer);
+    res.setHeader(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    );
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="loan-book-${new Date().toISOString().split('T')[0]}.xlsx"`,
+    );
+    return res.status(200).send(buf);
   }
 
   @Get('my')
