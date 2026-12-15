@@ -192,6 +192,13 @@ export default function SettingsPage() {
   const [newBranch, setNewBranch] = useState<any>({
     name: "",
     address: "",
+    // v3.24.0 — statutory/contact + per-branch employee ID template
+    gstNumber: "",
+    panNumber: "",
+    contactPhone: "",
+    contactEmail: "",
+    employeeIdPrefix: "",
+    employeeIdDigits: "",
     latitude: "",
     longitude: "",
     allowedRadiusMeters: "",
@@ -233,6 +240,13 @@ export default function SettingsPage() {
       wifiSsids?: string[];
       officeIpAddress?: string | null;
       isIpRestrictionOn?: boolean;
+      // v3.24.0 — statutory/contact + per-branch employee ID template
+      gstNumber?: string | null;
+      panNumber?: string | null;
+      contactPhone?: string | null;
+      contactEmail?: string | null;
+      employeeIdPrefix?: string | null;
+      employeeIdDigits?: number | null;
     }) => organizationApi.createBranch(data),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["branches"] });
@@ -1397,6 +1411,16 @@ export default function SettingsPage() {
                               : [],
                             officeIpAddress: newBranch.officeIpAddress || null,
                             isIpRestrictionOn: newBranch.isIpRestrictionOn,
+                            // v3.24.0 — statutory/contact + per-branch ID template
+                            gstNumber: newBranch.gstNumber || null,
+                            panNumber: newBranch.panNumber || null,
+                            contactPhone: newBranch.contactPhone || null,
+                            contactEmail: newBranch.contactEmail || null,
+                            employeeIdPrefix: newBranch.employeeIdPrefix || null,
+                            employeeIdDigits:
+                              newBranch.employeeIdDigits !== "" && newBranch.employeeIdDigits != null
+                                ? Number(newBranch.employeeIdDigits)
+                                : null,
                           })
                         }
                         disabled={addBranchMutation.isPending || !newBranchName.trim()}
@@ -1472,7 +1496,22 @@ export default function SettingsPage() {
                       onCityChange={(v) => setNewBranch((p: any) => ({ ...p, city: v }))}
                     />
                     {/* v3.9.9: per-branch attendance network policy */}
-                    <div className="rounded-lg border border-dashed border-border p-2 space-y-2 bg-muted/20">
+                    {/* v3.24.0 — per-branch statutory/contact details + Employee ID
+                        template. Empty values inherit from HQ / company. */}
+                      <div className="grid grid-cols-2 gap-2">
+                        <Input placeholder="GST No. (branch)" value={newBranch.gstNumber || ""} onChange={(e) => setNewBranch((p: any) => ({ ...p, gstNumber: e.target.value }))} className="h-8 text-sm" />
+                        <Input placeholder="PAN (branch)" value={newBranch.panNumber || ""} onChange={(e) => setNewBranch((p: any) => ({ ...p, panNumber: e.target.value }))} className="h-8 text-sm" />
+                        <Input placeholder="Contact phone" value={newBranch.contactPhone || ""} onChange={(e) => setNewBranch((p: any) => ({ ...p, contactPhone: e.target.value }))} className="h-8 text-sm" />
+                        <Input placeholder="Contact email" value={newBranch.contactEmail || ""} onChange={(e) => setNewBranch((p: any) => ({ ...p, contactEmail: e.target.value }))} className="h-8 text-sm" />
+                        <Input placeholder="ID prefix (e.g. AMB)" value={newBranch.employeeIdPrefix || ""} onChange={(e) => setNewBranch((p: any) => ({ ...p, employeeIdPrefix: e.target.value }))} className="h-8 text-sm" />
+                        <Input placeholder="ID digits (e.g. 3)" type="number" value={newBranch.employeeIdDigits ?? ""} onChange={(e) => setNewBranch((p: any) => ({ ...p, employeeIdDigits: e.target.value }))} className="h-8 text-sm" />
+                      </div>
+                      <p className="text-[10px] text-slate-500">
+                        Empty fields inherit from HQ / company defaults. The Employee ID template in
+                        company settings formats IDs as PREFIX-DEPT-NUMBER, so a branch prefix makes
+                        every ID branch-scoped (e.g. AMB-SAL-001).
+                      </p>
+<div className="rounded-lg border border-dashed border-border p-2 space-y-2 bg-muted/20">
                       <p className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
                         Attendance network policy (optional — falls back to company settings)
                       </p>
@@ -1541,7 +1580,11 @@ export default function SettingsPage() {
                               : ""}
                             {(branch.wifiSsids?.length ?? 0) > 0
                               ? ` · 📶 ${branch.wifiSsids.length} Wi-Fi network${branch.wifiSsids.length > 1 ? "s" : ""}`
+                              : (branch.effective?.wifiSsids?.length ?? 0) > 0
+                              ? ` · 📶 ${branch.effective!.wifiSsids.length} Wi-Fi (inherited)`
                               : ""}
+                            {branch.gstNumber ? ` · GST ${branch.gstNumber}` : ""}
+                            {!branch.gstNumber && branch.panNumber ? ` · PAN ${branch.panNumber}` : ""}
                             {branch.officeIpAddress
                               ? ` · IP ${branch.officeIpAddress}${branch.isIpRestrictionOn ? " (verified)" : ""}`
                               : ""}
@@ -1652,7 +1695,22 @@ export default function SettingsPage() {
                             onCityChange={(v) => setEditingBranch((p: any) => ({ ...p, city: v }))}
                           />
                           {/* v3.9.9: per-branch attendance network policy */}
-                          <div className="rounded-lg border border-dashed border-border p-2 space-y-2 bg-muted/20">
+                          {/* v3.24.0 — per-branch statutory/contact details + Employee ID
+                        template. Empty values inherit from HQ / company. */}
+                      <div className="grid grid-cols-2 gap-2">
+                        <Input placeholder="GST No. (branch)" value={editingBranch.gstNumber || ""} onChange={(e) => setEditingBranch((p: any) => ({ ...p, gstNumber: e.target.value }))} className="h-8 text-sm" />
+                        <Input placeholder="PAN (branch)" value={editingBranch.panNumber || ""} onChange={(e) => setEditingBranch((p: any) => ({ ...p, panNumber: e.target.value }))} className="h-8 text-sm" />
+                        <Input placeholder="Contact phone" value={editingBranch.contactPhone || ""} onChange={(e) => setEditingBranch((p: any) => ({ ...p, contactPhone: e.target.value }))} className="h-8 text-sm" />
+                        <Input placeholder="Contact email" value={editingBranch.contactEmail || ""} onChange={(e) => setEditingBranch((p: any) => ({ ...p, contactEmail: e.target.value }))} className="h-8 text-sm" />
+                        <Input placeholder="ID prefix (e.g. AMB)" value={editingBranch.employeeIdPrefix || ""} onChange={(e) => setEditingBranch((p: any) => ({ ...p, employeeIdPrefix: e.target.value }))} className="h-8 text-sm" />
+                        <Input placeholder="ID digits (e.g. 3)" type="number" value={editingBranch.employeeIdDigits ?? ""} onChange={(e) => setEditingBranch((p: any) => ({ ...p, employeeIdDigits: e.target.value }))} className="h-8 text-sm" />
+                      </div>
+                      <p className="text-[10px] text-slate-500">
+                        Empty fields inherit from HQ / company defaults. The Employee ID template in
+                        company settings formats IDs as PREFIX-DEPT-NUMBER, so a branch prefix makes
+                        every ID branch-scoped (e.g. AMB-SAL-001).
+                      </p>
+<div className="rounded-lg border border-dashed border-border p-2 space-y-2 bg-muted/20">
                             <p className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
                               Attendance network policy (optional — falls back to company settings)
                             </p>
@@ -1739,6 +1797,16 @@ export default function SettingsPage() {
                                       : [],
                                     officeIpAddress: editingBranch.officeIpAddress || null,
                                     isIpRestrictionOn: !!editingBranch.isIpRestrictionOn,
+                                    // v3.24.0 — statutory/contact + per-branch ID template
+                                    gstNumber: editingBranch.gstNumber || null,
+                                    panNumber: editingBranch.panNumber || null,
+                                    contactPhone: editingBranch.contactPhone || null,
+                                    contactEmail: editingBranch.contactEmail || null,
+                                    employeeIdPrefix: editingBranch.employeeIdPrefix || null,
+                                    employeeIdDigits:
+                                      editingBranch.employeeIdDigits !== "" && editingBranch.employeeIdDigits != null
+                                        ? Number(editingBranch.employeeIdDigits)
+                                        : null,
                                   },
                                 })
                               }

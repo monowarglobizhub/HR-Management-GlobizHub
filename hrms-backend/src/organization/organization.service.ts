@@ -27,17 +27,47 @@ export class OrganizationService {
   // ==========================================
 
   async getBranches(companyId: string) {
-    return this.prisma.branch.findMany({
-      where: { companyId },
-      orderBy: { createdAt: 'asc' },
-      include: {
-        headEmployee: {
-          select: { id: true, firstName: true, lastName: true, email: true },
+    const [branches, settings] = await Promise.all([
+      this.prisma.branch.findMany({
+        where: { companyId },
+        orderBy: { createdAt: 'asc' },
+        include: {
+          headEmployee: {
+            select: { id: true, firstName: true, lastName: true, email: true },
+          },
+          // v3.9.9: employees per branch — drives the seat-usage hover on billing
+          _count: { select: { departments: true, employees: true } },
         },
-        // v3.9.9: employees per branch — drives the seat-usage hover on billing
-        _count: { select: { departments: true, employees: true } },
+      }),
+      this.prisma.companySettings.findUnique({ where: { companyId } }),
+    ]);
+
+    // v3.24.0 — HQ inheritance: an empty branch value falls back to the
+    // headquarters branch, then to the company-wide settings, so a new branch
+    // is operational before anyone configures it.
+    const hq = branches.find((b) => b.isHeadquarters) || null;
+    return branches.map((b) => ({
+      ...b,
+      effective: {
+        latitude: b.latitude ?? hq?.latitude ?? settings?.officeLatitude ?? null,
+        longitude: b.longitude ?? hq?.longitude ?? settings?.officeLongitude ?? null,
+        allowedRadiusMeters:
+          b.allowedRadiusMeters ?? hq?.allowedRadiusMeters ?? settings?.allowedRadiusMeters ?? null,
+        wifiSsids: b.wifiSsids.length
+          ? b.wifiSsids
+          : hq?.wifiSsids.length
+            ? hq.wifiSsids
+            : settings?.officeWifiSsids ?? [],
+        officeIpAddress:
+          b.officeIpAddress ?? hq?.officeIpAddress ?? settings?.officeIpAddress ?? null,
+        isIpRestrictionOn:
+          b.isIpRestrictionOn ?? hq?.isIpRestrictionOn ?? settings?.isIpRestrictionOn ?? false,
+        employeeIdFormat:
+          b.employeeIdFormat ?? settings?.employeeIdFormat ?? '{PREFIX}-{DEPT}-{NUMBER}',
+        employeeIdPrefix: b.employeeIdPrefix ?? settings?.employeeIdPrefix ?? null,
+        employeeIdDigits: b.employeeIdDigits ?? settings?.employeeIdDigits ?? 3,
       },
-    });
+    }));
   }
 
   async createBranch(
@@ -57,6 +87,14 @@ export class OrganizationService {
       wifiSsids?: string[] | null;
       officeIpAddress?: string | null;
       isIpRestrictionOn?: boolean | null;
+      // v3.24.0 — statutory/contact + per-branch Employee ID template
+      gstNumber?: string | null;
+      panNumber?: string | null;
+      contactPhone?: string | null;
+      contactEmail?: string | null;
+      employeeIdFormat?: string | null;
+      employeeIdPrefix?: string | null;
+      employeeIdDigits?: number | null;
     },
   ) {
     // Validate the branch head belongs to this company
@@ -87,6 +125,13 @@ export class OrganizationService {
         wifiSsids: data.wifiSsids ?? [],
         officeIpAddress: data.officeIpAddress ?? null,
         isIpRestrictionOn: data.isIpRestrictionOn ?? null,
+        gstNumber: data.gstNumber ?? null,
+        panNumber: data.panNumber ?? null,
+        contactPhone: data.contactPhone ?? null,
+        contactEmail: data.contactEmail ?? null,
+        employeeIdFormat: data.employeeIdFormat ?? null,
+        employeeIdPrefix: data.employeeIdPrefix ?? null,
+        employeeIdDigits: data.employeeIdDigits ?? null,
       },
       include: {
         headEmployee: {
@@ -114,6 +159,14 @@ export class OrganizationService {
       wifiSsids?: string[] | null;
       officeIpAddress?: string | null;
       isIpRestrictionOn?: boolean | null;
+      // v3.24.0 — statutory/contact + per-branch Employee ID template
+      gstNumber?: string | null;
+      panNumber?: string | null;
+      contactPhone?: string | null;
+      contactEmail?: string | null;
+      employeeIdFormat?: string | null;
+      employeeIdPrefix?: string | null;
+      employeeIdDigits?: number | null;
     },
   ) {
     const branch = await this.prisma.branch.findFirst({
@@ -153,6 +206,13 @@ export class OrganizationService {
         wifiSsids: data.wifiSsids === null ? { set: [] } : data.wifiSsids,
         officeIpAddress: data.officeIpAddress,
         isIpRestrictionOn: data.isIpRestrictionOn,
+        gstNumber: data.gstNumber,
+        panNumber: data.panNumber,
+        contactPhone: data.contactPhone,
+        contactEmail: data.contactEmail,
+        employeeIdFormat: data.employeeIdFormat,
+        employeeIdPrefix: data.employeeIdPrefix,
+        employeeIdDigits: data.employeeIdDigits,
         ...(headEmployeeId !== undefined ? { headEmployeeId } : {}),
       },
       include: {

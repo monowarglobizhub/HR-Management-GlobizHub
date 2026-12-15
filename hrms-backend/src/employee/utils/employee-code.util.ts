@@ -3,6 +3,7 @@ import { PrismaClient } from '../../../generated/prisma/client';
 export interface GenerateEmployeeCodeOptions {
   companyId: string;
   departmentId?: string | null;
+  branchId?: string | null; // v3.24.0 — per-branch ID template override
   excludeEmployeeId?: string;
   prisma: any;
 }
@@ -34,9 +35,27 @@ export async function generateDepartmentScopedEmployeeCode(
 
   const settings = company?.settings;
 
+  // v3.24.0 — per-branch Employee ID template overrides the company one
+  // (branch value wins; null/empty falls back to company settings).
+  let effectiveSettings = settings;
+  if (options.branchId) {
+    const branch = await prisma.branch.findUnique({
+      where: { id: options.branchId },
+      select: { employeeIdFormat: true, employeeIdPrefix: true, employeeIdDigits: true },
+    });
+    if (branch) {
+      effectiveSettings = {
+        ...settings,
+        employeeIdPrefix: branch.employeeIdPrefix ?? settings?.employeeIdPrefix,
+        employeeIdFormat: branch.employeeIdFormat ?? effectiveSettings?.employeeIdFormat,
+        employeeIdDigits: branch.employeeIdDigits ?? effectiveSettings?.employeeIdDigits,
+      };
+    }
+  }
+
   // 2. Company Prefix (e.g., "ACM", "EMP")
   const compPrefix =
-    settings?.employeeIdPrefix ||
+    effectiveSettings?.employeeIdPrefix ||
     company?.name
       ?.replace(/[^a-zA-Z0-9]/g, '')
       .substring(0, 3)
@@ -78,8 +97,8 @@ export async function generateDepartmentScopedEmployeeCode(
   }
 
   // 4. Formatting rules
-  const digits = settings?.employeeIdDigits || 3;
-  const format = settings?.employeeIdFormat || '{PREFIX}-{DEPT}-{NUMBER}';
+  const digits = effectiveSettings?.employeeIdDigits || 3;
+  const format = effectiveSettings?.employeeIdFormat || '{PREFIX}-{DEPT}-{NUMBER}';
   const currentYear = new Date().getFullYear().toString();
   const shortYear = currentYear.slice(-2);
 

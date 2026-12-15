@@ -49,6 +49,11 @@ interface SetupWizardData {
   country: string;
   state: string;
   city: string;
+  // v3.24.0 — statutory identity + pincode captured at registration
+  cin?: string;
+  gstin?: string;
+  pan?: string;
+  pincode?: string;
   timeFormatOverride: "AUTO" | "12h" | "24h";
   holidayRegion: string;
   departments: string[];

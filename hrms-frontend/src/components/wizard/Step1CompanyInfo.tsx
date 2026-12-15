@@ -46,6 +46,15 @@ const step1Schema = z
     adminPhone: z.string().min(10, "Valid admin phone required"),
     adminPassword: z.string().min(6, "Password must be at least 6 characters"),
     confirmPassword: z.string().min(1, "Please retype your password"),
+    // v3.24.0 — optional corporate identity + pincode
+    cin: z.string().optional().or(z.literal("")),
+    gstin: z.string().optional().or(z.literal("")),
+    pan: z.string().optional().or(z.literal("")),
+    pincode: z
+      .string()
+      .regex(/^\d{6}$/, "Pincode must be exactly 6 digits")
+      .optional()
+      .or(z.literal("")),
   })
   .refine((data) => data.adminPassword === data.confirmPassword, {
     message: "Passwords do not match",
@@ -56,6 +65,9 @@ import { COUNTRIES, INDIA_STATES, detectTimeFormat, formatClockLabel } from "@/l
 
 export default function Step1CompanyInfo() {
   const [showPassword, setShowPassword] = useState(false);
+  // v3.24.0 — "Other" mode for State / City when the place is not in the list
+  const [stateMode, setStateMode] = useState<"list" | "other">("list");
+  const [cityMode, setCityMode] = useState<"list" | "other">("list");
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [isCheckingEmail, setIsCheckingEmail] = useState(false);
 
@@ -115,6 +127,11 @@ export default function Step1CompanyInfo() {
       email: formData.email || "",
       phone: formData.phone || "",
       website: formData.website || "",
+      // v3.24.0
+      cin: formData.cin || "",
+      gstin: formData.gstin || "",
+      pan: formData.pan || "",
+      pincode: formData.pincode || "",
       adminFirstName: formData.adminFirstName || "",
       adminLastName: formData.adminLastName || "",
       adminEmail: formData.adminEmail || "",
@@ -308,8 +325,13 @@ export default function Step1CompanyInfo() {
         // Company location — drives the auto-created HQ branch and the
         // auto-detected 12h/24h clock format (state-city package)
         country: formData.country || undefined,
-        state: formData.state || undefined,
-        city: formData.city || undefined,
+        // v3.24.0 — "Other" places are typed straight into state/city
+        state: formData.state === "__OTHER__" ? "" : formData.state || undefined,
+        city: formData.city === "__OTHER__" ? "" : formData.city || undefined,
+        pincode: values.pincode || undefined,
+        cin: values.cin || undefined,
+        gstin: values.gstin || undefined,
+        pan: values.pan || undefined,
         timeFormat:
           formData.timeFormatOverride && formData.timeFormatOverride !== "AUTO"
             ? formData.timeFormatOverride
@@ -921,10 +943,39 @@ export default function Step1CompanyInfo() {
                   placeholder="State / Province"
                   className="w-full border rounded-md p-2 text-sm bg-white"
                 />
+              ) : stateMode === "other" ? (
+                /* v3.24.0 — place not in the list: type it */
+                <div className="space-y-1">
+                  <input
+                    type="text"
+                    value={formData.state || ""}
+                    onChange={(e) => updateFormData({ state: e.target.value, city: "" })}
+                    placeholder="Type your state / UT"
+                    className="w-full border rounded-md p-2 text-sm bg-white"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setStateMode("list");
+                      updateFormData({ state: "", city: "" });
+                    }}
+                    className="text-[11px] text-emerald-700 underline"
+                  >
+                    Choose from list instead
+                  </button>
+                </div>
               ) : (
                 <select
                   value={formData.state || ""}
-                  onChange={(e) => updateFormData({ state: e.target.value, city: "" })}
+                  onChange={(e) => {
+                    if (e.target.value === "__OTHER__") {
+                      setStateMode("other");
+                      updateFormData({ state: "", city: "" });
+                    } else {
+                      setCityMode("list");
+                      updateFormData({ state: e.target.value, city: "" });
+                    }
+                  }}
                   className="w-full border rounded-md p-2 text-sm bg-white"
                 >
                   <option value="">Select state</option>
@@ -933,6 +984,7 @@ export default function Step1CompanyInfo() {
                       {s.state}
                     </option>
                   ))}
+                  <option value="__OTHER__">Other (not listed)</option>
                 </select>
               )}
             </div>
@@ -946,10 +998,40 @@ export default function Step1CompanyInfo() {
                   placeholder="City"
                   className="w-full border rounded-md p-2 text-sm bg-white"
                 />
+              ) : stateMode === "other" || cityMode === "other" ? (
+                /* v3.24.0 — city not in the list (or custom state): type it */
+                <div className="space-y-1">
+                  <input
+                    type="text"
+                    value={formData.city || ""}
+                    onChange={(e) => updateFormData({ city: e.target.value })}
+                    placeholder="Type your city / town"
+                    className="w-full border rounded-md p-2 text-sm bg-white"
+                  />
+                  {stateMode === "list" && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCityMode("list");
+                        updateFormData({ city: "" });
+                      }}
+                      className="text-[11px] text-emerald-700 underline"
+                    >
+                      Choose from list instead
+                    </button>
+                  )}
+                </div>
               ) : (
                 <select
                   value={formData.city || ""}
-                  onChange={(e) => updateFormData({ city: e.target.value })}
+                  onChange={(e) => {
+                    if (e.target.value === "__OTHER__") {
+                      setCityMode("other");
+                      updateFormData({ city: "" });
+                    } else {
+                      updateFormData({ city: e.target.value });
+                    }
+                  }}
                   className="w-full border rounded-md p-2 text-sm bg-white"
                 >
                   <option value="">Select city</option>
@@ -961,6 +1043,7 @@ export default function Step1CompanyInfo() {
                       {c}
                     </option>
                   ))}
+                  <option value="__OTHER__">Other (not listed)</option>
                 </select>
               )}
             </div>
@@ -985,6 +1068,49 @@ export default function Step1CompanyInfo() {
               <p className="text-[11px] text-muted-foreground">
                 {formatClockLabel(detectTimeFormat(formData.country))}
               </p>
+            </div>
+          </div>
+
+          {/* v3.24.0 — pincode + statutory identity, stored on the company */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="space-y-1.5">
+              <label className="text-xs font-medium text-muted-foreground">Pincode / ZIP</label>
+              <input
+                type="text"
+                {...form.register("pincode")}
+                placeholder="e.g. 600001"
+                className="w-full border rounded-md p-2 text-sm bg-white"
+              />
+              {form.formState.errors.pincode && (
+                <p className="text-[11px] text-destructive">{form.formState.errors.pincode.message}</p>
+              )}
+            </div>
+            <div className="space-y-1.5">
+              <label className="text-xs font-medium text-muted-foreground">CIN (Corporate Identity Number)</label>
+              <input
+                type="text"
+                {...form.register("cin")}
+                placeholder="e.g. U29299TN2018PTC123456"
+                className="w-full border rounded-md p-2 text-sm bg-white"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <label className="text-xs font-medium text-muted-foreground">GSTIN</label>
+              <input
+                type="text"
+                {...form.register("gstin")}
+                placeholder="e.g. 33ABCDE1234F1Z5"
+                className="w-full border rounded-md p-2 text-sm bg-white"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <label className="text-xs font-medium text-muted-foreground">PAN</label>
+              <input
+                type="text"
+                {...form.register("pan")}
+                placeholder="e.g. ABCDE1234F"
+                className="w-full border rounded-md p-2 text-sm bg-white"
+              />
             </div>
           </div>
         </div>

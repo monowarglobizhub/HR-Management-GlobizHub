@@ -1381,23 +1381,61 @@ export default function AttendanceHubPage() {
               </CardContent>
             </Card>
 
-            {/* Bulk export bar — the monthly workbook endpoint
-                (GET /attendance/report-xlsx) has no employeeIds filter, so the
-                selection can't narrow the export: it streams the same workbook
-                for the current date/branch/department/status filters. */}
+            {/* Bulk export bar — v3.23.1: GET /attendance/report-xlsx accepts
+                employeeIds, so the selection narrows the workbook to exactly
+                the marked employees. */}
             <BulkActionBar count={registerBulk.count} onClear={registerBulk.clear}>
               <button
                 className={btn.success}
-                onClick={() => {
-                  alert(
-                    `Exporting current filtered view (${filteredRecords.length} employees)`
-                  );
-                  handleExportExcel();
+                onClick={async () => {
+                  const ids = [...registerBulk.selected];
+                  const month = Number(selectedDate.slice(5, 7));
+                  const year = Number(selectedDate.slice(0, 4));
+                  setExportingExcel(true);
+                  try {
+                    const res = await adminAttendanceApi.getReportXlsx(
+                      month,
+                      year,
+                      undefined,
+                      ids
+                    );
+                    const url = window.URL.createObjectURL(
+                      new Blob([res.data], {
+                        type:
+                          "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                      })
+                    );
+                    const link = document.createElement("a");
+                    link.href = url;
+                    link.setAttribute(
+                      "download",
+                      `Attendance-Register-selected-${ids.length}.xlsx`
+                    );
+                    document.body.appendChild(link);
+                    link.click();
+                    link.remove();
+                    window.URL.revokeObjectURL(url);
+                    toast({
+                      title: "Export ready",
+                      description: `Monthly workbook for ${ids.length} selected employee(s).`,
+                    });
+                    registerBulk.clear();
+                  } catch (e: any) {
+                    toast({
+                      title: "Excel export failed",
+                      description:
+                        e?.response?.data?.message ||
+                        "Could not download the attendance Excel report.",
+                      variant: "destructive",
+                    });
+                  } finally {
+                    setExportingExcel(false);
+                  }
                 }}
-                title="The monthly workbook endpoint has no employee filter — this exports the current filtered view"
+                title="Downloads the monthly workbook for only the selected employees"
               >
                 <FileSpreadsheet className="h-4 w-4" />
-                Export filtered view (Excel)
+                Export selected ({registerBulk.count})
               </button>
             </BulkActionBar>
           </TabsContent>

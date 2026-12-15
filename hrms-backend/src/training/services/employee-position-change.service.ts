@@ -406,6 +406,7 @@ export class EmployeePositionChangeService {
             prisma: tx,
             companyId,
             departmentId: change.proposedDepartmentId,
+            branchId: (employee as any).branchId ?? null,
             excludeEmployeeId: employee.id,
           });
         }

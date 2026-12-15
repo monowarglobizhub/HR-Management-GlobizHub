@@ -28,6 +28,12 @@ export class RegisterBasicDto {
   @IsString() @IsOptional() state?: string;
   @IsString() @IsOptional() city?: string;
   @IsOptional() @IsIn(['12h', '24h']) timeFormat?: string;
+
+  // v3.24.0 — corporate identity + pincode captured at registration
+  @IsString() @IsOptional() pincode?: string;
+  @IsString() @IsOptional() cin?: string;
+  @IsString() @IsOptional() gstin?: string;
+  @IsString() @IsOptional() pan?: string;
 }
 
 /**

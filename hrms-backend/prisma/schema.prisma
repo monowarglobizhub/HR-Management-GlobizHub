@@ -960,6 +960,17 @@ model Branch {
   officeIpAddress   String?
   isIpRestrictionOn Boolean?
   isHeadquarters      Boolean @default(false)
+
+  // v3.24.0 — statutory & contact extensions (per-branch GST etc.)
+  gstNumber    String?
+  panNumber    String?
+  contactPhone String?
+  contactEmail String?
+
+  // v3.24.0 — per-branch Employee ID template (null = inherit from company)
+  employeeIdFormat String?
+  employeeIdPrefix String?
+  employeeIdDigits Int?
   // Branch Head — approves leaves / administrative requests for this branch.
   headEmployeeId String?
   headEmployee   Employee? @relation("BranchHead", fields: [headEmployeeId], references: [id], onDelete: SetNull)

@@ -1868,15 +1868,20 @@ export class EmployeeService {
     const seenCodesInBatch = new Set<string>();
     const candidates: BulkImportEmployeeRowDto[] = [];
     const skipped: Array<{ email: string; reason: string }> = [];
+    let placeholderSeq = 1;
 
     for (const row of employees) {
-      const email = row.email?.trim().toLowerCase();
+      // v3.24.0 — rows without a valid email are NO LONGER skipped: a unique
+      // @noemail.local placeholder is minted so the row still imports with an
+      // auto-generated Employee ID. Placeholder rows skip the invite email.
+      const slugBase = (row.firstName || 'employee').toLowerCase().replace(/[^a-z0-9]+/g, '') || 'employee';
+      let email = row.email?.trim().toLowerCase();
       if (!email || !email.includes('@')) {
-        skipped.push({
-          email: row.email || 'N/A',
-          reason: 'Invalid or missing email address',
-        });
-        continue;
+        email = `noemail.${slugBase}.${placeholderSeq++}@noemail.local`;
+        while (seenEmailsInBatch.has(email)) {
+          email = `noemail.${slugBase}.${placeholderSeq++}@noemail.local`;
+        }
+        row.email = email;
       }
       if (seenEmailsInBatch.has(email)) {
         skipped.push({
@@ -1893,7 +1898,7 @@ export class EmployeeService {
     }
 
     // 3. Batch check for already existing employees in DB
-    const candidateEmails = candidates.map((c) => c.email);
+    const candidateEmails = candidates.map((c) => c.email as string);
     const existingEmployees = await this.prisma.employee.findMany({
       where: {
         email: { in: candidateEmails },
@@ -1956,9 +1961,9 @@ export class EmployeeService {
     const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:3000';
 
     for (const row of candidates) {
-      if (existingEmailSet.has(row.email)) {
+      if (existingEmailSet.has(row.email as string)) {
         skipped.push({
-          email: row.email,
+          email: row.email as string,
           reason: 'An employee with this email already exists in the system',
         });
         continue;
@@ -1982,6 +1987,11 @@ export class EmployeeService {
 
       // v3.22: per-row warnings returned alongside the import result
       const rowWarnings: string[] = [];
+      if (row.email?.endsWith('@noemail.local')) {
+        rowWarnings.push(
+          'No email in file — placeholder email assigned and invite email not sent; Employee ID auto-generated',
+        );
+      }
 
       // Branch resolution: file value (case-insensitive trimmed name) →
       // matched department's branch → null. Unknown names produce a warning.
@@ -2112,7 +2122,11 @@ export class EmployeeService {
         .digest('hex');
 
       const firstName =
-        row.firstName?.trim() || row.email.split('@')[0] || 'Team';
+        row.firstName?.trim() ||
+        (row.email && !row.email.endsWith('@noemail.local')
+          ? row.email.split('@')[0]
+          : '') ||
+        'Team';
       const lastName = row.lastName?.trim() || 'Member';
 
       try {
@@ -2145,6 +2159,28 @@ export class EmployeeService {
             ),
           },
         });
+
+        // v3.24.0 — Employee ID is generated AT IMPORT (not deferred to
+        // onboarding completion) so every imported employee is immediately
+        // identifiable; per-branch templates apply via branchId.
+        if (!employeeCode) {
+          try {
+            const generatedCode = await generateDepartmentScopedEmployeeCode({
+              prisma: this.prisma,
+              companyId,
+              departmentId,
+              branchId,
+              excludeEmployeeId: createdEmp.id,
+            });
+            await this.prisma.employee.update({
+              where: { id: createdEmp.id },
+              data: { employeeCode: generatedCode },
+            });
+            createdEmp.employeeCode = generatedCode;
+          } catch (codeErr) {
+            console.error('Employee ID generation failed on import:', codeErr);
+          }
+        }
 
         // v3.23.0 — salary import: the quoted figure becomes a full
         // SalaryStructure using the Register-of-Wages component split
@@ -2214,12 +2250,14 @@ export class EmployeeService {
           );
         }
 
-        // Send invite email asynchronously via Resend
+        // Send invite email asynchronously via Resend — skipped for
+        // placeholder-email rows (v3.24.0): there is nowhere to deliver it.
+        const sendInviteEmail = !(row.email ?? '').endsWith('@noemail.local');
         const magicLink = `${frontendUrl}/set-password?token=${rawInviteToken}`;
-        try {
+        if (sendInviteEmail) try {
           await this.resend.emails.send({
             from: fromEmail,
-            to: row.email,
+            to: row.email as string,
             subject: 'Welcome to the Team! Set your password',
             html: `
               <div style="font-family: Arial, sans-serif; padding: 20px; color: #333; max-width: 600px; margin: 0 auto;">
@@ -2259,7 +2297,7 @@ export class EmployeeService {
       } catch (err: any) {
         console.error(`Error importing employee ${row.email}:`, err);
         skipped.push({
-          email: row.email,
+          email: (row.email ?? '') as string,
           reason: err.message || 'Database error during employee creation',
         });
       }

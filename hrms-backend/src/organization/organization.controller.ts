@@ -55,6 +55,14 @@ export class OrganizationController {
       wifiSsids?: string[] | null;
       officeIpAddress?: string | null;
       isIpRestrictionOn?: boolean | null;
+      // v3.24.0 — statutory/contact + per-branch Employee ID template
+      gstNumber?: string | null;
+      panNumber?: string | null;
+      contactPhone?: string | null;
+      contactEmail?: string | null;
+      employeeIdFormat?: string | null;
+      employeeIdPrefix?: string | null;
+      employeeIdDigits?: number | null;
     },
   ) {
     this.checkAdminAccess(req.user.role);
@@ -81,6 +89,14 @@ export class OrganizationController {
       wifiSsids?: string[] | null;
       officeIpAddress?: string | null;
       isIpRestrictionOn?: boolean | null;
+      // v3.24.0 — statutory/contact + per-branch Employee ID template
+      gstNumber?: string | null;
+      panNumber?: string | null;
+      contactPhone?: string | null;
+      contactEmail?: string | null;
+      employeeIdFormat?: string | null;
+      employeeIdPrefix?: string | null;
+      employeeIdDigits?: number | null;
     },
   ) {
     this.checkAdminAccess(req.user.role);

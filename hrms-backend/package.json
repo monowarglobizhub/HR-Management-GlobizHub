@@ -1,6 +1,6 @@
 {
   "name": "hrms-backend-v1",
-  "version": "3.23.0",
+  "version": "3.24.0",
   "description": "",
   "author": "",
   "private": true,
@@ -22,6 +22,7 @@
     "test:e2e": "jest --config ./test/jest-e2e.json",
     "superadmin": "node scripts/manage-superadmin.js",
     "seed": "node scripts/seed.js",
+    "seed:prod": "node scripts/seed.js --platform-only",
     "seed:demo": "node scripts/seed.js --with-demo",
     "seed:legal": "TS_NODE_TRANSPILE_ONLY=true node -r ts-node/register scripts/seed-legal.ts",
     "seed:master": "TS_NODE_TRANSPILE_ONLY=true node -r ts-node/register scripts/seed-master.ts",

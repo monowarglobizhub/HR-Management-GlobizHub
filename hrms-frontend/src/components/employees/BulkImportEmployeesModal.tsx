@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useRef } from "react";
+import { useEffect, useState, useRef } from "react";
 import api, { employeesApi } from "@/lib/api";
 import { downloadEmployeeBlob } from "@/lib/api/employees";
 import {
@@ -18,6 +18,7 @@ import {
   AlertTriangle,
   SlidersHorizontal,
   ArrowRight,
+  Layers,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -97,6 +98,17 @@ export function BulkImportEmployeesModal({
   // Parsed Preview State
   const [previewData, setPreviewData] = useState<ParseResult | null>(null);
   const [previewRows, setPreviewRows] = useState<ParsedEmployeeRow[]>([]);
+  // v3.24.0 — multi-sheet workbooks: assign each sheet to a branch, skip
+  // sheets you don't want, and upload once.
+  const [sheetBranch, setSheetBranch] = useState<Record<string, string>>({});
+  const [skipSheets, setSkipSheets] = useState<Record<string, boolean>>({});
+  const [branchOptions, setBranchOptions] = useState<Array<{ id: string; name: string }>>([]);
+  useEffect(() => {
+    api
+      .get("/organization/branches")
+      .then((r) => setBranchOptions(r.data ?? []))
+      .catch(() => {});
+  }, []);
   const [mapping, setMapping] = useState<ColumnMapping | null>(null);
   const [removedEmails, setRemovedEmails] = useState<Set<string>>(new Set());
   const [searchFilter, setSearchFilter] = useState("");
@@ -142,6 +154,22 @@ export function BulkImportEmployeesModal({
       const result = await parseEmployeeFile(file);
       setPreviewData(result);
       setPreviewRows(result.rows);
+
+      // v3.24.0 — auto-suggest sheet → branch by name overlap
+      // ("AMBUR-L" → branch "Ambur"); the user can override each one.
+      if (result.sheets && result.sheets.length > 1) {
+        const norm = (v: string) => v.toLowerCase().replace(/[^a-z0-9]/g, "");
+        const init: Record<string, string> = {};
+        for (const sh of result.sheets) {
+          const nSheet = norm(sh.sheetName);
+          const match = branchOptions.find(
+            (b) => nSheet.includes(norm(b.name)) || norm(b.name).includes(nSheet.replace(/l$/, "")),
+          );
+          init[sh.sheetName] = match?.id ?? "";
+        }
+        setSheetBranch(init);
+        setSkipSheets({});
+      }
       setMapping(
         result.autoMapping ??
           autoDetectMapping(result.columns ?? [])
@@ -208,7 +236,9 @@ export function BulkImportEmployeesModal({
     );
   };
 
-  const validRows = previewRows.filter((r) => r.isValid);
+  const validRows = previewRows.filter(
+    (r) => r.isValid && !(r.sheetName && skipSheets[r.sheetName])
+  );
   const invalidRows = previewRows.filter((r) => !r.isValid);
 
   const displayedRows = previewRows.filter((r) => {
@@ -272,7 +302,13 @@ export function BulkImportEmployeesModal({
         employeeCode: r.employeeCode?.trim() || undefined,
         // Branch fallback: a specific page-branch pre-fills empty cells;
         // with "All Branches" the file value is the only source.
-        branch: r.branch?.trim() || fallbackBranchName || undefined,
+        // v3.24.0 — a sheet-level branch assignment wins over the file's
+        // own Branch column (that's the point of sheet→branch mapping)
+        branch:
+          (r.sheetName && sheetBranch[r.sheetName]) ||
+          r.branch?.trim() ||
+          fallbackBranchName ||
+          undefined,
         joiningDate: r.joiningDate || undefined,
         employmentType: r.employmentType?.trim() || undefined,
         // Journey & salary columns parsed from the file (all optional)
@@ -488,6 +524,57 @@ export function BulkImportEmployeesModal({
                 </p>
               )}
             </div>
+
+            {/* v3.24.0 — Sheets → Branch assignment for multi-sheet
+                (branch-wise) workbooks: upload once, route each sheet. */}
+            {previewData?.sheets && previewData.sheets.length > 1 && (
+              <div className="border border-border rounded-xl p-3 space-y-2 shrink-0">
+                <p className="text-xs font-semibold flex items-center gap-1.5">
+                  <Layers className="h-3.5 w-3.5 text-emerald-600" />
+                  Sheets detected ({previewData.sheets.length}) — assign each to a branch
+                </p>
+                <div className="space-y-1.5 max-h-44 overflow-y-auto">
+                  {previewData.sheets.map((sh) => (
+                    <div key={sh.sheetName} className="flex items-center gap-2 text-xs">
+                      <input
+                        type="checkbox"
+                        className="accent-destructive"
+                        checked={!!skipSheets[sh.sheetName]}
+                        onChange={(e) =>
+                          setSkipSheets((prev) => ({ ...prev, [sh.sheetName]: e.target.checked }))
+                        }
+                        title="Skip this sheet"
+                      />
+                      <span className="w-40 truncate font-medium" title={sh.sheetName}>
+                        {sh.sheetName}
+                      </span>
+                      <span className="text-muted-foreground tabular-nums w-16">
+                        {sh.validCount + sh.invalidCount} rows
+                      </span>
+                      <select
+                        className="flex-1 rounded-md border border-border bg-background px-2 py-1"
+                        value={sheetBranch[sh.sheetName] ?? ""}
+                        disabled={!!skipSheets[sh.sheetName]}
+                        onChange={(e) =>
+                          setSheetBranch((prev) => ({ ...prev, [sh.sheetName]: e.target.value }))
+                        }
+                      >
+                        <option value="">— use Branch column in file —</option>
+                        {branchOptions.map((b) => (
+                          <option key={b.id} value={b.id}>
+                            {b.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  ))}
+                </div>
+                <p className="text-[10px] text-muted-foreground">
+                  Tick the checkbox to skip a sheet. Unassigned sheets fall back to the
+                  Branch column inside the file, then to the page's branch filter.
+                </p>
+              </div>
+            )}
 
             {/* Live 5-row mapped preview */}
             <div className="flex-1 min-h-0 overflow-y-auto border border-border rounded-xl">

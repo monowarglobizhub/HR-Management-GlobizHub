@@ -154,9 +154,39 @@ export class WageRegisterXxviiService {
     });
     const recordByEmp = new Map(records.map((r) => [r.employeeId, r]));
 
+    // v3.23.1 — LOP fallback from raw attendance when payroll has not run for
+    // the period: ABSENT counts a full unpaid day, HALF_DAY half a day. With a
+    // payroll run, the record's unpaidLeaves stays authoritative.
+    const monthStart = new Date(year, month - 1, 1);
+    const monthEnd = new Date(year, month, 0, 23, 59, 59, 999);
+    const attGroups = await this.prisma.attendance.groupBy({
+      by: ['employeeId', 'status'],
+      where: {
+        companyId,
+        date: { gte: monthStart, lte: monthEnd },
+        status: { in: ['ABSENT', 'HALF_DAY'] },
+      },
+      _count: { _all: true },
+    });
+    const attLopByEmp = new Map<string, number>();
+    for (const g of attGroups) {
+      const days =
+        g.status === 'ABSENT'
+          ? g._count._all
+          : g._count._all * 0.5;
+      attLopByEmp.set(
+        g.employeeId,
+        Math.round((attLopByEmp.get(g.employeeId) ?? 0) + days),
+      );
+    }
+
     const rows = employees
       .filter((e) => e.salaryStructure) // register covers waged staff with a structure
-      .map((e) => ({ e, payroll: recordByEmp.get(e.id) ?? null }));
+      .map((e) => ({
+        e,
+        payroll: recordByEmp.get(e.id) ?? null,
+        attLop: attLopByEmp.get(e.id) ?? 0,
+      }));
 
     const workbook = new ExcelJS.Workbook();
     workbook.creator = 'GlobizHR';
@@ -286,7 +316,7 @@ export class WageRegisterXxviiService {
 
   private writeDataRows(
     sheet: ExcelJS.Worksheet,
-    rows: { e: WageRowSource; payroll: WageRowSource['payroll'] }[],
+    rows: { e: WageRowSource; payroll: WageRowSource['payroll']; attLop?: number }[],
     periodDays: number,
   ) {
     const border: Partial<ExcelJS.Borders> = {
@@ -296,7 +326,7 @@ export class WageRegisterXxviiService {
       right: { style: 'thin', color: { argb: 'FFCBD5E1' } },
     };
 
-    rows.forEach(({ e, payroll }, idx) => {
+    rows.forEach(({ e, payroll, attLop }, idx) => {
       const r = 5 + idx;
       const gross = e.salaryStructure
         ? Math.round(
@@ -312,7 +342,7 @@ export class WageRegisterXxviiService {
       // Days worked: from the payroll run when it exists (working days of the
       // period), else the full calendar month. LOP = unpaid leaves.
       const daysWorked = payroll?.totalWorkingDays || periodDays;
-      const lop = Math.max(0, payroll?.unpaidLeaves ?? 0);
+      const lop = Math.max(0, payroll?.unpaidLeaves ?? attLop ?? 0);
       // OT rate kept in the customer's unit (₹ per paid day equivalent); when
       // payroll approved OT hours we back out a per-day rate from the gross.
       const otRate = payroll && payroll.overtimeHours > 0

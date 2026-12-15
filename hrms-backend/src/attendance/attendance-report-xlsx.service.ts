@@ -62,6 +62,7 @@ export class AttendanceReportXlsxService {
     month: number,
     year: number,
     branchId?: string,
+    employeeIds?: string[], // v3.23.1 — bulk "export selected" from the register
   ): Promise<Buffer> {
     const [company, timeZone] = await Promise.all([
       this.prisma.company.findUnique({
@@ -96,6 +97,7 @@ export class AttendanceReportXlsxService {
         companyId,
         employmentStatus: { not: 'TERMINATED' },
         ...(branchId ? { branchId } : {}),
+        ...(employeeIds?.length ? { id: { in: employeeIds } } : {}),
       },
       select: {
         id: true,

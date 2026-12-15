@@ -59,6 +59,11 @@ export const authApi = {
     state?: string;
     city?: string;
     timeFormat?: string;
+    // v3.24.0 — corporate identity + pincode
+    pincode?: string;
+    cin?: string;
+    gstin?: string;
+    pan?: string;
   }) => {
     const res = await api.post("/auth/register-basic", data);
     return res.data;

@@ -349,9 +349,20 @@ function EmployeeDirectoryPageInner() {
     const journey = emp.journey;
     if (!journey) return null;
     if (journey.phase === "PROBATION") {
+      // v3.24.0 — format the ISO end date ("2027-03-14") as "14 Mar 2027"
+      // and clamp the chip: the raw ISO timestamp overflowed the card.
+      const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+      const iso = journey.probationEndDate ?? "";
+      const endLabel = /^\d{4}-\d{2}-\d{2}/.test(iso)
+        ? `${iso.slice(8, 10)} ${MONTHS[Number(iso.slice(5, 7)) - 1] ?? ""} ${iso.slice(0, 4)}`
+        : iso;
       return (
-        <Badge variant="outline" className="border-amber-300 bg-amber-50 text-amber-700 dark:border-amber-500/40 dark:bg-amber-500/10 dark:text-amber-300 text-[10px] px-1.5 py-0 font-medium">
-          Probation{journey.probationEndDate ? ` · ends ${journey.probationEndDate}` : ""}
+        <Badge
+          variant="outline"
+          className="border-amber-300 bg-amber-50 text-amber-700 dark:border-amber-500/40 dark:bg-amber-500/10 dark:text-amber-300 text-[10px] px-1.5 py-0 font-medium max-w-full overflow-hidden text-ellipsis whitespace-nowrap"
+          title={endLabel ? `Probation ends ${endLabel}` : "Probation"}
+        >
+          Probation{endLabel ? ` · ends ${endLabel}` : ""}
         </Badge>
       );
     }

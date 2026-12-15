@@ -15,6 +15,29 @@ export interface Branch {
   headEmployeeId?: string | null;
   headEmployee?: { id: string; firstName: string; lastName: string; email: string } | null;
   _count?: { departments: number };
+  // v3.24.0 — statutory/contact + per-branch employee ID template
+  gstNumber?: string | null;
+  panNumber?: string | null;
+  contactPhone?: string | null;
+  contactEmail?: string | null;
+  employeeIdFormat?: string | null;
+  employeeIdPrefix?: string | null;
+  employeeIdDigits?: number | null;
+  wifiSsids?: string[];
+  officeIpAddress?: string | null;
+  isIpRestrictionOn?: boolean | null;
+  // v3.24.0 — HQ-inherited effective settings (computed server-side)
+  effective?: {
+    latitude?: number | null;
+    longitude?: number | null;
+    allowedRadiusMeters?: number | null;
+    wifiSsids: string[];
+    officeIpAddress?: string | null;
+    isIpRestrictionOn?: boolean;
+    employeeIdFormat?: string | null;
+    employeeIdPrefix?: string | null;
+    employeeIdDigits?: number | null;
+  };
 }
 
 export interface Department {
@@ -49,6 +72,13 @@ export const organizationApi = {
     wifiSsids?: string[];
     officeIpAddress?: string | null;
     isIpRestrictionOn?: boolean;
+    // v3.24.0 — statutory/contact + per-branch employee ID template
+    gstNumber?: string | null;
+    panNumber?: string | null;
+    contactPhone?: string | null;
+    contactEmail?: string | null;
+    employeeIdPrefix?: string | null;
+    employeeIdDigits?: number | null;
   }): Promise<Branch> => {
     const res = await api.post("/organization/branches", data);
     return res.data;
@@ -66,6 +96,13 @@ export const organizationApi = {
       wifiSsids?: string[];
       officeIpAddress?: string | null;
       isIpRestrictionOn?: boolean;
+      // v3.24.0 — statutory/contact + per-branch employee ID template
+      gstNumber?: string | null;
+      panNumber?: string | null;
+      contactPhone?: string | null;
+      contactEmail?: string | null;
+      employeeIdPrefix?: string | null;
+      employeeIdDigits?: number | null;
     }
   ): Promise<Branch> => {
     const res = await api.patch(`/organization/branches/${id}`, data);

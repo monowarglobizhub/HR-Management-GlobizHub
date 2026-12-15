@@ -4,7 +4,7 @@ import { useState, useEffect, useRef } from "react";
 import Link from "next/link";
 import { attendanceApi, organizationApi } from "@/lib/api";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Clock, MapPin, Loader2, LogIn, LogOut, AlertCircle, CheckCircle, Building2, Clock3, ShieldAlert, Coffee } from "lucide-react";
+import { Clock, MapPin, Loader2, LogIn, LogOut, AlertCircle, CheckCircle, Building2, Clock3, ShieldAlert, Coffee , Wifi } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -61,6 +61,8 @@ export function AttendanceWidget() {
   const [selectedDeputationPoint, setSelectedDeputationPoint] = useState<string>("");
   // Break-type quick picker selection (Tea / Lunch / Personal)
   const [breakType, setBreakType] = useState<BreakType>("Tea");
+  // v3.24.0 — the Wi-Fi network the device reports for branch verification
+  const [wifiSsid, setWifiSsid] = useState("");
 
   // Branches for branch-wise location marking
   const { data: branches = [] } = useQuery({
@@ -165,6 +167,7 @@ export function AttendanceWidget() {
       address?: string;
       deputationPoint?: string;
       branchId?: string;
+      wifiSsid?: string;
     }) => attendanceApi.clockIn(payload),
     onSuccess: (data) => {
       setSuccessMessage(data.message || "Successfully clocked in!");
@@ -205,7 +208,7 @@ export function AttendanceWidget() {
 
   // Mutation for starting a break (POST /attendance/break-start)
   const startBreakMutation = useMutation({
-    mutationFn: () => attendanceApi.startBreak(),
+    mutationFn: () => attendanceApi.startBreak(`${breakType} break`),
     onSuccess: (data) => {
       setBreakError("");
       setBreakWarning(data.warning || "");
@@ -270,6 +273,7 @@ export function AttendanceWidget() {
         address: coords.address,
         deputationPoint,
         branchId,
+        ...(wifiSsid ? { wifiSsid } : {}),
       });
     };
 
@@ -333,9 +337,23 @@ export function AttendanceWidget() {
     return `${hrs.toString().padStart(2, '0')}:${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
   };
 
-  const isClockedIn = !!stats?.checkInTime && !stats?.checkOutTime;
-  const hasClockedOut = !!stats?.checkInTime && !!stats?.checkOutTime;
-  const hasNotClockedIn = !stats?.checkInTime;
+  // v3.24.0 — the backend now reports ANY unclosed session in the last 28h
+  // (openSession), including one left open on a previous day. Clock Out is
+  // enabled exactly when a session is open, so the backend's "already clocked
+  // in — please clock out" rejection can never meet a disabled Clock Out
+  // button again.
+  const openSession = (stats as any)?.openSession ?? null;
+  const isClockedIn = !!openSession;
+  const hasClockedOut = !openSession && !!stats?.checkInTime && !!stats?.checkOutTime;
+  const hasNotClockedIn = !openSession && !stats?.checkInTime;
+  const todayStr = new Date().toISOString().slice(0, 10);
+  const openSessionIsStale =
+    !!openSession && String(openSession.date).slice(0, 10) !== todayStr;
+  // v3.24.0 — branch Wi-Fi SSIDs (with HQ inheritance applied server-side)
+  const branchWifiSsids: string[] =
+    ((selectedBranch as any)?.effective?.wifiSsids?.length
+      ? (selectedBranch as any).effective.wifiSsids
+      : (selectedBranch?.wifiSsids ?? [])) as string[];
 
   // FIELD / DEPUTATION ATTENDANCE: field staff and employees on an active
   // outsource placement clock in with GPS + deputation point, and their
@@ -566,6 +584,29 @@ export function AttendanceWidget() {
           </div>
         )}
 
+        {/* v3.24.0 — Branch Wi-Fi verification: pick the network the device
+            is on; the backend matches it against the branch's (or HQ's)
+            configured SSIDs for a WIFI-verified punch. */}
+        {branchWifiSsids.length > 0 && !openSession && (
+          <div className="w-full mt-1">
+            <label className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground flex items-center gap-1.5">
+              <Wifi className="h-3 w-3" /> Office Wi-Fi
+            </label>
+            <select
+              value={wifiSsid}
+              onChange={(e) => setWifiSsid(e.target.value)}
+              className="mt-1 w-full rounded-md border border-border bg-background px-2 py-1.5 text-xs"
+            >
+              <option value="">Not on office Wi-Fi / detect later</option>
+              {branchWifiSsids.map((ssid) => (
+                <option key={ssid} value={ssid}>
+                  {ssid}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
+
         {/* Action Buttons */}
         <div className="grid grid-cols-2 gap-3 w-full pt-2">
           <Button
@@ -597,6 +638,16 @@ export function AttendanceWidget() {
             )}
           </Button>
         </div>
+
+        {/* v3.24.0 — stale open session: tell the employee what Clock Out
+            will close (e.g. yesterday's forgotten session). */}
+        {openSessionIsStale && (
+          <p className="w-full text-[11px] text-amber-700 dark:text-amber-400 bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/30 rounded-md px-2 py-1.5">
+            You have an open session from{" "}
+            {String(openSession.date).slice(0, 10)} — Clock Out will close it
+            now.
+          </p>
+        )}
 
         {/* BREAKS — isolated sub-section: allowance caption, break-type
             picker, Start/End break with live elapsed timer + usage caps */}

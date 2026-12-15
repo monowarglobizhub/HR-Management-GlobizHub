@@ -18,9 +18,11 @@ export class BulkImportEmployeeRowDto {
   @IsString()
   lastName?: string;
 
-  @IsEmail()
-  @IsNotEmpty()
-  email: string;
+  // v3.24.0 — optional: rows without an email import with a minted
+  // @noemail.local placeholder and an auto-generated Employee ID.
+  @IsOptional()
+  @IsString()
+  email?: string;
 
   @IsOptional()
   @IsString()

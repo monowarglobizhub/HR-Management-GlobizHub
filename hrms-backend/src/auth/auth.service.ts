@@ -714,6 +714,11 @@ export class AuthService {
         country: dto.country || null,
         state: dto.state || null,
         city: dto.city || null,
+        // v3.24.0 — registration captures pincode + statutory identity
+        pincode: dto.pincode || null,
+        cin: dto.cin || null,
+        gstin: dto.gstin || null,
+        pan: dto.pan || null,
         subscription: 'FREE_TRIAL',
         status: 'VERIFIED',
         // Two-phase registration: onboarding NOT yet complete.

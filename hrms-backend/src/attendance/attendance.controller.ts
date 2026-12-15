@@ -19,7 +19,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { AuthGuard } from '../auth/auth.guard';
 import { PermissionsGuard } from '../auth/guards/permissions.guard';
 import { RequirePermissions } from '../auth/decorators/require-permissions.decorator';
-import { ClockInDto, ClockOutDto } from './dto/clock-in.dto';
+import { ClockInDto, ClockOutDto, StartBreakDto } from './dto/clock-in.dto';
 import { RequestCorrectionDto } from './dto/request-correction.dto';
 import { ReviewCorrectionDto } from './dto/review-correction.dto';
 import { QueryAttendanceRecordsDto } from './dto/query-attendance-records.dto';
@@ -64,10 +64,11 @@ export class AttendanceController {
   // window. Break minutes are deducted from worked hours and checked against
   // the daily/weekly/monthly allowance (employee override ?? company policy).
   @Post('break-start')
-  async startBreak(@Request() req) {
+  async startBreak(@Request() req, @Body() dto: StartBreakDto) {
     return this.attendanceService.startBreak(
       req.user.sub,
       req.user.companyId,
+      dto?.note,
     );
   }
 
@@ -360,6 +361,7 @@ export class AttendanceController {
     @Query('month') month?: string,
     @Query('year') year?: string,
     @Query('branchId') branchId?: string,
+    @Query('employeeIds') employeeIds?: string,
   ) {
     // Defaults: the previous calendar month in the tenant timezone
     const now = new Date();
@@ -376,6 +378,10 @@ export class AttendanceController {
         m,
         y,
         branchId || undefined,
+        // v3.23.1 — per-employee selection from the register's bulk bar
+        employeeIds
+          ? employeeIds.split(',').map((s) => s.trim()).filter(Boolean)
+          : undefined,
       );
 
     const MONTHS = [

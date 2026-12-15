@@ -1,4 +1,4 @@
-# GlobizHR HRMS — Fresh Deployment Guide (v3.9)
+# GlobizHR HRMS — Fresh Deployment Guide (v3.19)
 
 This guide takes a **completely fresh machine** from zero to a running
 GlobizHR HRMS with all seed data in place. Follow the steps in order — every
@@ -20,6 +20,24 @@ GlobizHR-optimized/
 ├── hrms-backend/             ← NestJS API (source)
 └── hrms-frontend/            ← Next.js app (source)
 ```
+
+---
+
+## 0. Quick deploy (one command)
+
+```bash
+cd GlobizHR-optimized
+./deploy.sh
+```
+
+`deploy.sh` (repo root) performs every documented step in order: checks
+(Node.js ≥ 20 + npm, Postgres reachable from `.env`) → dependency install →
+`prisma db push` → **seed everything** (platform data, legal pages, master
+data — set `DEPLOY_WITH_DEMO=1` to also seed the demo tenant) → backend and
+frontend builds → start. Flags: `--skip-build`, `--seed-only`, `--help`.
+It is strict-mode and safe to re-run. Create `hrms-backend/.env` first
+(§3.2) — the script aborts with the exact missing-variable list if it is
+absent.
 
 ---
 
@@ -133,27 +151,26 @@ npx prisma generate     # regenerates the client into generated/prisma
 npx prisma db push
 ```
 
-### 3.4 Seed all data
+### 3.4 Seed all data (v3.19 pipeline)
 
 ```bash
-node scripts/seed.js            # platform data only
-node scripts/seed.js --with-demo   # platform data + full demo tenant (recommended)
+npm run seed:all                 # platform data + legal pages + master data (production-safe)
+npm run seed:all -- --with-demo  # additionally seeds the full demo tenant
 ```
 
-The seed pipeline is idempotent (safe to re-run) and creates, in order:
+Individual steps are standalone re-runnable (`npm run seed:legal`,
+`npm run seed:master`) and the whole pipeline is idempotent — upsert by
+natural keys, safe to re-run against an existing database:
 
 | # | Seed step | Contents |
 | --- | --- | --- |
-| 1 | SystemConfig | ₹49/user/month, billed annually (₹588/seat/yr), freemium = 5 users / 3 months, trial disabled |
-| 2 | Super admin | `superadmin@globizhr.com` / `SuperAdmin@GlobizHR2026!` |
-| 3 | Plans | Free / Starter / Pro / Enterprise tier codes with monthly + annual pricing |
-| 4 | Entitlement matrix | Module keys per plan — free = core HR only; paid = + recruitment, payroll, messaging, assets, appraisals, reports … |
-| 5 | User hub | Syncs every Employee and PlatformUser into the unified `User` table |
-| 6 | Coupons | Launch / referral coupon codes |
-| 7 | Feature flags | Global runtime switches |
-| 8 | Demo tenant (`--with-demo`) | `Globiz Demo Co` on a **paid annual** subscription (5 users) with departments, employees, salary structures, leave balances, assets, appraisal cycles, email templates, legal pages (terms/privacy/refund/contact) and the full landing-page CMS content |
+| 1 | Platform data | SystemConfig (₹49/user/mo, freemium 5 users / 3 months), super admin `superadmin@globizhr.com` / `SuperAdmin@GlobizHR2026!`, platform staff, plan tiers + entitlement matrix, coupons, feature flags |
+| 2 | Legal pages | Published pages with India-SaaS template copy — Terms of Service, Privacy Policy (DPDP Act 2023-aware), Refund & Cancellation, Acceptable Use, Security Practice — served at `/legal/<slug>`, editable in Platform Admin → Legal Pages. **Template copy — have counsel review before go-live** |
+| 3 | Master data (every company) | Default designations (Owner/Director, HR Head, Manager, Team Lead, Executive, Field Executive, Accounts Executive), starter leave policies (Casual 12, Sick 12, Earned 15 carry-forward), 2026 holidays (fixed national days + Pongal; festival rows marked EXAMPLE — adjust to your region), starter insurance schemes (Health 80D, LIC 80C, NPS), CompanySettings India defaults |
+| 4 | Demo tenant (`--with-demo`) | Full ZN Synergies demo — 24 employees, branches, shifts, a month of attendance incl. late punches, payroll records with statutory breakdown, loans/assets/training/appraisals. **Demo only — never on production** |
 
-The script prints the login table at the end — note it down.
+`node scripts/seed.js [--with-demo]` and `npm run seed:demo` still work as
+before. Seeded login credentials print at the end.
 
 ### 3.5 Build and start
 
@@ -209,15 +226,19 @@ Smoke checklist (each item maps to a shipped v3.6 fix):
 1. **Logins** — both accounts sign in without a 500.
 2. **Landing page** — `http://localhost:3000/` renders the original GlobizHR
    marketing design with DB pricing (₹49, annual, freemium 5 users / 3 months).
-3. **Legal pages** — `/terms`, `/privacy`, `/refund-policy` render seeded copy.
+3. **Legal pages** — `/legal` lists the seeded pages and `/legal/terms-of-service`,
+   `/legal/privacy-policy`, `/legal/refund-policy` render the template copy;
+   edit or unpublish them in Platform Admin → Legal Pages.
 4. **Reports** — Reports module → export attendance / payroll / employees as
    PDF: every file is a single page, no overlapping text, money prefixed with ₹.
 5. **Attendance** — punch a clock as an employee; as admin run
    *Attendance → Re-issue clock* for that employee; the employee can punch
    again and the audit trail shows the correction.
-6. **Payroll** — generate a payroll run; EPF/EPS (8.33% capped ₹2,083), ESI,
-   state Professional Tax and TDS lines match the statutory specs
-   (`src/payroll/payroll-factual.spec.ts` documents every formula).
+6. **Payroll** — generate a payroll run; EPF wages = min(Basic + DA, ₹15,000)
+   with EE/ER PF 12% each, ESI (0.75% / 3.25% at gross earned ≤ ₹21,000),
+   TN Prof. Tax ₹208, insurance and monthly income-tax lines match the
+   Register of Wages methodology (`src/payroll/payroll-factual.spec.ts`
+   documents every formula incl. the customer-sheet fixtures).
 7. **Messaging / Assets / Appraisals** — all three modules open without
    console errors and honour the tenant's plan entitlements.
 8. **Email** — Settings → Email: save tenant SMTP, send a test mail; approve a

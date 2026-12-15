@@ -66,10 +66,16 @@ export interface EndBreakResponse {
 const getAttendanceReportXlsx = async (
   month: number,
   year: number,
-  branchId?: string
+  branchId?: string,
+  employeeIds?: string[] // v3.23.1 — bulk "export selected" from the register
 ) => {
   const res = await api.get("/attendance/report-xlsx", {
-    params: { month, year, ...(branchId ? { branchId } : {}) },
+    params: {
+      month,
+      year,
+      ...(branchId ? { branchId } : {}),
+      ...(employeeIds?.length ? { employeeIds: employeeIds.join(",") } : {}),
+    },
     responseType: "blob",
   });
   return res;
@@ -81,8 +87,9 @@ export const attendanceApi = {
     return res.data;
   },
 
-  startBreak: async (): Promise<StartBreakResponse> => {
-    const res = await api.post("/attendance/break-start");
+  startBreak: async (note?: string): Promise<StartBreakResponse> => {
+    // v3.23.1 — carry the break type label ("Tea break", …) into the record
+    const res = await api.post("/attendance/break-start", note ? { note } : undefined);
     return res.data;
   },
 

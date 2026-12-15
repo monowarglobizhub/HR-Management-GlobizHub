@@ -191,6 +191,23 @@ export class AttendanceService {
     };
   }
 
+  // v3.24.0 — ONE definition of "has an open clock-in session": any unclosed
+  // attendance row in the last 28h (cross-midnight shifts included). Used by
+  // clockIn and my-stats so the widget can never disagree with the backend
+  // about whether the employee is clocked in.
+  private async findOpenSession(employeeId: string, companyId: string) {
+    const twentyEightHoursAgo = new Date(Date.now() - 28 * 60 * 60 * 1000);
+    return this.prisma.attendance.findFirst({
+      where: {
+        employeeId,
+        companyId,
+        checkOutTime: null,
+        createdAt: { gte: twentyEightHoursAgo },
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+  }
+
   async clockIn(
     employeeId: string,
     companyId: string,
@@ -318,16 +335,8 @@ export class AttendanceService {
       now,
     );
 
-    // 1b. Check for any unclosed clock-in session across the last 28 hours (including cross-midnight shifts)
-    const twentyEightHoursAgo = new Date(Date.now() - 28 * 60 * 60 * 1000);
-    const unclosedRecord = await this.prisma.attendance.findFirst({
-      where: {
-        employeeId,
-        companyId,
-        checkOutTime: null,
-        createdAt: { gte: twentyEightHoursAgo },
-      },
-    });
+    // 1b. Same rule the widget uses (v3.24.0): any unclosed session in 28h.
+    const unclosedRecord = await this.findOpenSession(employeeId, companyId);
 
     if (unclosedRecord) {
       throw new BadRequestException(
@@ -402,6 +411,43 @@ export class AttendanceService {
       }
     }
 
+    // v3.24.0 — Verification Method B2: branch Wi-Fi SSID. The widget sends
+    // the SSID the device reports; when the effective branch (or company)
+    // configures SSIDs, a match verifies the punch as WIFI. GPS_OR_WIFI
+    // companies still accept a GPS pass; WIFI punch policies now have a
+    // real path. No SSID configured → behaviour unchanged.
+    const effectiveWifiSsids = [
+      ...(branch?.wifiSsids?.length ? branch.wifiSsids : []),
+      ...(!branch?.wifiSsids?.length && settings.officeWifiSsids?.length
+        ? settings.officeWifiSsids
+        : []),
+    ];
+    const punchSsid = dto.wifiSsid?.trim().toLowerCase();
+    if (
+      !isVerified &&
+      punchSsid &&
+      effectiveWifiSsids.some(
+        (ssid) => ssid.trim().toLowerCase() === punchSsid,
+      )
+    ) {
+      isVerified = true;
+      verificationMethod = 'WIFI';
+    }
+    // v3.24.0 — the device CLAIMED a network that doesn't match any
+    // configured SSID: reject instead of silently falling back to MANUAL.
+    // Punches without an SSID at all stay permissive (browsers can't always
+    // detect the network; old clients unchanged).
+    if (
+      !isVerified &&
+      !fieldStaffExempt &&
+      punchSsid &&
+      effectiveWifiSsids.length > 0
+    ) {
+      throw new BadRequestException(
+        'You are not connected to the office Wi-Fi network. Connect to the branch network or clock in from inside the office geofence.',
+      );
+    }
+
     // 5. If no restriction is configured, allow manual clock-in
     const isGpsConfigured =
       settings.enableGps &&
@@ -411,7 +457,7 @@ export class AttendanceService {
     const isIpConfigured =
       !!effectiveIpRestriction && effectiveIpAddresses.length > 0;
 
-    if (!isGpsConfigured && !isIpConfigured) {
+    if (!isVerified && !isGpsConfigured && !isIpConfigured) {
       isVerified = true;
       verificationMethod = 'MANUAL';
     }
@@ -923,7 +969,7 @@ export class AttendanceService {
     };
   }
 
-  async startBreak(employeeId: string, companyId: string) {
+  async startBreak(employeeId: string, companyId: string, note?: string) {
     const now = new Date();
     const settings = await this.prisma.companySettings.findUnique({
       where: { companyId },
@@ -984,6 +1030,7 @@ export class AttendanceService {
         employeeId,
         companyId,
         startedAt: now,
+        note: note?.trim() || null,
       },
     });
     return {
@@ -1307,8 +1354,22 @@ export class AttendanceService {
       );
     }
 
+    // v3.24.0 — the widget's source of truth for "clocked in": any unclosed
+    // session in the last 28h, even one from yesterday (forgotten clock-out
+    // or a cross-midnight shift). Clock Out is enabled exactly when this is
+    // non-null, so "already clocked in" can no longer meet a disabled button.
+    const openSessionRecord = await this.findOpenSession(employeeId, companyId);
+
     return {
       todayStatus: todayRecord ? todayRecord.status : 'PENDING',
+
+      openSession: openSessionRecord
+        ? {
+            id: openSessionRecord.id,
+            date: openSessionRecord.date,
+            checkInTime: openSessionRecord.checkInTime,
+          }
+        : null,
 
       checkInTime: todayRecord?.checkInTime || null,
 

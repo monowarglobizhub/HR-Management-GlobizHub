@@ -8,7 +8,8 @@ import * as XLSX from "xlsx";
 // compiling without changes.
 
 export interface ParsedEmployeeRow {
-  id: string; // temporary key for UI
+  id: string;
+  sheetName?: string; // v3.24.0 — source sheet for multi-sheet workbooks // temporary key for UI
   firstName: string;
   lastName: string;
   email: string;
@@ -47,6 +48,20 @@ export interface ParseResult {
   rawRows?: Record<string, string>[]; // formatted cell values keyed by header
   rawCellValues?: Record<string, string>[]; // unformatted values (serials preserved)
   autoMapping?: ColumnMapping; // alias-matcher's suggested mapping
+  // v3.24.0 — ALL sheets of a workbook, so branch-wise files (one sheet per
+  // branch) import in a single upload with per-sheet branch assignment.
+  sheets?: SheetParse[];
+}
+
+export interface SheetParse {
+  sheetName: string;
+  rows: ParsedEmployeeRow[];
+  validCount: number;
+  invalidCount: number;
+  columns: string[];
+  rawRows: Record<string, string>[];
+  rawCellValues: Record<string, string>[];
+  autoMapping: ColumnMapping;
 }
 
 // System field (modal row) → selected file column header ("" = not mapped)
@@ -80,7 +95,7 @@ export interface SystemFieldDef {
 export const SYSTEM_FIELDS: SystemFieldDef[] = [
   { key: "firstName", label: "First Name", required: true, aliases: ["firstname", "fname", "givenname"] },
   { key: "lastName", label: "Last Name", required: true, aliases: ["lastname", "lname", "surname"] },
-  { key: "email", label: "Email", required: true, aliases: ["email", "emailaddress", "workemail", "mail"] },
+  { key: "email", label: "Email", required: false, aliases: ["email", "emailaddress", "workemail", "mail"] },
   { key: "phone", label: "Phone", required: false, aliases: ["phone", "phonenumber", "mobile", "contact", "cell"] },
   { key: "department", label: "Department", required: false, aliases: ["department", "dept", "division"] },
   { key: "designation", label: "Designation", required: false, aliases: ["designation", "jobtitle", "position", "title"] },
@@ -89,7 +104,7 @@ export const SYSTEM_FIELDS: SystemFieldDef[] = [
   { key: "employeeCode", label: "Employee ID", required: false, aliases: ["employeeid", "employeecode", "empid", "empcode", "code"] },
   { key: "joiningDate", label: "Date of Joining", required: false, aliases: ["dateofjoining", "doj", "joiningdate", "joining"] },
   { key: "employmentType", label: "Employment Type", required: false, aliases: ["employmenttype", "employeetype", "workertype", "type"] },
-  { key: "salary", label: "Salary", required: false, aliases: ["monthlysalary", "salary", "grosssalary", "monthlygross", "ctc", "annualctc"] },
+  { key: "salary", label: "Salary", required: false, aliases: ["monthlysalary", "salary", "grosssalary", "monthlygross", "grossamount", "gross", "ctc", "annualctc"] },
   { key: "salaryBasis", label: "Salary Basis", required: false, aliases: ["salarybasis", "basis"] },
   { key: "probationMonths", label: "Probation Months", required: false, aliases: ["probationmonths", "probation"] },
   { key: "uanNumber", label: "UAN Number", required: false, aliases: ["uan", "uannumber", "uanno"] },
@@ -297,8 +312,12 @@ function buildRow(
   let validationError = "";
 
   if (!email) {
-    isValid = false;
-    validationError = "Email is required";
+    // v3.24.0 — email is optional: rows without one still import. The
+    // backend mints a unique @noemail.local placeholder, skips the invite
+    // email, and auto-generates the Employee ID.
+    warnings.push(
+      "No email — a placeholder address will be assigned and the Employee ID auto-generated",
+    );
   } else if (!EMAIL_REGEX.test(email)) {
     isValid = false;
     validationError = "Invalid email format";
@@ -348,12 +367,13 @@ function buildRows(
   displayRows: Record<string, string>[],
   rawRows: Record<string, string>[],
   mapping: ColumnMapping,
+  sharedSeenEmails?: Set<string>, // v3.24.0 — dedupe across all sheets
 ): {
   rows: ParsedEmployeeRow[];
   validCount: number;
   invalidCount: number;
 } {
-  const seenEmails = new Set<string>();
+  const seenEmails = sharedSeenEmails ?? new Set<string>();
   const parsedRows = displayRows.map((displayRow, i) =>
     buildRow(displayRow, rawRows[i] ?? {}, mapping, i, seenEmails),
   );
@@ -411,10 +431,48 @@ export async function parseEmployeeFile(file: File): Promise<ParseResult> {
   const data = await file.arrayBuffer();
   const workbook = XLSX.read(data, { type: "array" });
 
-  // Read the first sheet
+  // v3.24.0 — read EVERY sheet: branch-wise workbooks carry one sheet per
+  // branch. The first sheet still populates the top-level fields for
+  // backwards compatibility.
   const firstSheetName = workbook.SheetNames[0];
   if (!firstSheetName) {
     throw new Error("The uploaded file does not contain any readable sheets.");
+  }
+
+  const seenEmails = new Set<string>();
+  const sheets: SheetParse[] = [];
+  for (const sheetName of workbook.SheetNames) {
+    const worksheet = workbook.Sheets[sheetName];
+    if (!worksheet) continue;
+    const sheetDisplay = (XLSX.utils.sheet_to_json(worksheet, { defval: "", raw: false }) as Record<string, any>[]).map(stringifyRow);
+    const sheetRaw = (XLSX.utils.sheet_to_json(worksheet, { defval: "", raw: true }) as Record<string, any>[]).map(stringifyRow);
+    if (sheetDisplay.length === 0) continue;
+
+    const sheetColumns: string[] = [];
+    const seenCols = new Set<string>();
+    for (const row of sheetDisplay) {
+      for (const key of Object.keys(row)) {
+        if (!seenCols.has(key)) {
+          seenCols.add(key);
+          if (isUsableColumn(key)) sheetColumns.push(key);
+        }
+      }
+    }
+    const sheetMapping = autoDetectMapping(sheetColumns);
+    const built = buildRows(sheetDisplay, sheetRaw, sheetMapping, seenEmails);
+    built.rows.forEach((r) => {
+      r.sheetName = sheetName;
+    });
+    sheets.push({
+      sheetName,
+      rows: built.rows,
+      validCount: built.validCount,
+      invalidCount: built.invalidCount,
+      columns: sheetColumns,
+      rawRows: sheetDisplay,
+      rawCellValues: sheetRaw,
+      autoMapping: sheetMapping,
+    });
   }
 
   const worksheet = workbook.Sheets[firstSheetName];
@@ -466,6 +524,7 @@ export async function parseEmployeeFile(file: File): Promise<ParseResult> {
     rawRows: displayRows,
     rawCellValues,
     autoMapping,
+    sheets,
   };
 }
 

@@ -411,6 +411,7 @@ export class OnboardingService {
           prisma: this.prisma,
           companyId,
           departmentId: emp.departmentId,
+          branchId: (emp as any).branchId ?? null,
           excludeEmployeeId: emp.id,
         });
       }

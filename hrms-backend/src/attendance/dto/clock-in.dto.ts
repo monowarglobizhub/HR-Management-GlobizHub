@@ -1,4 +1,4 @@
-import { IsNumber, IsOptional, IsString } from 'class-validator';
+import { IsNumber, IsOptional, IsString, MaxLength } from 'class-validator';
 
 export class ClockInDto {
   @IsOptional()
@@ -32,6 +32,14 @@ export class ClockInDto {
   @IsOptional()
   @IsString()
   branchId?: string;
+
+  // v3.24.0 — SSID the device reports for branch Wi-Fi verification
+  // (Verification Method B2). Optional; validated only when the effective
+  // branch/company configures office Wi-Fi SSIDs.
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  wifiSsid?: string;
 }
 
 export class ClockOutDto {
@@ -43,3 +51,13 @@ export class ClockOutDto {
   @IsNumber()
   longitude?: number;
 }
+
+/** v3.23.1 — optional label for a break ("Tea break", "Lunch break", …);
+ * shown in the employee's break history and on the clock widget. */
+export class StartBreakDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(160)
+  note?: string;
+}
+
