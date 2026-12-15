@@ -1,6 +1,8 @@
 "use client";
 
+import { useState, useEffect } from "react";
 import api, { API_BASE_URL } from "@/lib/api";
+import { GettingStartedCard, GettingStartedModal } from "@/components/dashboard/GettingStarted";
 
 import { useQuery } from "@tanstack/react-query";
 import axios from "axios";
@@ -21,6 +23,28 @@ export function AdminDashboardView() {
     const getToken = () => localStorage.getItem("hrms_token");
     // BRANCH-WISE dashboard: selected branch (or company-wide) from the navbar
     const { selectedBranchId, selectedBranchName } = useBranchStore();
+
+    // v3.25.0 — getting-started guide: opens automatically right after
+    // registration (?welcome=1, once) and can be re-opened from the card.
+    const [guideOpen, setGuideOpen] = useState(false);
+    useEffect(() => {
+      if (typeof window === "undefined") return;
+      const params = new URLSearchParams(window.location.search);
+      // ?welcome=1 → open once right after registration; ?openGuide=1 →
+      // always open (global search "guide" entry)
+      const auto =
+        (params.get("welcome") === "1" &&
+          localStorage.getItem("gettingStartedSeen") !== "1") ||
+        params.get("openGuide") === "1";
+      if (auto) {
+        setGuideOpen(true);
+        localStorage.setItem("gettingStartedSeen", "1");
+      }
+      // v3.26.0 — global search can open the guide on a live dashboard
+      const onOpenGuide = () => setGuideOpen(true);
+      window.addEventListener("open-getting-started", onOpenGuide);
+      return () => window.removeEventListener("open-getting-started", onOpenGuide);
+    }, []);
 
   // 1. Fetch Admin Stats (branch-scoped when a branch is selected)
   const { data: stats, isLoading: statsLoading } = useQuery({
@@ -119,6 +143,9 @@ export function AdminDashboardView() {
 
   return (
     <div className="max-w-[1200px] mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 space-y-8">
+      {/* v3.25.0 — setup checklist + full getting-started guide */}
+      <GettingStartedCard onViewGuide={() => setGuideOpen(true)} />
+      <GettingStartedModal open={guideOpen} onClose={() => setGuideOpen(false)} />
       {/* Unified page header */}
       <PageHeader
         icon={LayoutDashboard}

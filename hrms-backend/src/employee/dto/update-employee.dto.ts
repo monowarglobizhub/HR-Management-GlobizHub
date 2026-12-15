@@ -115,6 +115,12 @@ export class UpdateEmployeeDto {
   @IsString()
   confirmationDate?: string | null;
 
+  // v3.25.0 — Date of Joining. Permission-gated in the service: the owner
+  // can set it for anyone (incl. themselves), HR for everyone except self.
+  @IsOptional()
+  @IsString()
+  joiningDate?: string | null;
+
   // Branch-first permissions: [] = unrestricted; otherwise only these branches
   @IsOptional()
   @IsArray()

@@ -26,6 +26,82 @@ export class PlatformUsersController {
     return this.usersService.getRolesMatrix();
   }
 
+  // ── v3.28.0: full organization-user management ──────────────────────────
+  // NOTE: these routes are declared before the ':id' platform-user routes so
+  // NestJS matches 'employees/...' correctly.
+  @Get('org-states')
+  @PlatformRoles('SUPER_ADMIN', 'PLATFORM_ADMIN')
+  async getOrgStates() {
+    return this.usersService.getOrgStates();
+  }
+
+  @Get('employees')
+  @PlatformRoles('SUPER_ADMIN', 'PLATFORM_ADMIN')
+  async findEmployees(
+    @Query('search') search?: string,
+    @Query('companyId') companyId?: string,
+    @Query('role') role?: string,
+    @Query('state') state?: string,
+    @Query('joinedAfter') joinedAfter?: string,
+    @Query('joinedBefore') joinedBefore?: string,
+    @Query('page') page?: number,
+    @Query('limit') limit?: number,
+  ) {
+    return this.usersService.findEmployees({
+      search,
+      companyId,
+      role,
+      state,
+      joinedAfter,
+      joinedBefore,
+      page,
+      limit,
+    });
+  }
+
+  @Get('employees/:id/activity')
+  @PlatformRoles('SUPER_ADMIN', 'PLATFORM_ADMIN')
+  async employeeActivity(@Param('id') id: string) {
+    return this.usersService.getEmployeeActivity(id);
+  }
+
+  @Put('employees/:id/password')
+  @PlatformRoles('SUPER_ADMIN')
+  async employeePassword(
+    @Param('id') id: string,
+    @Body('password') password: string,
+    @CurrentPlatformUser() currentUser: any,
+  ) {
+    return this.usersService.updateEmployeePassword(
+      id,
+      password,
+      currentUser.email,
+    );
+  }
+
+  @Put('employees/:id/profile')
+  @PlatformRoles('SUPER_ADMIN')
+  async employeeProfile(
+    @Param('id') id: string,
+    @Body()
+    dto: {
+      firstName?: string;
+      lastName?: string;
+      email?: string;
+      phone?: string;
+      role?: string;
+      isActive?: boolean;
+    },
+    @CurrentPlatformUser() currentUser: any,
+  ) {
+    return this.usersService.updateEmployeeProfile(
+      id,
+      dto,
+      currentUser.id,
+      currentUser.email,
+    );
+  }
+
   @Get()
   @PlatformRoles('SUPER_ADMIN', 'PLATFORM_ADMIN')
   async findAll(

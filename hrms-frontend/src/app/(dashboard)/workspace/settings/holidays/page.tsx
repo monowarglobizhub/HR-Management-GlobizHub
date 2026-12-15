@@ -52,6 +52,29 @@ export default function HolidayCalendarPage() {
   const [calMonth, setCalMonth] = useState(() => new Date(new Date().getFullYear(), new Date().getMonth(), 1));
   const [form, setForm] = useState({ name: "", date: "", type: "PUBLIC" });
 
+  // v3.26.0 — one-click sync of the common Indian holiday list (full year
+  // from the public Nager.Date API; core national days when offline)
+  const [syncYear, setSyncYear] = useState<number>(() => new Date().getFullYear());
+  const [syncMsg, setSyncMsg] = useState<string | null>(null);
+  const syncM = useMutation({
+    mutationFn: () =>
+      leavesApi.syncPublicHolidays({
+        year: Number(syncYear),
+        ...(scopeBranchId ? { branchId: scopeBranchId } : {}),
+      }),
+    onSuccess: (res: any) => {
+      qc.invalidateQueries({ queryKey: ["holidays", scopeBranchId] });
+      setSyncMsg(
+        `${res.added} holiday${res.added === 1 ? "" : "s"} added for ${res.year}` +
+          (res.skipped ? ` · ${res.skipped} already present` : "") +
+          ` — source: ${res.source === "NAGER_API" ? "public holiday API (full year)" : "core national list (API offline)"}`,
+      );
+      setTimeout(() => setSyncMsg(null), 9000);
+    },
+    onError: (e: any) => setSyncMsg(err(e, "Holiday sync failed")),
+    onSettled: () => setTimeout(() => setSyncMsg(null), 9000),
+  });
+
   const branchesQ = useQuery({ queryKey: ["orgBranches"], queryFn: () => organizationApi.getBranches() });
   const holidaysQ = useQuery({
     queryKey: ["holidays", scopeBranchId],
@@ -214,6 +237,22 @@ export default function HolidayCalendarPage() {
           )}
           <Button size="sm" variant="outline" onClick={() => fileRef.current?.click()}>
             <Upload className="w-4 h-4 mr-1" /> Upload CSV
+          </Button>
+          {/* v3.26.0 — common Indian holidays: full-year sync, always editable */}
+          <input
+            type="number"
+            min={2000}
+            max={2100}
+            value={syncYear}
+            onChange={(e) =>
+              setSyncYear(Number(e.target.value) || new Date().getFullYear())
+            }
+            aria-label="Holiday year"
+            className="h-9 w-20 rounded-lg border border-border bg-card px-2 text-sm text-foreground"
+          />
+          <Button size="sm" variant="outline" disabled={syncM.isPending} onClick={() => syncM.mutate()}>
+            <CalendarDays className="w-4 h-4 mr-1" />
+            {syncM.isPending ? "Syncing…" : "Sync India holidays"}
           </Button>
           <input
             ref={fileRef}
@@ -446,6 +485,12 @@ export default function HolidayCalendarPage() {
           </div>
         </DialogContent>
       </Dialog>
+
+      {syncMsg && (
+        <div className="fixed bottom-5 right-5 z-50 max-w-sm rounded-xl border border-emerald-200 bg-white dark:bg-slate-900 px-4 py-3 text-sm text-emerald-700 dark:text-emerald-300 shadow-lg">
+          {syncMsg}
+        </div>
+      )}
     </div>
   );
 }

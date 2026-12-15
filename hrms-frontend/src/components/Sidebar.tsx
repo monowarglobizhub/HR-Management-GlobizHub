@@ -94,6 +94,20 @@ export default function Sidebar({
   // v3.8: collapsible sidebar (icons-only rail). The choice persists per
   // browser in localStorage so the workspace opens the way the user left it.
   const { sidebarLogoUrl } = useBranding();
+
+  // v3.27.0 — white-labeling: paid (premium) workspaces get THEIR OWN logo
+  // in the sidebar; freemium workspaces keep the GlobizHR brand. The company
+  // name always comes from the workspace itself.
+  const paidPlans = ["NORMAL", "PRO", "ENTERPRISE"];
+  const isPaidWorkspace = paidPlans.includes(user?.company?.subscription);
+  const companyLogoUrl: string =
+    isPaidWorkspace && user?.company?.settings?.companyLogo
+      ? user.company.settings.companyLogo
+      : "";
+  const companyName: string =
+    user?.company?.name || (user as any)?.companyName || "Workspace";
+  // Platform CMS branding (GlobizHR's own mark) is used for freemium.
+  const brandLogoUrl: string = !companyLogoUrl ? sidebarLogoUrl || "" : "";
   const [collapsed, setCollapsed] = useState(false);
   useEffect(() => {
     try {
@@ -655,11 +669,18 @@ export default function Sidebar({
               <Link
                 href="/workspace/dashboard"
                 className="flex items-center justify-center w-full"
-                title="GlobizHR"
+                title={companyName}
               >
-                {sidebarLogoUrl ? (
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                {companyLogoUrl ? (
+                  <img
+                    src={companyLogoUrl}
+                    alt={companyName}
+                    className="h-7 w-auto max-w-[60px] object-contain"
+                  />
+                ) : brandLogoUrl ? (
                   <Image
-                    src={sidebarLogoUrl}
+                    src={brandLogoUrl}
                     alt="GlobizHR"
                     width={64}
                     height={28}
@@ -670,8 +691,25 @@ export default function Sidebar({
                 )}
               </Link>
             ) : (
-              <Link href="/workspace/dashboard" className="flex items-center gap-2.5">
-                <Logo variant="text-lockup" size="sm" />
+              <Link href="/workspace/dashboard" className="flex items-center gap-2.5" title={companyName}>
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                {companyLogoUrl ? (
+                  <img
+                    src={companyLogoUrl}
+                    alt={companyName}
+                    className="h-8 w-auto max-w-[150px] object-contain"
+                  />
+                ) : brandLogoUrl ? (
+                  <Image
+                    src={brandLogoUrl}
+                    alt="GlobizHR"
+                    width={150}
+                    height={32}
+                    className="h-8 w-auto max-w-[150px] object-contain"
+                  />
+                ) : (
+                  <Logo variant="text-lockup" size="sm" />
+                )}
               </Link>
             )}
 
@@ -823,6 +861,17 @@ export default function Sidebar({
           <HelpCircle className="size-[18px] shrink-0 text-muted-foreground stroke-[1.6]" />
           {!collapsed && <span className="ml-2.5">Employee Helpdesk</span>}
         </Link>
+
+        {/* v3.27.0 — seller attribution: "Powered by GlobizHR" */}
+        {collapsed ? (
+          <p className="mt-1 text-center text-[9px] font-semibold tracking-wide text-label-tertiary select-none">
+            GB
+          </p>
+        ) : (
+          <p className="mt-1.5 text-center text-[10px] font-medium text-label-tertiary select-none">
+            Powered by <span className="font-semibold text-label-secondary">GlobizHR</span>
+          </p>
+        )}
       </div>
     </aside>
   );

@@ -4,6 +4,7 @@ import React, { useState, useEffect } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import api, { employeesApi, organizationApi, API_BASE_URL } from "@/lib/api";
+import { authApi } from "@/lib/api/auth";
 import type { Branch } from "@/lib/api/organization";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -88,6 +89,8 @@ const employeeEditSchema = z.object({
   lastAppraisalDate: z.string().optional().nullable(),
   lastIncrementDate: z.string().optional().nullable(),
   skillUpgradeRequestDate: z.string().optional().nullable(),
+  // v3.25.0 — Date of Joining (owner: everyone incl. self; HR: others only)
+  joiningDate: z.string().optional().nullable(),
 });
 
 type EmployeeEditFormValues = z.infer<typeof employeeEditSchema>;
@@ -365,6 +368,7 @@ export default function EmployeeDetailsPage() {
       lastAppraisalDate: "",
       lastIncrementDate: "",
       skillUpgradeRequestDate: "",
+      joiningDate: "",
     },
   });
 
@@ -396,6 +400,7 @@ export default function EmployeeDetailsPage() {
         lastAppraisalDate: toDateInput(employee.lastAppraisalDate),
         lastIncrementDate: toDateInput(employee.lastIncrementDate),
         skillUpgradeRequestDate: toDateInput(employee.skillUpgradeRequestDate),
+        joiningDate: employee.joiningDate ? String(employee.joiningDate).slice(0, 10) : "",
       });
     }
   }, [employee, form]);
@@ -421,6 +426,21 @@ export default function EmployeeDetailsPage() {
       }
     }
   }
+
+  // v3.25.0 — DOJ edit permission: the owner/platform-admin may set it for
+  // everyone including themselves; HR may set it for everyone EXCEPT
+  // themselves; every other role sees it read-only.
+  const { data: meProfile } = useQuery({
+    queryKey: ["authMe", employeeId],
+    queryFn: authApi.getMe as any,
+    staleTime: 60_000,
+  });
+  const canEditDOJ =
+    !!meProfile &&
+    ((meProfile as any).role === "OWNER" ||
+      (meProfile as any).role === "SUPER_ADMIN" ||
+      ((meProfile as any).role === "HR_HEAD" &&
+        (meProfile as any).id !== employeeId));
 
   // Mutation: Update Employee Details
   const updateDetailsMutation = useMutation({
@@ -452,6 +472,9 @@ export default function EmployeeDetailsPage() {
         lastAppraisalDate: values.lastAppraisalDate || null,
         lastIncrementDate: values.lastIncrementDate || null,
         skillUpgradeRequestDate: values.skillUpgradeRequestDate || null,
+        // v3.25.0 — send DOJ only when the viewer is allowed to change it
+        joiningDate:
+          canEditDOJ && values.joiningDate ? values.joiningDate : undefined,
       };
       return await employeesApi.update(employeeId, payload);
     },
@@ -1336,6 +1359,31 @@ export default function EmployeeDetailsPage() {
 
                   {/* Editable profile fields */}
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
+                    {canEditDOJ && (
+                      <FormField
+                        control={form.control}
+                        name="joiningDate"
+                        render={({ field }) => (
+                          <FormItem>
+                            <FormLabel className="text-xs font-semibold text-foreground">
+                              Date of Joining
+                              {(meProfile as any)?.role === "HR_HEAD"
+                                ? " (your reports only)"
+                                : ""}
+                            </FormLabel>
+                            <FormControl>
+                              <Input
+                                type="date"
+                                {...field}
+                                value={field.value ?? ""}
+                                className="h-10 rounded-lg bg-card border-border"
+                              />
+                            </FormControl>
+                            <FormMessage />
+                          </FormItem>
+                        )}
+                      />
+                    )}
                     <FormField
                       control={form.control}
                       name="dateOfBirth"

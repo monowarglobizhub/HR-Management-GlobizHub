@@ -40,6 +40,7 @@ const BACKEND_PREFIXES = [
   "messaging",
   "assets",
   "appraisal",
+  "search", // v3.26.0 — global search
 ];
 
 const nextConfig: NextConfig = {

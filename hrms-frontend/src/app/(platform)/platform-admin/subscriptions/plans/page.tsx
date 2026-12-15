@@ -70,6 +70,17 @@ type ModuleMatrix = Record<string, Record<string, boolean>>;
  * per-plan enabled-count StatCards. Pricing/quotas/create/delete unchanged.
  */
 
+// v3.28.0 fix: legacy stored spellings → canonical registry keys. Older plan
+// rows were saved under route keys ('messaging', 'shift-swaps', 'analytics'),
+// while this editor reads/writes canonical keys ('messages', …). Without
+// normalization the console displayed modules as off while they were on, and
+// a save could flip unrelated modules. Keep in sync with the backend map.
+const LEGACY_MODULE_ALIASES: Record<string, string> = {
+  messaging: "messages",
+  "shift-swaps": "shift_swaps",
+  analytics: "reports",
+};
+
 function normalizeRegistryEntry(e: unknown): PlanModuleRegistryEntry | null {
   if (!e || typeof e !== "object") return null;
   const rec = e as Record<string, unknown>;
@@ -89,7 +100,8 @@ function buildMatrix(plans: PlanRecord[]): ModuleMatrix {
     const row: Record<string, boolean> = {};
     for (const ent of plan.entitlements || []) {
       if (ent && typeof ent.moduleKey === "string") {
-        row[ent.moduleKey] = Boolean(ent.isEnabled);
+        const key = LEGACY_MODULE_ALIASES[ent.moduleKey] ?? ent.moduleKey;
+        row[key] = Boolean(ent.isEnabled);
       }
     }
     // Always-on modules are part of every plan

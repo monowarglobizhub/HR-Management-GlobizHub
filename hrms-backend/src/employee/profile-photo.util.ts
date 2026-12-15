@@ -18,10 +18,7 @@ import { extname, join } from 'path';
  * When running from src/ (ts-node / dev), it resolves to the repo uploads/.
  */
 export const PROFILE_PHOTO_UPLOAD_DIR = join(
-  __dirname,
-  '..',
-  '..',
-  '..',
+  process.cwd(),
   'uploads',
   'profile-photos',
 );

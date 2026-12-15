@@ -20,6 +20,7 @@ import {
   KeyRound,
 } from "lucide-react";
 import { platformApi } from "@/lib/platform-api";
+import PlatformOrgUsersSection from "./PlatformOrgUsersSection";
 
 interface PlatformUserItem {
   id: string;
@@ -58,6 +59,7 @@ export default function PlatformUsersPage() {
   const [editForm, setEditForm] = useState({ id: "", email: "", firstName: "", lastName: "" });
 
   // Password Modal
+  const [scope, setScope] = useState<"staff" | "org">("org");
   const [passwordModalOpen, setPasswordModalOpen] = useState(false);
   const [passwordForm, setPasswordForm] = useState({ id: "", email: "", password: "", confirmPassword: "" });
 
@@ -221,13 +223,17 @@ export default function PlatformUsersPage() {
       <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 pb-4 border-b border-border">
         <div>
           <div className="flex items-center gap-2">
-            <h1 className="text-2xl font-bold tracking-tight text-foreground">Platform Administrators</h1>
-            <span className="text-xs font-mono font-medium px-2 py-0.5 rounded-full bg-primary/15 text-foreground border border-primary/25">
-              {meta.total} Staff Member{meta.total !== 1 ? "s" : ""}
-            </span>
+            <h1 className="text-2xl font-bold tracking-tight text-foreground">User Management</h1>
+            {scope === "staff" && (
+              <span className="text-xs font-mono font-medium px-2 py-0.5 rounded-full bg-primary/15 text-foreground border border-primary/25">
+                {meta.total} Staff Member{meta.total !== 1 ? "s" : ""}
+              </span>
+            )}
           </div>
           <p className="text-sm text-muted-foreground mt-1">
-            Manage authorized SaaS platform staff, role assignments, operational permissions, and security credentials.
+            {scope === "org"
+              ? "Manage every organization user across the platform — filter by organization, role, state or timeframe; edit profiles, reset passwords, inspect activity and deactivate accounts."
+              : "Manage authorized SaaS platform staff, role assignments, operational permissions, and security credentials."}
           </p>
         </div>
 
@@ -253,6 +259,29 @@ export default function PlatformUsersPage() {
         </div>
       </div>
 
+      {/* v3.28.0 — scope tabs: organization users vs platform staff */}
+      <div className="flex items-center gap-2">
+        {([
+          { key: "org", label: "Organization Users", icon: Users2 },
+          { key: "staff", label: "Platform Staff", icon: ShieldCheck },
+        ] as const).map((t) => (
+          <button
+            key={t.key}
+            onClick={() => setScope(t.key)}
+            className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-semibold border transition-colors ${
+              scope === t.key
+                ? "bg-primary text-primary-foreground border-primary"
+                : "bg-card text-muted-foreground border-border hover:bg-muted"
+            }`}
+          >
+            <t.icon className="h-3.5 w-3.5" /> {t.label}
+          </button>
+        ))}
+      </div>
+
+      {scope === "org" && <PlatformOrgUsersSection />}
+
+      {scope === "staff" && (<>
       {/* Filter Bar */}
       <div className="p-4 rounded-2xl bg-card border border-border shadow-xs flex flex-col sm:flex-row gap-3">
         <div className="relative flex-1">
@@ -401,6 +430,8 @@ export default function PlatformUsersPage() {
           </table>
         </div>
       </div>
+
+      </>)}
 
       {/* Modal: Invite Platform User */}
       {inviteModalOpen && (

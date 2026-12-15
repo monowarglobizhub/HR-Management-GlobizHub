@@ -6,6 +6,11 @@ import {
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import {
+  coreIndianHolidays,
+  fetchNagerHolidays,
+  mergeHolidays,
+} from '../common/indian-holidays';
+import {
   LeaveStatus,
   LeaveType,
   TransactionType,
@@ -1186,6 +1191,37 @@ export class LeaveService {
       include: { branch: { select: { id: true, name: true, isHeadquarters: true } } },
       orderBy: [{ date: 'asc' }, { branchId: 'asc' }],
     });
+  }
+
+  // v3.26.0 — sync the common Indian holiday list for a full year into the
+  // organisation-wide calendar. Pulls the full list (national + regional
+  // festivals) from the public Nager.Date API; when the API is unreachable
+  // it falls back to the built-in core fixed-date national holidays. Existing
+  // entries are never overwritten — admins can edit everything afterwards.
+  async syncPublicHolidays(
+    companyId: string,
+    year?: number,
+    branchId?: string | null,
+  ) {
+    const targetYear = year || new Date().getFullYear();
+    if (!Number.isInteger(targetYear) || targetYear < 2000 || targetYear > 2100) {
+      throw new BadRequestException('Invalid year');
+    }
+    // Branch scope is optional; null = organisation-wide (HQ default)
+    if (branchId) {
+      const branch = await this.prisma.branch.findFirst({
+        where: { id: branchId, companyId },
+      });
+      if (!branch) throw new BadRequestException('branchId does not belong to this company');
+    }
+    const api = await fetchNagerHolidays(targetYear);
+    const list = api?.length ? api : coreIndianHolidays(targetYear);
+    const result = await mergeHolidays(this.prisma, companyId, list);
+    return {
+      year: targetYear,
+      source: api?.length ? 'NAGER_API' : 'CORE_FALLBACK',
+      ...result,
+    };
   }
 
   async addHoliday(

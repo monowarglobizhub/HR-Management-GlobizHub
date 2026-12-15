@@ -19,11 +19,17 @@ import {
   Megaphone,
   AlertTriangle,
   Calendar,
+  CalendarDays,
   Clock,
   FileText,
   Trash2,
+  BookOpen,
+  Building2,
+  Network,
+  BadgeCheck,
 } from "lucide-react";
 
+import Link from "next/link";
 import { Input } from "@/components/ui/input";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
@@ -79,11 +85,73 @@ export default function Header() {
     return `${firstName.charAt(0)}${lastName?.charAt(0) || ""}`.toUpperCase();
   };
 
+  // v3.26.0 — global search across people, org structure, pages and the
+  // platform guide (debounced; Enter opens the top hit, else employees list)
+  const [searchResults, setSearchResults] = useState<any[]>([]);
+  const [guideEntry, setGuideEntry] = useState<any>(null);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchLoading, setSearchLoading] = useState(false);
+  const searchFormRef = useRef<HTMLFormElement | null>(null);
+
+  useEffect(() => {
+    const term = search.trim();
+    if (term.length === 1) return; // wait for 0 (launcher) or 2+ chars
+    const t = setTimeout(async () => {
+      try {
+        setSearchLoading(true);
+        const res: any = await api.get("/search", { params: { q: term } });
+        setSearchResults(res.data?.results || []);
+        setGuideEntry(res.data?.guide || null);
+        setSearchOpen(true);
+      } catch {
+        setSearchResults([]);
+        setGuideEntry(null);
+      } finally {
+        setSearchLoading(false);
+      }
+    }, 220);
+    return () => clearTimeout(t);
+  }, [search]);
+
+  useEffect(() => {
+    const onDown = (event: MouseEvent) => {
+      if (searchFormRef.current && !searchFormRef.current.contains(event.target as Node)) {
+        setSearchOpen(false);
+      }
+    };
+    window.addEventListener("mousedown", onDown);
+    return () => window.removeEventListener("mousedown", onDown);
+  }, []);
+
+  const goResult = (href: string) => {
+    setSearchOpen(false);
+    setSearch("");
+    // The guide modal lives on the dashboard — if it is already mounted,
+    // tell it to open instead of relying on a remount.
+    if (href.includes("openGuide=1")) {
+      window.dispatchEvent(new CustomEvent("open-getting-started"));
+    }
+    router.push(href);
+  };
+
   const submitSearch = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const term = search.trim();
-    if (term) router.push(`/workspace/employees?search=${encodeURIComponent(term)}`);
+    const first = guideEntry || searchResults[0];
+    if (first?.href) {
+      goResult(first.href);
+    } else if (term) {
+      router.push(`/workspace/employees?search=${encodeURIComponent(term)}`);
+    }
   };
+
+  // v3.26.0 — navbar clock-in counter (live, opens the dedicated board)
+  const clockinQ = useQuery({
+    queryKey: ["clockinCount"],
+    queryFn: async () => (await api.get("/attendance/clockin-count")).data,
+    refetchInterval: 60_000,
+    retry: false,
+  });
 
   useEffect(() => {
     const focusSearch = (event: KeyboardEvent) => {
@@ -155,17 +223,112 @@ export default function Header() {
       {/* Right Side */}
       <div className="flex items-center space-x-2 sm:space-x-3">
         {/* Search */}
-        <form onSubmit={submitSearch} className="hidden md:block relative w-64 lg:w-72" role="search">
+        <form
+          onSubmit={submitSearch}
+          ref={searchFormRef}
+          className="hidden md:block relative w-64 lg:w-72"
+          role="search"
+        >
           <Search className="absolute left-3 top-2.5 size-4 text-label-tertiary stroke-[1.5]" />
           <Input
             ref={searchInputRef}
-            placeholder="Search employees... (Ctrl + K)"
-            aria-label="Search employees"
+            placeholder="Search everything… people, pages, help (Ctrl + K)"
+            aria-label="Search everything"
             value={search}
             onChange={(event) => setSearch(event.target.value)}
+            onFocus={() => setSearchOpen(true)}
             className="h-9 pl-9 rounded-[10px] bg-fill text-[13px] border-0 focus:bg-surface focus:ring-1 focus:ring-primary"
           />
+
+          {/* Global search results */}
+          {searchOpen && (
+            <div className="absolute left-0 right-0 top-11 max-h-80 overflow-y-auto rounded-[14px] border border-hairline border-separator bg-surface material-translucent apple-shadow-card z-50 p-1.5">
+              {searchLoading && searchResults.length === 0 && (
+                <div className="flex items-center gap-2 px-3 py-2.5 text-[12px] text-label-tertiary">
+                  <Loader2 className="size-3.5 animate-spin" /> Searching…
+                </div>
+              )}
+              {guideEntry && (
+                <button
+                  key="guide-entry"
+                  type="button"
+                  onClick={() => goResult(guideEntry.href)}
+                  className="w-full flex items-center gap-2.5 px-3 py-2 rounded-[10px] hover:bg-emerald-50 dark:hover:bg-emerald-900/30 text-left"
+                >
+                  <span className="flex items-center justify-center size-7 rounded-lg bg-emerald-100 dark:bg-emerald-900/50 text-emerald-700 shrink-0">
+                    <BookOpen className="size-3.5 stroke-[1.5]" />
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-[13px] font-semibold text-emerald-800 dark:text-emerald-300 truncate">
+                      {guideEntry.label}
+                    </span>
+                    <span className="block text-[11px] text-label-tertiary truncate">
+                      {guideEntry.sub}
+                    </span>
+                  </span>
+                </button>
+              )}
+              {searchResults.map((r) => {
+                const Icon =
+                  r.kind === "EMPLOYEE" ? User :
+                  r.kind === "PAGE" ? FileText :
+                  r.kind === "DEPARTMENT" ? Network :
+                  r.kind === "DESIGNATION" ? BadgeCheck :
+                  r.kind === "BRANCH" ? Building2 :
+                  r.kind === "SHIFT" ? Clock :
+                  r.kind === "LEAVE_POLICY" ? CalendarDays :
+                  BookOpen;
+                const kindLabel =
+                  r.kind === "EMPLOYEE" ? "Person" :
+                  r.kind === "PAGE" ? "Page" :
+                  r.kind === "DEPARTMENT" ? "Department" :
+                  r.kind === "DESIGNATION" ? "Designation" :
+                  r.kind === "BRANCH" ? "Branch" :
+                  r.kind === "SHIFT" ? "Shift" :
+                  r.kind === "LEAVE_POLICY" ? "Leave policy" : "Guide";
+                return (
+                  <button
+                    key={`${r.kind}-${r.href}-${r.label}`}
+                    type="button"
+                    onClick={() => goResult(r.href)}
+                    className="w-full flex items-center gap-2.5 px-3 py-2 rounded-[10px] hover:bg-fill/70 text-left"
+                  >
+                    <span className="flex items-center justify-center size-7 rounded-lg bg-primary/10 text-primary shrink-0">
+                      <Icon className="size-3.5 stroke-[1.5]" />
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block text-[13px] font-medium text-foreground truncate">
+                        {r.label}
+                      </span>
+                      <span className="block text-[11px] text-label-tertiary truncate">
+                        {r.sub || kindLabel}
+                      </span>
+                    </span>
+                  </button>
+                );
+              })}
+              {!searchLoading && searchResults.length === 0 && !guideEntry && (
+                <div className="px-3 py-2.5 text-[12px] text-label-tertiary">
+                  No matches — press Enter to search the employees directory
+                </div>
+              )}
+            </div>
+          )}
         </form>
+
+        {/* v3.26.0 — live clock-in counter → dedicated board */}
+        <Link
+          href="/workspace/attendance/live"
+          className="relative hidden sm:flex items-center gap-1.5 h-9 px-2.5 rounded-[10px] hover:bg-fill/60 text-label-secondary hover:text-foreground transition-all duration-150 active:scale-[0.98]"
+          aria-label="Live clock-in board"
+          title={`${clockinQ.data?.currentlyClockedIn ?? 0} clocked in now · ${clockinQ.data?.presentToday ?? 0} present today — click to open the board`}
+        >
+          <Clock className="size-4.5 stroke-[1.5]" />
+          <span className="text-[13px] font-semibold tabular-nums">
+            {clockinQ.isLoading ? "…" : (clockinQ.data?.currentlyClockedIn ?? 0)}
+          </span>
+          <span className="absolute -top-0.5 -right-0.5 size-2 rounded-full bg-emerald-500 animate-pulse" />
+        </Link>
 
         {/* View As User Toggle (for Managers only) */}
         {!isLoading && user?.role === "MANAGER" && (

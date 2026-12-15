@@ -6,6 +6,8 @@ import helmet from 'helmet';
 import * as Sentry from '@sentry/node';
 import { nodeProfilingIntegration } from '@sentry/profiling-node';
 import { Logger } from 'nestjs-pino';
+import { PrismaService } from './prisma/prisma.service';
+import { seedHolidaysForCompany } from './common/indian-holidays';
 
 async function bootstrap() {
   // rawBody is required for verifying Razorpay webhook signatures (HMAC over
@@ -69,6 +71,37 @@ async function bootstrap() {
     },
     credentials: true,
   });
+  // v3.25.0 — one-time-safe repair: owners created before the signup fix are
+  // ACTIVE + confirmed from boot (never "Invited", never in probation).
+  try {
+    const prisma = app.get(PrismaService);
+    await prisma.employee.updateMany({
+      where: {
+        role: 'OWNER',
+        employmentStatus: { in: ['INVITED', 'ONBOARDING'] },
+      },
+      data: { employmentStatus: 'ACTIVE' },
+    });
+    await prisma.employee.updateMany({
+      where: { role: 'OWNER', confirmationDate: null },
+      data: { confirmationDate: new Date(), probationMonths: 0 },
+    });
+
+    // v3.26.0 — every organisation deserves a usable holiday calendar:
+    // seed the common Indian list for companies that have no holidays yet
+    // (idempotent; fire-and-forget so boot is never blocked).
+    const holidayless = await prisma.company.findMany({
+      where: { holidays: { none: {} } },
+      select: { id: true },
+      take: 20,
+    });
+    for (const co of holidayless) {
+      seedHolidaysForCompany(prisma, co.id).catch(() => {});
+    }
+  } catch {
+    // Never block boot on the repair.
+  }
+
   await app.listen(process.env.PORT ?? 5000);
 }
 void bootstrap();

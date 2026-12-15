@@ -16,8 +16,10 @@ import {
   Landmark,
   AlertTriangle,
   RefreshCw,
+  HardDrive,
 } from "lucide-react";
 import { platformApi } from "@/lib/platform-api";
+import PlatformStorageCard from "./PlatformStorageCard";
 import { useToast } from "@/components/ToastProvider";
 
 interface SystemConfig {
@@ -55,6 +57,7 @@ const TABS = [
   { key: "gst", label: "GST & Invoicing", icon: FileText },
   { key: "access", label: "Access & Domains", icon: ShieldCheck },
   { key: "email", label: "Platform Email", icon: Mail },
+  { key: "storage", label: "File Storage", icon: HardDrive },
 ] as const;
 
 
@@ -620,6 +623,9 @@ export default function PlatformSettingsPage() {
 
       {/* Platform Email tab */}
       {activeTab === "email" && <PlatformEmailCard />}
+
+      {/* v3.27.0 — File storage tab (on-server vs external) */}
+      {activeTab === "storage" && <PlatformStorageCard />}
 
       {/* Sticky save bar */}
       {hasChanges && (

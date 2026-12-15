@@ -68,6 +68,7 @@ export interface SheetParse {
 export interface ColumnMapping {
   firstName: string;
   lastName: string;
+  fullName: string; // v3.28.0 — auto-split into first/last name
   email: string;
   phone: string;
   department: string;
@@ -95,6 +96,7 @@ export interface SystemFieldDef {
 export const SYSTEM_FIELDS: SystemFieldDef[] = [
   { key: "firstName", label: "First Name", required: true, aliases: ["firstname", "fname", "givenname"] },
   { key: "lastName", label: "Last Name", required: true, aliases: ["lastname", "lname", "surname"] },
+  { key: "fullName", label: "Full Name (auto-split)", required: false, aliases: ["fullname", "name", "employeename", "staffname", "candidateName"] },
   { key: "email", label: "Email", required: false, aliases: ["email", "emailaddress", "workemail", "mail"] },
   { key: "phone", label: "Phone", required: false, aliases: ["phone", "phonenumber", "mobile", "contact", "cell"] },
   { key: "department", label: "Department", required: false, aliases: ["department", "dept", "division"] },
@@ -252,6 +254,50 @@ function normalizeRole(raw: string): string {
   return "EMPLOYEE";
 }
 
+/**
+ * v3.28.0 — smart full-name splitter used when the CSV carries a single
+ * "Full Name" column instead of First/Last.
+ *
+ * Handles the real-world mess:
+ *  • honorifics and suffixes are stripped (Mr./Mrs./Dr./Er./Prof./Jr./Sr./III…)
+ *  • "Surname, Given" comma format is recognised (the part BEFORE the comma
+ *    is the surname)
+ *  • "Amit Kumar Sharma" → first "Amit", last "Kumar Sharma" (everything
+ *    after the first token becomes the last name — the convention Indian
+ *    payroll files follow)
+ *  • single-word names keep the word as the first name
+ */
+export function splitFullName(raw: string): { firstName: string; lastName: string } {
+  let value = (raw ?? "").toString().trim().replace(/\s+/g, " ");
+  if (!value) return { firstName: "", lastName: "" };
+
+  const HONORIFICS = new Set([
+    "mr", "mr.", "mrs", "mrs.", "ms", "ms.", "miss", "dr", "dr.", "er", "er.",
+    "prof", "prof.", "rev", "shri", "smt", "smt.", "md", "esq",
+  ]);
+  const SUFFIXES = new Set(["jr", "jr.", "sr", "sr.", "ii", "iii", "iv", "phd", "ph.d"]);
+
+  // "Sharma, Amit Kumar" → surname before the comma
+  if (value.includes(",")) {
+    const [before, after] = value.split(",");
+    const firstPart = (after ?? "").trim();
+    const lastPart = (before ?? "").trim();
+    if (firstPart && lastPart) {
+      const f = firstPart.split(" ").filter(Boolean);
+      return { firstName: f[0] ?? "", lastName: [f.slice(1).join(" "), lastPart].filter(Boolean).join(" ") };
+    }
+  }
+
+  let tokens = value.split(" ").filter(Boolean);
+  // strip leading honorifics
+  while (tokens.length > 1 && HONORIFICS.has(tokens[0].toLowerCase())) tokens = tokens.slice(1);
+  // strip trailing suffixes
+  while (tokens.length > 1 && SUFFIXES.has(tokens[tokens.length - 1].toLowerCase().replace(/\./g, ""))) tokens = tokens.slice(0, -1);
+  if (tokens.length === 0) return { firstName: "", lastName: "" };
+  if (tokens.length === 1) return { firstName: tokens[0], lastName: "" };
+  return { firstName: tokens[0], lastName: tokens.slice(1).join(" ") };
+}
+
 function buildRow(
   displayRow: Record<string, string>,
   rawRow: Record<string, string>,
@@ -262,15 +308,26 @@ function buildRow(
   let firstName = mapCell(displayRow, mapping.firstName);
   let lastName = mapCell(displayRow, mapping.lastName);
 
+  // v3.28.0 — mapped "Full Name" column: smart split into first/last.
+  // Explicit First/Last columns win when they carry values; the split only
+  // fills what is missing.
+  const fullNameValue = mapping.fullName ? mapCell(displayRow, mapping.fullName) : "";
+  if (fullNameValue && (!firstName || !lastName)) {
+    const split = splitFullName(fullNameValue);
+    if (!firstName) firstName = split.firstName;
+    if (!lastName) lastName = split.lastName;
+  }
+
   // Fallback when a full name is provided under a Name / Full Name column
+  // that the mapper did not pick up (same smart splitter)
   if (!firstName && !lastName) {
     for (const [key, val] of Object.entries(displayRow)) {
       const normalized = normalizeKey(key);
       const value = (val ?? "").toString().trim();
       if (value && ["name", "fullname", "employeename"].includes(normalized)) {
-        const parts = value.split(" ").filter(Boolean);
-        firstName = parts[0] || "";
-        lastName = parts.slice(1).join(" ") || "";
+        const split = splitFullName(value);
+        firstName = split.firstName;
+        lastName = split.lastName;
         break;
       }
     }
@@ -427,9 +484,18 @@ function isUsableColumn(header: string): boolean {
  * records with validation. The raw columns/cells are returned alongside the
  * auto-mapped rows so the modal's column-mapping step can re-map live.
  */
-export async function parseEmployeeFile(file: File): Promise<ParseResult> {
+export async function parseEmployeeFile(
+  file: File,
+  opts?: { headerRowIndex?: number },
+): Promise<ParseResult> {
   const data = await file.arrayBuffer();
   const workbook = XLSX.read(data, { type: "array" });
+
+  // v3.28.0 — the user picks which row holds the headers (some exports carry
+  // title/meta rows above the real header). sheet_to_json's `range` option
+  // starts reading headers from that 0-based row, skipping everything above.
+  const headerRow = opts?.headerRowIndex ?? 0;
+  const parseRange = headerRow > 0 ? headerRow : undefined;
 
   // v3.24.0 — read EVERY sheet: branch-wise workbooks carry one sheet per
   // branch. The first sheet still populates the top-level fields for
@@ -441,23 +507,67 @@ export async function parseEmployeeFile(file: File): Promise<ParseResult> {
 
   const seenEmails = new Set<string>();
   const sheets: SheetParse[] = [];
+  // Grid readers: header:1 returns an array-of-arrays so we can slice rows in
+  // JS (v3.28.0 — deterministic header-row selection, no sheet_to_json range
+  // semantics). Two passes: formatted values for display, raw values (Excel
+  // serials preserved) for the joining-date resolver.
+  const readGrid = (worksheet: any, raw: boolean): string[][] =>
+    (XLSX.utils.sheet_to_json(worksheet, { header: 1, defval: "", raw }) as any[][]).map(
+      (cells) => (cells ?? []).map((c) => (c === null || c === undefined ? "" : String(c)))
+    );
+
+  /** Grid rows → row objects keyed by the CHOSEN header row's cells. */
+  const rowsFromGrid = (
+    grid: string[][],
+    headerIdx: number
+  ): { displayRows: Record<string, string>[]; columns: string[] } => {
+    const headerCells = (grid[headerIdx] ?? []).map((c) => c.trim());
+    const columns: string[] = [];
+    const seenCols = new Set<string>();
+    headerCells.forEach((h) => {
+      if (!seenCols.has(h)) {
+        seenCols.add(h);
+        if (isUsableColumn(h)) columns.push(h);
+      }
+    });
+    const width = headerCells.length;
+    const displayRows: Record<string, string>[] = [];
+    for (let i = headerIdx + 1; i < grid.length; i++) {
+      const cells = grid[i] ?? [];
+      // skip fully empty rows (title/blank separators below the header)
+      if (cells.every((c) => !c.trim())) continue;
+      const row: Record<string, string> = {};
+      for (let c = 0; c < width; c++) {
+        const key = headerCells[c] || `__EMPTY_${c}`;
+        row[key] = cells[c] ?? "";
+      }
+      displayRows.push(row);
+    }
+    return { displayRows, columns };
+  };
+
   for (const sheetName of workbook.SheetNames) {
     const worksheet = workbook.Sheets[sheetName];
     if (!worksheet) continue;
-    const sheetDisplay = (XLSX.utils.sheet_to_json(worksheet, { defval: "", raw: false }) as Record<string, any>[]).map(stringifyRow);
-    const sheetRaw = (XLSX.utils.sheet_to_json(worksheet, { defval: "", raw: true }) as Record<string, any>[]).map(stringifyRow);
+    const displayGrid = readGrid(worksheet, false);
+    const rawGrid = readGrid(worksheet, true);
+    const { displayRows: sheetDisplay, columns: sheetColumns } = rowsFromGrid(displayGrid, headerRow);
+    // raw grid aligned by the same row positions: rebuild with the SAME
+    // slicing logic so rawCellValues[i] matches displayRows[i]
+    const rawHeader = (rawGrid[headerRow] ?? []).map((c) => c.trim());
+    const rawWidth = Math.max(rawHeader.length, 1);
+    const sheetRaw: Record<string, string>[] = [];
+    for (let i = headerRow + 1; i < rawGrid.length; i++) {
+      const cells = rawGrid[i] ?? [];
+      if (cells.every((c) => !String(c).trim())) continue;
+      const row: Record<string, string> = {};
+      for (let c = 0; c < rawWidth; c++) {
+        row[rawHeader[c] || `__EMPTY_${c}`] = String(cells[c] ?? "");
+      }
+      sheetRaw.push(row);
+    }
     if (sheetDisplay.length === 0) continue;
 
-    const sheetColumns: string[] = [];
-    const seenCols = new Set<string>();
-    for (const row of sheetDisplay) {
-      for (const key of Object.keys(row)) {
-        if (!seenCols.has(key)) {
-          seenCols.add(key);
-          if (isUsableColumn(key)) sheetColumns.push(key);
-        }
-      }
-    }
     const sheetMapping = autoDetectMapping(sheetColumns);
     const built = buildRows(sheetDisplay, sheetRaw, sheetMapping, seenEmails);
     built.rows.forEach((r) => {
@@ -476,35 +586,31 @@ export async function parseEmployeeFile(file: File): Promise<ParseResult> {
   }
 
   const worksheet = workbook.Sheets[firstSheetName];
-  // Formatted values (what the user sees) and raw values (Excel serials
-  // preserved for the joining-date resolver)
-  const displayRaw: Record<string, any>[] = XLSX.utils.sheet_to_json(worksheet, {
-    defval: "",
-    raw: false,
-  });
-  const rawValues: Record<string, any>[] = XLSX.utils.sheet_to_json(worksheet, {
-    defval: "",
-    raw: true,
-  });
+  const firstDisplayGrid = readGrid(worksheet, false);
+  const firstRawGrid = readGrid(worksheet, true);
+  const firstParsed = rowsFromGrid(firstDisplayGrid, headerRow);
+  const displayRows = firstParsed.displayRows;
 
-  const displayRows = displayRaw.map(stringifyRow);
-  const rawCellValues = rawValues.map(stringifyRow);
+  // raw grid aligned to the same kept rows (skip empty rows identically)
+  const rawHeaderFirst = (firstRawGrid[headerRow] ?? []).map((c) => c.trim());
+  const rawWidthFirst = Math.max(rawHeaderFirst.length, 1);
+  const rawCellValues: Record<string, string>[] = [];
+  for (let i = headerRow + 1; i < firstRawGrid.length; i++) {
+    const cells = firstRawGrid[i] ?? [];
+    if (cells.every((c) => !String(c).trim())) continue;
+    const row: Record<string, string> = {};
+    for (let c = 0; c < rawWidthFirst; c++) {
+      row[rawHeaderFirst[c] || `__EMPTY_${c}`] = String(cells[c] ?? "");
+    }
+    rawCellValues.push(row);
+  }
 
   if (!displayRows || displayRows.length === 0) {
     throw new Error("The uploaded file is empty or has no data rows.");
   }
 
-  // File columns in file order (union across rows; blank headers excluded)
-  const columns: string[] = [];
-  const seenColumns = new Set<string>();
-  for (const row of displayRows) {
-    for (const key of Object.keys(row)) {
-      if (!seenColumns.has(key)) {
-        seenColumns.add(key);
-        if (isUsableColumn(key)) columns.push(key);
-      }
-    }
-  }
+  // File columns in file order (from the chosen header row; blank excluded)
+  const columns = firstParsed.columns;
 
   const autoMapping = autoDetectMapping(columns);
   const { rows, validCount, invalidCount } = buildRows(

@@ -11,6 +11,8 @@ import { PlatformSettingsService } from '../settings/platform-settings.service';
 import { CreatePlanDto } from './dto/create-plan.dto';
 import { UpdatePlanDto } from './dto/update-plan.dto';
 import { UpdateEntitlementsDto } from './dto/update-entitlements.dto';
+import { LEGACY_MODULE_ALIASES } from './module-registry';
+import { ModuleEntitlementGuard } from './guards/module-entitlement.guard';
 import { AssignSubscriptionDto } from './dto/assign-subscription.dto';
 import {
   KNOWN_PLAN_MODULE_KEYS,
@@ -155,6 +157,7 @@ export class PlatformSubscriptionService implements OnModuleInit {
   constructor(
     private prisma: PrismaService,
     private settings: PlatformSettingsService,
+    private moduleGuard: ModuleEntitlementGuard,
   ) {}
 
   async onModuleInit() {
@@ -621,22 +624,47 @@ export class PlatformSubscriptionService implements OnModuleInit {
       );
     }
 
+    // v3.28.0 fix: persist EVERY key in its canonical spelling. The matrix
+    // editor reads/writes canonical registry keys ('messages'), while older
+    // rows were saved as route keys ('messaging'). Mixed spellings made the
+    // console display "off" while the entitlement stayed on, and a toggle
+    // could silently write a contradictory second row. Canonicalize here,
+    // drop the stale legacy-spelled duplicate, then flush the guard cache so
+    // restrictions apply immediately (both UI and API level).
+    const writtenKeys = new Set<string>();
     for (const ent of dto.entitlements) {
+      const raw = (ent.moduleKey ?? '').trim().toLowerCase();
+      if (!raw) continue;
+      const canonical = LEGACY_MODULE_ALIASES[raw] ?? raw;
       await this.prisma.planEntitlement.upsert({
         where: {
           planId_moduleKey: {
             planId,
-            moduleKey: ent.moduleKey.toLowerCase(),
+            moduleKey: canonical,
           },
         },
         update: { isEnabled: ent.isEnabled },
         create: {
           planId,
-          moduleKey: ent.moduleKey.toLowerCase(),
+          moduleKey: canonical,
           isEnabled: ent.isEnabled,
         },
       });
+      writtenKeys.add(canonical);
     }
+    // Remove legacy-spelled rows that now duplicate a canonical one.
+    for (const [legacy, canonical] of Object.entries(LEGACY_MODULE_ALIASES)) {
+      if (!writtenKeys.has(canonical)) continue;
+      try {
+        await this.prisma.planEntitlement.deleteMany({
+          where: { planId, moduleKey: legacy },
+        });
+      } catch {
+        // cleanup is best-effort; the resolver prefers canonical rows anyway
+      }
+    }
+    // Restrictions take effect immediately — clear per-company guard caches.
+    this.moduleGuard.invalidate();
 
     if (actorId && actorEmail) {
       this.prisma.platformAuditLog

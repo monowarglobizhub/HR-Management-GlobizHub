@@ -84,4 +84,26 @@ export class PlatformSettingsController {
     }
     return this.settingsService.testPlatformSmtp(body.to.trim());
   }
+
+  // ── v3.27.0: File storage console (on-server vs external) ───────────────
+  @Get('storage')
+  @PlatformRoles('SUPER_ADMIN')
+  async getStorage() {
+    return this.settingsService.getStorageSettings();
+  }
+
+  @Put('storage')
+  @PlatformRoles('SUPER_ADMIN')
+  async updateStorage(@Body() body: any, @CurrentPlatformUser() user?: any) {
+    return this.settingsService.updateStorageSettings(
+      body,
+      user?.id || 'super-admin',
+    );
+  }
+
+  @Post('storage/test')
+  @PlatformRoles('SUPER_ADMIN')
+  async testStorage(@Body() body: any) {
+    return this.settingsService.testStorageSettings(body);
+  }
 }

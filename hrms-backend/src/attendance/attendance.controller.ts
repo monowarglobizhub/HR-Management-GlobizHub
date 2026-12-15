@@ -85,6 +85,12 @@ export class AttendanceController {
     );
   }
 
+  // v3.26.0 — navbar clock-in badge (any signed-in member can read counts)
+  @Get('clockin-count')
+  async getClockInCount(@Request() req) {
+    return this.attendanceService.getClockInCount(req.user.companyId);
+  }
+
   // S-05: Attendance admin-stats guarded — only Admins / HR / Managers with attendance.manage
   @Get('admin-stats')
   @RequirePermissions('attendance.manage')

@@ -22,6 +22,49 @@ export class OrganizationService {
     private settings: PlatformSettingsService,
   ) {}
 
+  // v3.25.0 — setup checklist counts powering the getting-started guide.
+  async setupProgress(companyId: string) {
+    const [
+      departments,
+      designations,
+      branches,
+      shifts,
+      leavePolicies,
+      totalEmployees,
+      activeEmployees,
+      invitedEmployees,
+      company,
+    ] = await Promise.all([
+      this.prisma.department.count({ where: { companyId } }),
+      this.prisma.designation.count({ where: { companyId } }),
+      this.prisma.branch.count({ where: { companyId } }),
+      this.prisma.shift.count({ where: { companyId } }),
+      this.prisma.leavePolicy.count({ where: { companyId } }),
+      this.prisma.employee.count({ where: { companyId } }),
+      this.prisma.employee.count({
+        where: { companyId, employmentStatus: 'ACTIVE' },
+      }),
+      this.prisma.employee.count({
+        where: { companyId, employmentStatus: 'INVITED' },
+      }),
+      this.prisma.company.findUnique({
+        where: { id: companyId },
+        select: { onboardingCompleted: true },
+      }),
+    ]);
+    return {
+      departments,
+      designations,
+      branches,
+      shifts,
+      leavePolicies,
+      totalEmployees,
+      activeEmployees,
+      invitedEmployees,
+      onboardingCompleted: !!company?.onboardingCompleted,
+    };
+  }
+
   // ==========================================
   // BRANCHES
   // ==========================================

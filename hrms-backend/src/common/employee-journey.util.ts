@@ -10,6 +10,7 @@
  *  combine both.
  */
 export interface JourneyInput {
+  role?: string | null;
   employmentStatus?: string | null;
   joiningDate?: Date | null;
   probationMonths?: number | null;
@@ -32,7 +33,10 @@ export function journeyOf(e: JourneyInput, now: Date = new Date()): JourneyInfo 
     : null;
   const confirmedExplicitly = !!e.confirmationDate;
   const windowElapsed = !!probationEndDate && probationEndDate.getTime() <= now.getTime();
-  const confirmed = confirmedExplicitly || windowElapsed;
+  // v3.25.0 — owners/platform admins are confirmed from day one; probation
+  // is an employment-stage concept for staff, not for the account owner.
+  const isOwnerRole = e.role === 'OWNER' || e.role === 'SUPER_ADMIN';
+  const confirmed = isOwnerRole || confirmedExplicitly || windowElapsed;
   const monthsSinceJoining = joining
     ? (now.getFullYear() - joining.getFullYear()) * 12 +
       (now.getMonth() - joining.getMonth())

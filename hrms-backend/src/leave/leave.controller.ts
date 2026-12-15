@@ -258,6 +258,17 @@ export class LeaveController {
     return this.leaveService.updateHoliday(req.user.companyId, id, body, req.user.sub);
   }
 
+  // v3.26.0 — one-click sync of the common Indian holiday list (full year)
+  @Post('holidays/sync-public')
+  @RequirePermissions('leave.manage')
+  async syncPublicHolidays(@Request() req, @Body() body: any) {
+    return this.leaveService.syncPublicHolidays(
+      req.user.companyId,
+      body?.year,
+      body?.branchId ?? null,
+    );
+  }
+
   @Post('holidays/import')
   @RequirePermissions('leave.manage')
   async importHolidays(@Request() req, @Body() body: any) {

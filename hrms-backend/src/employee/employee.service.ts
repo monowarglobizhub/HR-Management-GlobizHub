@@ -1,6 +1,7 @@
 import {
   Injectable,
   ConflictException,
+  ForbiddenException,
   NotFoundException,
   BadRequestException,
 } from '@nestjs/common';
@@ -749,6 +750,30 @@ export class EmployeeService {
     return result;
   }
 
+  // v3.26.0 — true when `employeeId` sits strictly below `managerId` in the
+  // reporting hierarchy (any depth). Walks UP the manager chain from the
+  // target until it reaches the manager (→ true), the root (→ false) or a
+  // cross-company/cyclic link (→ false). Bounded to 30 hops as a safety net.
+  private async isInReportingSubtree(
+    companyId: string,
+    managerId: string,
+    employeeId: string,
+  ): Promise<boolean> {
+    let cursor: string = employeeId;
+    for (let depth = 0; depth < 30; depth++) {
+      const row = await this.prisma.employee.findUnique({
+        where: { id: cursor },
+        select: { reportingManagerId: true, companyId: true },
+      });
+      if (!row || row.companyId !== companyId) return false;
+      const mgr = row.reportingManagerId;
+      if (!mgr) return false;
+      if (mgr === managerId) return true;
+      cursor = mgr;
+    }
+    return false;
+  }
+
   async updateEmployee(
     companyId: string,
     employeeId: string,
@@ -761,6 +786,30 @@ export class EmployeeService {
 
     if (!employee) {
       throw new NotFoundException('Employee not found in your workspace');
+    }
+
+    // v3.25.0 — Date-of-Joining permission matrix: the workspace owner (and
+    // platform admins) may set the DOJ of anyone, including their own record;
+    // HR may set it for everyone EXCEPT themselves; any other role cannot
+    // change this statutory date.
+    if (dto.joiningDate !== undefined && dto.joiningDate !== null && dto.joiningDate !== '' && actorId) {
+      const actor = await this.prisma.employee.findUnique({
+        where: { id: actorId },
+        select: { role: true },
+      });
+      const isOwner =
+        actor?.role === 'OWNER' || actor?.role === 'SUPER_ADMIN';
+      // v3.26.0 — HR may only set the DOJ of employees BELOW them in the
+      // reporting hierarchy (any depth), never their own record.
+      const isHrEditingSubordinate =
+        actor?.role === 'HR_HEAD' &&
+        actorId !== employeeId &&
+        (await this.isInReportingSubtree(companyId, actorId, employeeId));
+      if (!isOwner && !isHrEditingSubordinate) {
+        throw new ForbiddenException(
+          'Date of Joining is managed by the owner and by HR only for employees below them in the reporting hierarchy — and never for their own record.',
+        );
+      }
     }
 
     const isDepartmentChanging =
@@ -828,11 +877,23 @@ export class EmployeeService {
       'skillUpgradeRequestDate',
       // v3.23.0 — journey: confirmation clears on '' / null
       'confirmationDate',
+      // v3.25.0 — DOJ handled separately below: '' / null must NOT clear the
+      // date (empty means "no change").
     ]) {
       if ((restDto as any)[f] !== undefined) {
         (restDto as any)[f] = (restDto as any)[f]
           ? new Date((restDto as any)[f])
           : null;
+      }
+    }
+    // v3.25.0 — DOJ: an empty string means "no change" (never null it out);
+    // a real value becomes a proper Date for Prisma.
+    if ((restDto as any).joiningDate !== undefined) {
+      const rawJoining = (restDto as any).joiningDate;
+      if (!rawJoining) {
+        delete (restDto as any).joiningDate;
+      } else {
+        (restDto as any).joiningDate = new Date(rawJoining);
       }
     }
     const encryptedData = encryptPayload(restDto);
@@ -853,6 +914,23 @@ export class EmployeeService {
         isFieldStaff: true,
       },
     });
+
+    // v3.25.0 — audit trail for DOJ changes (statutory field)
+    if (
+      (dto as any).joiningDate !== undefined &&
+      (restDto as any).joiningDate instanceof Date &&
+      String((restDto as any).joiningDate) !== String(employee.joiningDate || '')
+    ) {
+      await this.auditService.logAction(
+        companyId,
+        actorId || null,
+        'UPDATE',
+        'Employee',
+        employeeId,
+        { joiningDate: employee.joiningDate },
+        { joiningDate: (restDto as any).joiningDate },
+      );
+    }
 
     if (isDepartmentChanging) {
       await this.auditService.logAction(

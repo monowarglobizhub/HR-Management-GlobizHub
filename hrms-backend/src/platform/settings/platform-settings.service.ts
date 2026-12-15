@@ -1,9 +1,11 @@
 import {
+  BadRequestException,
   Injectable,
   Logger,
   OnModuleInit,
 } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
+import { S3Service } from '../../s3/s3.service';
 import { SmtpService } from '../../email/smtp.service';
 
 /**
@@ -58,6 +60,7 @@ export class PlatformSettingsService implements OnModuleInit {
   constructor(
     private prisma: PrismaService,
     private smtp: SmtpService,
+    private s3: S3Service,
   ) {}
 
   async onModuleInit() {
@@ -341,5 +344,106 @@ export class PlatformSettingsService implements OnModuleInit {
       html: '<p>Your GlobizHR platform SMTP configuration works. Platform-level emails (registration OTP, password resets, employee invites, billing notices) will be delivered from this server.</p>',
     });
     return r;
+  }
+
+
+  // ── v3.27.0: File storage (on-server vs external S3-compatible) ─────────
+  /** Current storage configuration (secrets masked for the console). */
+  async getStorageSettings() {
+    const row = await this.prisma.storageSettings.findFirst();
+    if (!row) {
+      return {
+        mode: 'LOCAL',
+        endpoint: '',
+        region: 'ap-south-1',
+        bucket: '',
+        accessKeyId: '',
+        hasSecret: false,
+        publicBaseUrl: '',
+        forcePathStyle: true,
+        updatedAt: null,
+      };
+    }
+    return {
+      mode: row.mode,
+      endpoint: row.endpoint || '',
+      region: row.region || 'ap-south-1',
+      bucket: row.bucket || '',
+      accessKeyId: row.accessKeyId || '',
+      hasSecret: !!row.secretAccessKey,
+      publicBaseUrl: row.publicBaseUrl || '',
+      forcePathStyle: row.forcePathStyle,
+      updatedAt: row.updatedAt,
+    };
+  }
+
+  async updateStorageSettings(
+    body: any,
+    updatedBy: string,
+  ) {
+    const mode = body.mode === 'EXTERNAL' ? 'EXTERNAL' : 'LOCAL';
+    const data: any = {
+      mode,
+      endpoint: body.endpoint || null,
+      region: body.region || 'ap-south-1',
+      bucket: body.bucket || null,
+      accessKeyId: body.accessKeyId || null,
+      // Empty secret = keep the stored one (console never echoes secrets)
+      secretAccessKey: body.secretAccessKey || undefined,
+      publicBaseUrl: body.publicBaseUrl || null,
+      forcePathStyle: body.forcePathStyle !== false,
+      updatedBy,
+    };
+    if (mode === 'EXTERNAL' && (!data.bucket || !data.accessKeyId || !data.secretAccessKey)) {
+      throw new BadRequestException(
+        'External storage needs at least a bucket, an access key and a secret key.',
+      );
+    }
+    const existing = await this.prisma.storageSettings.findFirst();
+    const row = existing
+      ? await this.prisma.storageSettings.update({
+          where: { id: existing.id },
+          data: { ...data, secretAccessKey: data.secretAccessKey ?? existing.secretAccessKey },
+        })
+      : await this.prisma.storageSettings.create({
+          data: { ...data, secretAccessKey: data.secretAccessKey ?? null },
+        });
+    return this.getStorageSettings().then((r) => ({
+      ...r,
+      savedAt: row.updatedAt,
+      message: `Storage mode set to ${mode === 'EXTERNAL' ? 'external S3-compatible storage' : 'on-server storage'}. New uploads use it immediately.`,
+    }));
+  }
+
+  /** Probe the external store with a tiny round-trip object. */
+  async testStorageSettings(body: any) {
+    const mode = body?.mode === 'EXTERNAL' ? 'EXTERNAL' : 'LOCAL';
+    if (mode === 'LOCAL') {
+      return { ok: true, message: 'On-server storage is always available (files served from /uploads).' };
+    }
+    if (!body?.bucket || !body?.accessKeyId || (!body?.secretAccessKey && !body?.hasSecret)) {
+      return { ok: false, message: 'Bucket, access key and secret key are required.' };
+    }
+    try {
+      const { S3Client, PutObjectCommand, DeleteObjectCommand } = require('@aws-sdk/client-s3');
+      const secret = body.secretAccessKey || body.storedSecret;
+      const client = new S3Client({
+        region: body.region || 'ap-south-1',
+        credentials: { accessKeyId: body.accessKeyId, secretAccessKey: secret },
+        endpoint: body.endpoint || undefined,
+        forcePathStyle: body.forcePathStyle !== false,
+      });
+      const key = `__globizhr_connection_test_${Date.now()}.txt`;
+      await client.send(new PutObjectCommand({
+        Bucket: body.bucket,
+        Key: key,
+        Body: Buffer.from('GlobizHR storage connection test'),
+        ContentType: 'text/plain',
+      }));
+      await client.send(new DeleteObjectCommand({ Bucket: body.bucket, Key: key }));
+      return { ok: true, message: `Connected to "${body.bucket}" — read/write verified.` };
+    } catch (error: any) {
+      return { ok: false, message: error?.message || 'Connection failed' };
+    }
   }
 }

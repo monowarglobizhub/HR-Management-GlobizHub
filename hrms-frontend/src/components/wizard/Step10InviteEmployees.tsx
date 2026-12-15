@@ -239,7 +239,7 @@ export default function Step10InviteEmployees() {
         // Onboarding is done — clear the persisted wizard state.
         resetForm();
         // Clean redirect to initialize all authentication context & dashboard state
-        window.location.href = "/workspace/dashboard";
+        window.location.href = "/workspace/dashboard?welcome=1";
       } else {
         // Legacy single-shot registration (full payload creates everything)
         const response = await api.post(`/auth/register`, finalPayload);
@@ -248,7 +248,7 @@ export default function Step10InviteEmployees() {
         localStorage.setItem("hrms_token", response.data.access_token);
 
         // Clean redirect to initialize all authentication context & dashboard state
-        window.location.href = "/workspace/dashboard";
+        window.location.href = "/workspace/dashboard?welcome=1";
       }
     } catch (error: any) {
       console.error("Registration failed:", error.response?.data || error.message);

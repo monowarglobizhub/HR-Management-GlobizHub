@@ -11,6 +11,7 @@ import {
   Logger,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
+import { seedHolidaysForCompany } from '../common/indian-holidays';
 import { JwtService } from '@nestjs/jwt';
 import * as bcrypt from 'bcrypt';
 import { RegisterWizardDto } from './dto/register-wizard.dto';
@@ -366,6 +367,12 @@ export class AuthService {
             phone: dto.adminPhone,
             password: hashedPassword, // <-- Changed from passwordHash to password
             role: 'OWNER',
+            // v3.25.0 — the registering owner is ACTIVE from day one: never
+            // "Invited", never in probation (owner confirms themselves).
+            employmentStatus: 'ACTIVE',
+            joiningDate: new Date(),
+            confirmationDate: new Date(),
+            probationMonths: 0,
             employeeCode: generatedEmployeeCode,
           },
         },
@@ -486,6 +493,10 @@ export class AuthService {
     });
 
     const newAdmin = company.employees[0];
+
+    // v3.26.0 — seed the common Indian holiday list for the new workspace
+    // (full year from the public API; core national days offline)
+    seedHolidaysForCompany(this.prisma, company.id).catch(() => {});
 
     // BRANCH IS THE ROOT — link every wizard-created department to the HQ
     // branch so the org tree hangs off branches everywhere
@@ -732,6 +743,12 @@ export class AuthService {
             phone: dto.adminPhone || null,
             password: hashedPassword,
             role: 'OWNER',
+            // v3.25.0 — the registering owner is ACTIVE from day one: never
+            // "Invited", never in probation (owner confirms themselves).
+            employmentStatus: 'ACTIVE',
+            joiningDate: new Date(),
+            confirmationDate: new Date(),
+            probationMonths: 0,
             employeeCode: generatedEmployeeCode,
           },
         },
@@ -807,6 +824,20 @@ export class AuthService {
       include: { employees: { where: { id: employeeId }, select: { id: true, role: true } } },
     });
     if (!company) throw new NotFoundException('Company not found');
+    // v3.25.0 — activate the registering owner: ACTIVE + confirmed (never
+    // Invited / probation), also repairing owners created before v3.25.0.
+    await this.prisma.employee.updateMany({
+      where: {
+        companyId,
+        role: 'OWNER',
+        employmentStatus: { in: ['INVITED', 'ONBOARDING'] },
+      },
+      data: { employmentStatus: 'ACTIVE' },
+    });
+    await this.prisma.employee.updateMany({
+      where: { companyId, role: 'OWNER', confirmationDate: null },
+      data: { confirmationDate: new Date(), probationMonths: 0 },
+    });
     if (!company.employees.length) {
       throw new ForbiddenException('You are not part of this organization');
     }
@@ -1056,6 +1087,10 @@ export class AuthService {
       companyId,
       role: actorRole,
     };
+
+    // v3.26.0 — seed the common Indian holiday list when the workspace
+    // finishes organization onboarding (idempotent — skips existing dates)
+    seedHolidaysForCompany(this.prisma, companyId).catch(() => {});
 
     return {
       access_token: await this.jwtService.signAsync(payload),
@@ -1461,6 +1496,11 @@ export class AuthService {
             .catch(() => {});
         }
       }
+    }
+    if (user.isActive === false) {
+      throw new UnauthorizedException(
+        'This account has been deactivated by your administrator. Contact your HR admin or the platform support.',
+      );
     }
     if (!isMatch) throw new UnauthorizedException('Invalid credentials');
 

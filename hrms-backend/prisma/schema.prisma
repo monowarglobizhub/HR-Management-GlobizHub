@@ -230,6 +230,8 @@ model Employee {
   email       String?      @unique
   phone       String?
   password    String // Hashed
+  // v3.28.0 — platform super-admin can deactivate a user; login refuses
+  isActive    Boolean      @default(true)
   role        EmployeeRole @default(EMPLOYEE)
   inviteToken String?      @unique
 
@@ -669,6 +671,24 @@ model CompanySettings {
   loanMaxTenureMonths     Int     @default(12)
   loanDefaultInterestRate Float   @default(0) // annual %
   loanAutoDeductFromPayroll Boolean @default(true)
+}
+
+// v3.27.0 — where uploaded files live (singleton row; default on-server).
+// Super admin can switch to an external S3-compatible store (AWS S3, MinIO,
+// R2…) and map its endpoint/credentials/public base URL. Upload URLs are
+// generated according to the active mode.
+model StorageSettings {
+  id             String   @id @default(uuid())
+  mode           String   @default("LOCAL") // LOCAL = on-server storage, EXTERNAL = S3-compatible
+  endpoint       String? // e.g. https://s3.ap-south-1.amazonaws.com or MinIO URL
+  region         String   @default("ap-south-1")
+  bucket         String?
+  accessKeyId    String?
+  secretAccessKey String?
+  publicBaseUrl  String? // public root for generated URLs, e.g. https://cdn.example.com
+  forcePathStyle Boolean  @default(true)
+  updatedAt      DateTime @updatedAt
+  updatedBy      String?
 }
 
 model Attendance {

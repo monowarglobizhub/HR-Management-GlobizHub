@@ -1,6 +1,6 @@
 {
   "name": "hrms-backend-v1",
-  "version": "3.24.0",
+  "version": "3.28.0",
   "description": "",
   "author": "",
   "private": true,
@@ -123,5 +123,13 @@
     "@prisma/client",
     "bcrypt",
     "sharp"
-  ]
+  ],
+  "allowScripts": {
+    "@parcel/watcher": true,
+    "@prisma/client": true,
+    "@prisma/engines": true,
+    "@sentry/node-cpu-profiler": true,
+    "bcrypt": true,
+    "prisma": true
+  }
 }

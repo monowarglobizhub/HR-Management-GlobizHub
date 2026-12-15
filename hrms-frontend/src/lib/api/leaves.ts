@@ -60,6 +60,12 @@ export const leavesApi = {
     return res.data;
   },
 
+  // v3.26.0 — one-click sync of the common Indian holiday list (full year).
+  syncPublicHolidays: async (data: { year: number; branchId?: string }) => {
+    const res = await api.post("/leaves/holidays/sync-public", data);
+    return res.data;
+  },
+
   getHolidays: async (branchId?: string) => {
     const res = await api.get("/leaves/holidays", { params: branchId ? { branchId } : undefined });
     return res.data;

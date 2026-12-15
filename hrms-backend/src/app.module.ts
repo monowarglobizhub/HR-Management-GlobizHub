@@ -10,6 +10,7 @@ import { LeaveModule } from './leave/leave.module';
 import { SettingsModule } from './settings/settings.module';
 import { ScheduleModule } from './schedule/schedule.module'; // Local Shift Engine
 import { OrganizationModule } from './organization/organization.module';
+import { SearchModule } from './search/search.module';
 import { ServeStaticModule } from '@nestjs/serve-static';
 import { join } from 'path';
 import { PayrollModule } from './payroll/payroll.module';
@@ -86,7 +87,12 @@ import { UserModule } from './user/user.module';
       },
     }),
     ServeStaticModule.forRoot({
-      rootPath: join(__dirname, '..', 'uploads'),
+      // v3.27.0 — resolve against the process working directory so the same
+      // physical folder (hrms-backend/uploads) is served in dev (ts-node)
+      // AND production (dist/src). The old __dirname-based path pointed at
+      // dist/uploads in production, which never existed → every uploaded
+      // image (profile photos, logos, documents) 404'd after upload.
+      rootPath: join(process.cwd(), 'uploads'),
       serveRoot: '/uploads', // The URL prefix
     }),
 
@@ -108,6 +114,7 @@ import { UserModule } from './user/user.module';
     LeaveModule,
     SettingsModule,
     OrganizationModule,
+    SearchModule,
     PayrollModule,
     S3Module,
     DocumentModule,

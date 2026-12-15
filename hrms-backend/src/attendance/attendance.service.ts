@@ -2598,6 +2598,32 @@ export class AttendanceService {
   // ==========================================
   // COMPANY ATTENDANCE REGISTER & EXPORT
   // ==========================================
+  // v3.26.0 — lightweight counters for the navbar clock-in badge:
+  // presentToday = everyone who clocked in today; currentlyClockedIn = those
+  // who are still in (no check-out yet).
+  async getClockInCount(companyId: string) {
+    const settings = await this.prisma.companySettings.findUnique({
+      where: { companyId },
+      select: { timeZone: true },
+    });
+    const { startOfDay, endOfDay } = this.getTenantDayBounds(
+      settings?.timeZone || 'UTC',
+    );
+    const base = {
+      companyId,
+      date: { gte: startOfDay, lte: endOfDay },
+    };
+    const [presentToday, currentlyClockedIn] = await Promise.all([
+      this.prisma.attendance.count({
+        where: { ...base, checkInTime: { not: null } },
+      }),
+      this.prisma.attendance.count({
+        where: { ...base, checkInTime: { not: null }, checkOutTime: null },
+      }),
+    ]);
+    return { presentToday, currentlyClockedIn };
+  }
+
   async getCompanyAttendanceRecords(
     companyId: string,
     query: {

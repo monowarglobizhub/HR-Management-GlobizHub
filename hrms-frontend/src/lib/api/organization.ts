@@ -60,6 +60,11 @@ export const organizationApi = {
     const res = await api.get("/organization/branches");
     return res.data;
   },
+  // v3.25.0 — setup checklist counts for the getting-started guide
+  getSetupProgress: async () => {
+    const res = await api.get("/organization/setup-progress");
+    return res.data;
+  },
   createBranch: async (data: {
     name: string;
     address?: string;

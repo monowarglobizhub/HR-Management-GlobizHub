@@ -187,6 +187,9 @@ export default function SettingsPage() {
 
   // State for Add forms in settings
   const [isAddingBranch, setIsAddingBranch] = useState(false);
+  // v3.24.0 — "Other" mode for the company location State / City selects
+  const [stateMode, setStateMode] = useState<"list" | "other">("list");
+  const [cityMode, setCityMode] = useState<"list" | "other">("list");
   const [newBranchName, setNewBranchName] = useState("");
   // Branch-wise attendance + Branch Head configuration (new branch form)
   const [newBranch, setNewBranch] = useState<any>({
@@ -1113,11 +1116,40 @@ export default function SettingsPage() {
                       value={formData.state || ""}
                       onChange={handleChange}
                     />
+                  ) : stateMode === "other" ? (
+                    /* v3.24.0 — state not in the list: type it */
+                    <div className="space-y-1">
+                      <Input
+                        name="state"
+                        value={formData.state || ""}
+                        onChange={handleChange}
+                        placeholder="Type your state / UT"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setStateMode("list");
+                          setFormData((prev: any) => ({ ...prev, state: "", city: "" }));
+                        }}
+                        className="text-[11px] text-emerald-700 underline"
+                      >
+                        Choose from list instead
+                      </button>
+                    </div>
                   ) : (
                     <select
                       name="state"
                       value={formData.state || ""}
-                      onChange={handleStateChange}
+                      onChange={(e) => {
+                        if (e.target.value === "__OTHER__") {
+                          setStateMode("other");
+                          setFormData((prev: any) => ({ ...prev, state: "", city: "" }));
+                        } else {
+                          setCityMode("list");
+                          const state = e.target.value;
+                          setFormData((prev: any) => ({ ...prev, state, city: "" }));
+                        }
+                      }}
                       className="w-full border rounded-md p-2 text-sm bg-white"
                     >
                       <option value="">Select state</option>
@@ -1126,6 +1158,7 @@ export default function SettingsPage() {
                           {s.state}
                         </option>
                       ))}
+                      <option value="__OTHER__">Other (not listed)</option>
                     </select>
                   )}
                 </div>
@@ -1137,11 +1170,40 @@ export default function SettingsPage() {
                       value={formData.city || ""}
                       onChange={handleChange}
                     />
+                  ) : stateMode === "other" || cityMode === "other" ? (
+                    /* v3.24.0 — city not in the list (or custom state): type it */
+                    <div className="space-y-1">
+                      <Input
+                        name="city"
+                        value={formData.city || ""}
+                        onChange={handleChange}
+                        placeholder="Type your city / town"
+                      />
+                      {stateMode === "list" && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCityMode("list");
+                            setFormData((prev: any) => ({ ...prev, city: "" }));
+                          }}
+                          className="text-[11px] text-emerald-700 underline"
+                        >
+                          Choose from list instead
+                        </button>
+                      )}
+                    </div>
                   ) : (
                     <select
                       name="city"
                       value={formData.city || ""}
-                      onChange={handleChange}
+                      onChange={(e) => {
+                        if (e.target.value === "__OTHER__") {
+                          setCityMode("other");
+                          setFormData((prev: any) => ({ ...prev, city: "" }));
+                        } else {
+                          handleChange(e);
+                        }
+                      }}
                       className="w-full border rounded-md p-2 text-sm bg-white"
                     >
                       <option value="">Select city</option>
@@ -1153,6 +1215,7 @@ export default function SettingsPage() {
                           {c}
                         </option>
                       ))}
+                      <option value="__OTHER__">Other (not listed)</option>
                     </select>
                   )}
                 </div>
@@ -1263,12 +1326,22 @@ export default function SettingsPage() {
                     )}
                   </div>
                 </div>
-                <div className="rounded-lg border border-border bg-muted/30 p-3 text-xs text-muted-foreground space-y-1">
-                  <p className="font-semibold text-foreground">Recommended logo size &amp; format</p>
-                  <p>• Square 512×512 px PNG with a transparent background (crisp at print size).</p>
-                  <p>• JPG, WEBP and SVG also work; keep files under 2 MB.</p>
-                  <p>• Logos render inside a white plate on the PDF header — dark-on-transparent art reads best.</p>
-                  <p>• No logo? PDFs fall back to the organisation name only.</p>
+                <div className="rounded-lg border border-border bg-muted/30 p-3 text-xs text-muted-foreground space-y-1.5">
+                  <p className="font-semibold text-foreground">Logo size guide — where it appears</p>
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    <div className="rounded-md bg-card border border-hairline p-2">
+                      <p className="font-semibold text-foreground">Sidebar (workspace)</p>
+                      <p>• Horizontal logo, source ≥ 512×128 px — renders up to 150×32 px.</p>
+                      <p>• Collapsed rail uses the same file at 60×28 px (leave padding).</p>
+                    </div>
+                    <div className="rounded-md bg-card border border-hairline p-2">
+                      <p className="font-semibold text-foreground">PDF header (payslips &amp; letters)</p>
+                      <p>• Square 512×512 px PNG with a transparent background.</p>
+                      <p>• Renders inside a white plate — dark-on-transparent art reads best.</p>
+                    </div>
+                  </div>
+                  <p>• Formats: PNG, JPG, WEBP or SVG — keep files under 2 MB.</p>
+                  <p>• <span className="font-semibold text-foreground">Branding rule:</span> paid (premium) workspaces show their own logo in the sidebar; freemium workspaces keep the GlobizHR brand with a “Powered by GlobizHR” note. Without a logo, PDFs use the organisation name only.</p>
                 </div>
               </CardContent>
             </Card>

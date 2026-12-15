@@ -27,7 +27,12 @@ api.interceptors.request.use((config) => {
   return config;
 });
 
-// Automatically handle 401 Unauthorized (expired or invalid token)
+// Automatically handle 401 Unauthorized (expired or invalid token).
+// v3.24.1 — REVALIDATE BEFORE LOGGING OUT: infrastructure layers (edge/gateway
+// proxies, restarting backends) can answer 401 while the token is still
+// perfectly valid. Only a confirmed-invalid token ends the session now —
+// otherwise the user sees the normal error message instead of losing their
+// login mid-action (e.g. right after clicking Clock In).
 api.interceptors.response.use(
   (response) => response,
   (error) => {
@@ -35,11 +40,32 @@ api.interceptors.response.use(
       const isPlatform = window.location.pathname.startsWith("/platform-admin");
       // Do not wipe platform administration session from workspace API failures
       if (!isPlatform) {
-        localStorage.removeItem("hrms_token");
-        localStorage.removeItem("token");
-        if (!window.location.pathname.startsWith("/login")) {
-          window.location.href = "/login";
+        const token =
+          localStorage.getItem("hrms_token") || localStorage.getItem("token");
+        if (!token) {
+          if (!window.location.pathname.startsWith("/login")) {
+            window.location.href = "/login";
+          }
+          return Promise.reject(error);
         }
+        // Cheap authenticated GET with the SAME token: 200 → session is fine
+        // (transient/infra 401); 401 → the token really is dead → log out.
+        return axios
+          .get(applyGatewayRouting("/settings"), {
+            headers: { Authorization: `Bearer ${token}` },
+            timeout: 8000,
+          })
+          .then(() => Promise.reject(error))
+          .catch((reErr: any) => {
+            if (reErr?.response?.status === 401) {
+              localStorage.removeItem("hrms_token");
+              localStorage.removeItem("token");
+              if (!window.location.pathname.startsWith("/login")) {
+                window.location.href = "/login";
+              }
+            }
+            return Promise.reject(error);
+          });
       }
     }
     return Promise.reject(error);

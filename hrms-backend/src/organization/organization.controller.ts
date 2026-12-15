@@ -30,6 +30,12 @@ export class OrganizationController {
     }
   }
 
+  // v3.25.0 — setup checklist for the getting-started guide (owner/HR dashboards)
+  @Get('setup-progress')
+  async setupProgress(@Request() req) {
+    return this.organizationService.setupProgress(req.user.companyId);
+  }
+
   // --- BRANCHES ---
   @Get('branches')
   async getBranches(@Request() req) {

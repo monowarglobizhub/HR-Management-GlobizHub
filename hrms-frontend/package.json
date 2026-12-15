@@ -1,6 +1,6 @@
 {
   "name": "globiz-hr",
-  "version": "3.24.0",
+  "version": "3.28.0",
   "private": true,
   "scripts": {
     "dev": "next dev --webpack -p 3000 2>&1 | tee dev.log",
@@ -43,5 +43,9 @@
     "eslint-config-next": "16.2.12",
     "tailwindcss": "^4",
     "typescript": "^5"
+  },
+  "allowScripts": {
+    "core-js@3.51.0": true,
+    "sharp@0.34.5": true
   }
 }

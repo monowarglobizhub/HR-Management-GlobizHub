@@ -115,14 +115,34 @@ export function BulkImportEmployeesModal({
   const [statusFilter, setStatusFilter] = useState<"ALL" | "VALID" | "INVALID">("ALL");
   const [salaryBasis, setSalaryBasis] = useState<SalaryBasisOption>("GROSS");
 
+  // v3.28.0 — smarter import controls
+  // Which row holds the headers (some exports carry title/meta rows above).
+  const [uploadedFile, setUploadedFile] = useState<File | null>(null);
+  const [headerRowIndex, setHeaderRowIndex] = useState(0);
+  // Default branch for rows whose Branch cell is empty (file value wins).
+  const [defaultBranchId, setDefaultBranchId] = useState<string>("");
+  // Import scope: every valid row, or a custom selection made in the table.
+  const [selectionMode, setSelectionMode] = useState<"all" | "custom">("all");
+  const [selectedRowIdx, setSelectedRowIdx] = useState<Set<number>>(new Set());
+
   // Post-Import Result State
   const [importSummary, setImportSummary] = useState<ImportSummary | null>(null);
 
   const fileColumns = previewData?.columns ?? [];
 
-  const missingRequired = SYSTEM_FIELDS.filter(
-    (field) => field.required && !(mapping?.[field.key] ?? "")
-  );
+  // v3.28.0 — a mapped "Full Name (auto-split)" column satisfies the
+  // First/Last name requirement, so single-name-column files can import.
+  const missingRequired = SYSTEM_FIELDS.filter((field) => {
+    if (!field.required) return false;
+    if (field.key === "firstName" || field.key === "lastName") {
+      return !(
+        mapping?.fullName ||
+        mapping?.firstName ||
+        mapping?.lastName
+      );
+    }
+    return !(mapping?.[field.key] ?? "");
+  });
 
   const resetState = () => {
     setStep("upload");
@@ -133,6 +153,11 @@ export function BulkImportEmployeesModal({
     setSearchFilter("");
     setStatusFilter("ALL");
     setSalaryBasis("GROSS");
+    setUploadedFile(null);
+    setHeaderRowIndex(0);
+    setDefaultBranchId("");
+    setSelectionMode("all");
+    setSelectedRowIdx(new Set());
     setParseError(null);
     setImportSummary(null);
     setIsParsing(false);
@@ -146,12 +171,14 @@ export function BulkImportEmployeesModal({
     }
   };
 
-  const handleFileProcess = async (file: File) => {
+  const runParse = async (file: File, headerRow: number) => {
     setIsParsing(true);
     setParseError(null);
     setImportSummary(null);
     try {
-      const result = await parseEmployeeFile(file);
+      const result = await parseEmployeeFile(file, { headerRowIndex: headerRow });
+      setUploadedFile(file);
+      setHeaderRowIndex(headerRow);
       setPreviewData(result);
       setPreviewRows(result.rows);
 
@@ -260,16 +287,70 @@ export function BulkImportEmployeesModal({
     return true;
   });
 
+  // New file always restarts at the first row
+  const handleFileProcess = (file: File) => runParse(file, 0);
+
+  // v3.28.0 — re-parse with a different header row
+  const changeHeaderRow = async (rowIdx: number) => {
+    if (!uploadedFile || rowIdx === headerRowIndex) return;
+    setSelectedRowIdx(new Set());
+    setSelectionMode("all");
+    await runParse(uploadedFile, rowIdx);
+  };
+
+  // v3.28.0 — prefill the default branch from the page context (or the only
+  // branch when the org has exactly one) and resolve its name for payloads.
+  useEffect(() => {
+    if (defaultBranchId) return;
+    if (fallbackBranchName) {
+      const match = branchOptions.find(
+        (b) => b.name.toLowerCase() === fallbackBranchName.toLowerCase()
+      );
+      if (match) {
+        setDefaultBranchId(match.id);
+        return;
+      }
+    }
+    if (branchOptions.length === 1) setDefaultBranchId(branchOptions[0].id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [branchOptions, fallbackBranchName]);
+
+  const defaultBranchName =
+    branchOptions.find((b) => b.id === defaultBranchId)?.name ||
+    fallbackBranchName ||
+    null;
+
   // Client-side row warnings shown in the mapping preview: parser warnings
   // (e.g. unrecognized dates) plus the branchless-row warning when no branch
-  // is pre-selected on the page.
+  // fallback exists at all.
   const rowPreviewWarnings = (row: ParsedEmployeeRow): string[] => {
     const list = [...(row.warnings ?? [])];
-    if (!fallbackBranchName && !(row.branch ?? "").trim()) {
-      list.push("No branch in file — will import without branch");
+    if (!defaultBranchName && !(row.branch ?? "").trim()) {
+      list.push("No branch in file and no default branch chosen — will import without branch");
     }
     return list;
   };
+
+  // v3.28.0 — rows that will actually be imported (All or the custom pick)
+  const rowsToImport =
+    selectionMode === "all"
+      ? validRows
+      : validRows.filter((r) => selectedRowIdx.has(previewRows.indexOf(r)));
+
+  const toggleRowSelected = (idx: number) =>
+    setSelectedRowIdx((prev) => {
+      const next = new Set(prev);
+      if (next.has(idx)) next.delete(idx);
+      else next.add(idx);
+      return next;
+    });
+
+  const selectShownRows = () =>
+    setSelectedRowIdx(
+      new Set(displayedRows.map((r) => previewRows.indexOf(r)))
+    );
+
+  const clearRowSelection = () => setSelectedRowIdx(new Set());
 
   // v3.22: the standard template is served by the backend
   // (GET /employees/import-template — "Employees" + "Instructions" sheets);
@@ -285,12 +366,12 @@ export function BulkImportEmployeesModal({
   };
 
   const handleExecuteImport = async () => {
-    if (validRows.length === 0) return;
+    if (rowsToImport.length === 0) return;
     setIsSubmitting(true);
     setParseError(null);
 
     try {
-      const payload = validRows.map((r) => ({
+      const payload = rowsToImport.map((r) => ({
         firstName: r.firstName || undefined,
         lastName: r.lastName || undefined,
         email: r.email,
@@ -307,7 +388,7 @@ export function BulkImportEmployeesModal({
         branch:
           (r.sheetName && sheetBranch[r.sheetName]) ||
           r.branch?.trim() ||
-          fallbackBranchName ||
+          defaultBranchName ||
           undefined,
         joiningDate: r.joiningDate || undefined,
         employmentType: r.employmentType?.trim() || undefined,
@@ -456,16 +537,49 @@ export function BulkImportEmployeesModal({
                 </p>
                 <p className="text-muted-foreground mt-0.5">
                   Auto-matched from the header row — adjust any dropdown. Required fields are marked{" "}
-                  <span className="text-destructive font-bold">*</span>.{" "}
-                  {fallbackBranchName ? (
-                    <>
-                      Rows with an empty <strong>Branch</strong> cell will be assigned to{" "}
-                      <strong>{fallbackBranchName}</strong> (a branch written in the file wins).
-                    </>
-                  ) : (
-                    "Rows without a Branch value will be imported without a branch."
-                  )}
+                  <span className="text-destructive font-bold">*</span>. Choose{" "}
+                  <strong>Full Name (auto-split)</strong> for a single name column — first and
+                  last names are split for you. A branch written in the file always wins; empty
+                  Branch cells fall back to the default branch below.
                 </p>
+                <div className="mt-2 flex flex-wrap items-center gap-3">
+                  <label className="flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
+                    Header row
+                    <select
+                      value={headerRowIndex}
+                      disabled={isParsing}
+                      onChange={(e) => changeHeaderRow(Number(e.target.value))}
+                      className="rounded-md border border-border bg-card px-2 py-1 text-xs text-foreground"
+                    >
+                      <option value={0}>Row 1 (first row)</option>
+                      {[1, 2, 3, 4, 5].map((i) => (
+                        <option key={i} value={i}>
+                          Row {i + 1}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
+                    Default branch (empty Branch cells)
+                    <select
+                      value={defaultBranchId}
+                      onChange={(e) => setDefaultBranchId(e.target.value)}
+                      className="max-w-48 rounded-md border border-border bg-card px-2 py-1 text-xs text-foreground"
+                    >
+                      <option value="">— none —</option>
+                      {branchOptions.map((b) => (
+                        <option key={b.id} value={b.id}>
+                          {b.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  {isParsing && (
+                    <span className="flex items-center gap-1 text-[11px] text-muted-foreground">
+                      <Loader2 className="h-3 w-3 animate-spin" /> Re-parsing…
+                    </span>
+                  )}
+                </div>
               </div>
             </div>
 
@@ -683,11 +797,95 @@ export function BulkImportEmployeesModal({
               </div>
             </div>
 
+            {/* v3.28.0 — Import scope: everything, or a hand-picked selection */}
+            <div className="shrink-0 rounded-xl border border-border bg-muted/30 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-center gap-3 flex-wrap text-xs">
+                <span className="font-semibold text-foreground">Import scope:</span>
+                <label className="flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="radio"
+                    name="import-scope"
+                    className="accent-primary"
+                    checked={selectionMode === "all"}
+                    onChange={() => {
+                      setSelectionMode("all");
+                      setSelectedRowIdx(new Set());
+                    }}
+                  />
+                  <span>All rows ({validRows.length})</span>
+                </label>
+                <label className="flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="radio"
+                    name="import-scope"
+                    className="accent-primary"
+                    checked={selectionMode === "custom"}
+                    onChange={() => {
+                      setSelectionMode("custom");
+                      if (selectedRowIdx.size === 0) {
+                        setSelectedRowIdx(
+                          new Set(previewRows.map((_, i) => i).filter((i) => previewRows[i]?.isValid))
+                        );
+                      }
+                    }}
+                  />
+                  <span>Selected only ({rowsToImport.length})</span>
+                </label>
+                {selectionMode === "custom" && (
+                  <span className="text-[11px] text-muted-foreground">
+                    Untick rows below to exclude them
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center gap-2">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="h-7 text-xs cursor-pointer"
+                  onClick={() => {
+                    setSelectionMode("custom");
+                    selectShownRows();
+                  }}
+                >
+                  Select shown
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="h-7 text-xs cursor-pointer"
+                  onClick={() => {
+                    setSelectionMode("custom");
+                    clearRowSelection();
+                  }}
+                >
+                  Clear selection
+                </Button>
+              </div>
+            </div>
+
             {/* Scrollable Table */}
             <div className="flex-1 overflow-y-auto border border-border rounded-xl">
               <Table>
                 <TableHeader className="bg-muted/40 sticky top-0 z-10 backdrop-blur-xs">
                   <TableRow>
+                    <TableHead className="w-8 text-[11px]">
+                      <input
+                        type="checkbox"
+                        className="accent-primary"
+                        title="Select all shown valid rows"
+                        checked={
+                          displayedRows.length > 0 &&
+                          displayedRows.every(
+                            (r) =>
+                              !r.isValid ||
+                              selectedRowIdx.has(previewRows.indexOf(r))
+                          )
+                        }
+                        onChange={(e) =>
+                          e.target.checked ? selectShownRows() : clearRowSelection()
+                        }
+                      />
+                    </TableHead>
                     <TableHead className="w-12 text-[11px]">Status</TableHead>
                     <TableHead className="text-[11px]">Name</TableHead>
                     <TableHead className="text-[11px]">Email</TableHead>
@@ -701,13 +899,27 @@ export function BulkImportEmployeesModal({
                 <TableBody>
                   {displayedRows.length === 0 ? (
                     <TableRow>
-                      <TableCell colSpan={8} className="text-center py-8 text-xs text-muted-foreground">
+                      <TableCell colSpan={9} className="text-center py-8 text-xs text-muted-foreground">
                         No rows matching filter
                       </TableCell>
                     </TableRow>
                   ) : (
-                    displayedRows.map((row) => (
+                    displayedRows.map((row) => {
+                      const rowIndex = previewRows.indexOf(row);
+                      return (
                       <TableRow key={row.id} className={!row.isValid ? "bg-destructive/5" : ""}>
+                        <TableCell>
+                          <input
+                            type="checkbox"
+                            className="accent-primary"
+                            disabled={!row.isValid}
+                            title={row.isValid ? "Include this row in the import" : "Invalid rows cannot be imported"}
+                            checked={
+                              row.isValid && selectedRowIdx.has(rowIndex)
+                            }
+                            onChange={() => toggleRowSelected(rowIndex)}
+                          />
+                        </TableCell>
                         <TableCell>
                           {row.isValid ? (
                             <CheckCircle2 className="h-4 w-4 text-emerald-500" />
@@ -749,7 +961,8 @@ export function BulkImportEmployeesModal({
                           </Button>
                         </TableCell>
                       </TableRow>
-                    ))
+                      );
+                    })
                   )}
                 </TableBody>
               </Table>
@@ -885,7 +1098,7 @@ export function BulkImportEmployeesModal({
                 <Button
                   size="sm"
                   disabled={
-                    validRows.length === 0 ||
+                    rowsToImport.length === 0 ||
                     missingRequired.length > 0 ||
                     isSubmitting
                   }
@@ -895,12 +1108,14 @@ export function BulkImportEmployeesModal({
                   {isSubmitting ? (
                     <>
                       <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      Importing ({validRows.length})...
+                      Importing ({rowsToImport.length})...
                     </>
                   ) : (
                     <>
                       <UserCheck className="h-3.5 w-3.5" />
-                      Import & Invite ({validRows.length})
+                      {selectionMode === "all"
+                        ? `Import & Invite all (${rowsToImport.length})`
+                        : `Import & Invite selected (${rowsToImport.length})`}
                     </>
                   )}
                 </Button>
