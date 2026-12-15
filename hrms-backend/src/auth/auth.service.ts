@@ -11,6 +11,7 @@ import {
   Logger,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
+import { AccessGrantsService } from '../access-grants/access-grants.service';
 import { seedHolidaysForCompany } from '../common/indian-holidays';
 import { JwtService } from '@nestjs/jwt';
 import * as bcrypt from 'bcrypt';
@@ -41,6 +42,7 @@ export class AuthService {
     private settings: PlatformSettingsService,
     private limits: SubscriptionLimitsService,
     private userHub: UserService,
+    private accessGrants: AccessGrantsService,
   ) {}
 
   async checkRegistrationEmail(email: string) {
@@ -373,7 +375,9 @@ export class AuthService {
             joiningDate: new Date(),
             confirmationDate: new Date(),
             probationMonths: 0,
-            employeeCode: generatedEmployeeCode,
+            employeeCode: await this.nextUniqueEmployeeCode(
+              generatedEmployeeCode,
+            ),
           },
         },
         settings: {
@@ -621,6 +625,38 @@ export class AuthService {
    * SystemConfig; there is no separate trial). New companies start on the
    * FREE plan immediately and upgrade when ready. Idempotent.
    */
+  /**
+   * v3.32.0 — employee codes are GLOBALLY unique (Company.employeeCode
+   * unique constraint via the nested owner write). The generator above
+   * always starts at 001, so the SECOND org with the same prefix crashed
+   * the whole registration with P2002 (reproduced: ACM-GEN-001). Bump the
+   * sequence until free; hard fallback appends a random tag.
+   */
+  private async nextUniqueEmployeeCode(base: string): Promise<string> {
+    const m = base.match(/(.*?)(\d+)$/);
+    if (!m) {
+      const exists = await this.prisma.employee.findFirst({
+        where: { employeeCode: { equals: base, mode: 'insensitive' } },
+        select: { id: true },
+      });
+      if (!exists) return base;
+      return `${base}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+    }
+    const head = m[1];
+    let num = parseInt(m[2], 10);
+    const width = m[2].length;
+    for (let i = 0; i < 900; i++) {
+      const candidate = `${head}${String(num).padStart(width, '0')}`;
+      const exists = await this.prisma.employee.findFirst({
+        where: { employeeCode: { equals: candidate, mode: 'insensitive' } },
+        select: { id: true },
+      });
+      if (!exists) return candidate;
+      num++;
+    }
+    return `${base}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+  }
+
   private async provisionFreemiumSubscription(companyId: string) {
     try {
       const config = await this.settings.getConfig();
@@ -749,7 +785,9 @@ export class AuthService {
             joiningDate: new Date(),
             confirmationDate: new Date(),
             probationMonths: 0,
-            employeeCode: generatedEmployeeCode,
+            employeeCode: await this.nextUniqueEmployeeCode(
+              generatedEmployeeCode,
+            ),
           },
         },
         settings: {
@@ -1716,16 +1754,12 @@ export class AuthService {
       throw new UnauthorizedException('User not found');
     }
 
-    // Format profileImage URL. profilePhoto is a relative /uploads/... path
-    // (local disk storage, incl. profile-photos since v3.16); prefix it with
-    // the backend origin. Legacy absolute URLs (e.g. stored S3 links) are
-    // returned untouched — never concatenate an origin onto a full URL.
-    const backendUrl = process.env.BACKEND_URL || 'http://localhost:5000';
-    const profileImage = profile.profilePhoto
-      ? /^https?:\/\//i.test(profile.profilePhoto)
-        ? profile.profilePhoto
-        : `${backendUrl}${profile.profilePhoto}`
-      : null;
+    // v3.32.0 — return the RELATIVE /uploads/... path. Prefixing with
+    // BACKEND_URL (default http://localhost:5000) broke avatars in any
+    // deployment where the browser doesn't reach the backend on that host;
+    // the frontend resolveAssetUrl() owns origin resolution now (and even
+    // re-anchors legacy localhost rows).
+    const profileImage = profile.profilePhoto || null;
 
     const decryptedUan = profile.uanNumber ? decrypt(profile.uanNumber) : null;
     const esicNumber = profile.statutoryProfiles?.[0]?.esicIpNumber || null;
@@ -1931,17 +1965,34 @@ export class AuthService {
     const employee = await this.prisma.employee.findUnique({
       where: { id: employeeId },
       select: {
+        id: true,
+        companyId: true,
+        departmentId: true,
+        roleId: true,
+        designationId: true,
         designation: true,
         role: true,
         branchId: true,
         branchAccess: true,
       },
     });
+
+    // v3.30.0 — merge flexible access grants (user/department/role/designation
+    // scoped) into the designation defaults. Grants are additive: they widen
+    // access, never narrow it.
+    const grants = employee
+      ? await this.accessGrants.getGrantMapForEmployee(employee.companyId, employee)
+      : new Map();
+
     return {
       designation: employee?.designation || null,
       role: employee?.role || null,
       ownBranchId: employee?.branchId || null,
       branchAccess: employee?.branchAccess ?? [],
+      // v3.30.0 payload
+      grants: Object.fromEntries(
+        Array.from(grants.entries()).map(([k, v]) => [k, { sidebar: v.sidebar, actions: Array.from(v.actions) }]),
+      ),
     };
   }
 }

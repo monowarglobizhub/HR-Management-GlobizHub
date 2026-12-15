@@ -387,6 +387,11 @@ export default function ExpensesPage() {
           <TabsTrigger value="my" className="rounded-lg text-sm font-medium">
             <Wallet className="w-4 h-4 mr-2" /> My Expenses
           </TabsTrigger>
+          {/* v3.31.0 — the approvals queue is an approver view: management
+              roles always see it; a plain employee only gets it when they
+              are an actual approver (custom approval chain / granted level),
+              i.e. when the queue is non-empty. */}
+          {(isAdminRole || (pendingClaims?.length ?? 0) > 0) && (
           <TabsTrigger value="pending" className="rounded-lg text-sm font-medium">
             <Clock className="w-4 h-4 mr-2" /> Pending Approvals
             {(pendingClaims?.length ?? 0) > 0 && (
@@ -395,6 +400,7 @@ export default function ExpensesPage() {
               </Badge>
             )}
           </TabsTrigger>
+          )}
           {isAdminRole && (
             <TabsTrigger value="all" className="rounded-lg text-sm font-medium">
               <IndianRupee className="w-4 h-4 mr-2" /> All Claims

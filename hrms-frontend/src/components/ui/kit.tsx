@@ -108,9 +108,10 @@ export function StatCard({
         <p className="truncate text-[11px] font-semibold uppercase tracking-wide text-slate-500">
           {label}
         </p>
-        <p className="mt-0.5 truncate text-lg font-bold tabular-nums text-slate-900 sm:text-xl">
+        {/* v3.32.0 — value can host block content (Skeleton): use div */}
+        <div className="mt-0.5 truncate text-lg font-bold tabular-nums text-slate-900 sm:text-xl">
           {value}
-        </p>
+        </div>
         {hint && <p className="mt-0.5 truncate text-[11px] text-slate-400">{hint}</p>}
       </div>
     </div>

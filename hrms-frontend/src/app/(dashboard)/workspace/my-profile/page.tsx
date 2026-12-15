@@ -16,7 +16,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Badge } from "@/components/ui/badge";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { TableSkeleton } from "@/components/skeletons";
-import api, { API_BASE_URL } from "@/lib/api";
+import api, { API_BASE_URL, resolveAssetUrl } from "@/lib/api";
 import { employeesApi } from "@/lib/api/employees";
 
 const PROFICIENCY_STYLES: Record<string, string> = {
@@ -157,7 +157,7 @@ export default function MyProfilePage() {
           {/* v3.16.0: avatar + camera upload button (POST /employees/me/photo) */}
           <div className="relative shrink-0">
             <Avatar className="h-20 w-20 border-4 border-white shadow-md">
-              <AvatarImage src={user?.profileImage || ""} />
+              <AvatarImage src={resolveAssetUrl(user?.profileImage) || ""} />
               <AvatarFallback className="bg-emerald-100 text-emerald-700 text-2xl font-bold">
                 {initials || <User className="w-8 h-8" />}
               </AvatarFallback>

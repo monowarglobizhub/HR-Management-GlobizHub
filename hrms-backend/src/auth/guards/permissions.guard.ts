@@ -6,6 +6,7 @@ import {
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { PrismaService } from '../../prisma/prisma.service';
+import { AccessGrantsService } from '../../access-grants/access-grants.service';
 import { PERMISSIONS_KEY } from '../decorators/require-permissions.decorator';
 
 @Injectable()
@@ -13,6 +14,7 @@ export class PermissionsGuard implements CanActivate {
   constructor(
     private reflector: Reflector,
     private prisma: PrismaService,
+    private accessGrants: AccessGrantsService,
   ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
@@ -38,13 +40,19 @@ export class PermissionsGuard implements CanActivate {
     }
 
     // 3. Fetch the user's custom role/designation and permissions from the database
-    const employee = await this.prisma.employee.findUnique({
+    const employee = await this.prisma.employee.findFirst({
       where: { id: user.sub },
       include: { customRole: true, designation: true },
     });
 
     const userPermissions = employee?.customRole?.permissions || [];
     const designation = employee?.designation;
+
+    // v3.30.0 — flexible access grants (user/department/role/designation
+    // scoped) widen the employee's action set per module.
+    const grantMap = employee
+      ? await this.accessGrants.getGrantMapForEmployee(employee.companyId, employee)
+      : new Map();
 
     // 4. Check if the user has ALL the required permissions for this route
     const hasPermission = requiredPermissions.every((perm) => {
@@ -68,8 +76,11 @@ export class PermissionsGuard implements CanActivate {
         if (moduleKey === 'leaves') moduleKey = 'leave';
         if (moduleKey === 'shift') moduleKey = 'shifts';
 
-        const modulePerms =
-          (designation.modulePermissions as any)?.[moduleKey] || [];
+        const grantEntry = grantMap.get(moduleKey);
+        const modulePerms = [
+          ...(((designation.modulePermissions as any)?.[moduleKey] || []) as string[]),
+          ...(grantEntry ? Array.from(grantEntry.actions) : []),
+        ] as string[];
 
         // 'manage' requires any mutation permission (create/edit/delete)
         if (action === 'manage') {

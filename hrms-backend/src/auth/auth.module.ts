@@ -7,8 +7,10 @@ import { ConfigModule, ConfigService } from '@nestjs/config';
 import { JwtStrategy } from './jwt.strategy';
 import { AuditModule } from '../audit/audit.module';
 
+import { AccessGrantsModule } from '../access-grants/access-grants.module';
+
 @Module({
-  imports: [
+  imports: [ AccessGrantsModule,
     // S-08: registerAsync throws at boot if JWT_SECRET is missing instead of
     //       silently falling back to the hardcoded insecure value.
     JwtModule.registerAsync({

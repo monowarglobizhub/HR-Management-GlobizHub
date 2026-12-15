@@ -39,9 +39,12 @@ export interface RouteRule {
 /** Ordered evaluation happens by longest-prefix match — order here is irrelevant */
 export const WORKSPACE_ROUTE_RULES: RouteRule[] = [
   // ----- Settings (most specific first conceptually; matching is longest-prefix) -----
-  { prefix: "/workspace/settings/billing", adminOnly: true },
+  { prefix: "/workspace/settings/billing", moduleKey: "billing" }, // v3.31.0 designation-toggleable
+  { prefix: "/workspace/leave/holidays", planModuleKey: "leave" },
   { prefix: "/workspace/settings/designations", adminOnly: true, planModuleKey: "designations" },
-  { prefix: "/workspace/settings/user-access", adminOnly: true, planModuleKey: "user_access" },
+  { prefix: "/workspace/settings/user-access", moduleKey: "user_access", planModuleKey: "user_access" }, // v3.31.0 grantable
+  { prefix: "/workspace/settings/access-grants", moduleKey: "user_access", planModuleKey: "user_access" }, // v3.31.0 grantable
+  { prefix: "/workspace/settings/approval-hierarchy", moduleKey: "user_access", planModuleKey: "user_access" }, // v3.31.0 grantable
   { prefix: "/workspace/settings/payroll", adminOnly: true, planModuleKey: "salary_templates" },
   { prefix: "/workspace/settings", moduleKey: "settings" },
 

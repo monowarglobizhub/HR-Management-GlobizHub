@@ -3,6 +3,32 @@ import { applyGatewayRouting } from "./gateway";
 
 export const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || "";
 
+/**
+ * v3.29.0 — resolve a stored file URL ("/uploads/...", "/assets/...") against
+ * the BACKEND origin. In production the frontend and backend deploy on
+ * different origins: a bare relative URL would hit the Next.js server and 404
+ * (the exact bug where a company logo uploaded fine but never rendered after
+ * `next build`). Dev stays unchanged — the next.config proxy serves those
+ * paths on the same origin.
+ */
+export function resolveAssetUrl(path?: string | null): string {
+  if (!path) return "";
+  const p = String(path).trim();
+  if (!p || /^(data:|blob:)/i.test(p)) return p;
+  const backend =
+    process.env.NEXT_PUBLIC_BACKEND_ORIGIN || API_BASE_URL || "";
+  // v3.32.0 — legacy rows may carry absolute URLs pointing at the backend's
+  // own host (http://localhost:5000/... from a prod build without
+  // BACKEND_URL). Re-anchor those to the API origin the browser knows.
+  const localhostMatch = p.match(/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/.*)$/i);
+  if (localhostMatch) {
+    return `${backend.replace(/\/$/, "")}${localhostMatch[3]}`;
+  }
+  if (/^https?:/i.test(p)) return p;
+  if (!p.startsWith("/")) return p;
+  return `${backend.replace(/\/$/, "")}${p}`;
+}
+
 const api = axios.create({
   baseURL: API_BASE_URL,
   timeout: 30000,

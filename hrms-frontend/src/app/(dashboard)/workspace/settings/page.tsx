@@ -1,6 +1,6 @@
 "use client";
 
-import api, { settingsApi, organizationApi, employeesApi } from "@/lib/api";
+import api, { resolveAssetUrl, settingsApi, organizationApi, employeesApi } from "@/lib/api";
 
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
@@ -384,37 +384,83 @@ export default function SettingsPage() {
   const branding = usePdfBranding();
   const logoInputRef = useRef<HTMLInputElement>(null);
   const invalidateBranding = () => {
+    // v3.32.0 — the sidebar reads the logo from /auth/me (userProfileBase):
+    // invalidate it too so a new logo shows instantly, not after 5 min.
+    queryClient.invalidateQueries({ queryKey: ["userProfileBase"] });
     queryClient.invalidateQueries({ queryKey: ["companySettings"] });
     queryClient.invalidateQueries({ queryKey: ["companyPdfBrandingSettings"] });
     queryClient.invalidateQueries({ queryKey: ["companyLogoDataUrl"] });
   };
+  // v3.29.0 — three independent branding surfaces: the general/report mark
+  // (PDFs), the sidebar mark and the payslip header mark.
+  const KIND_LABEL: Record<string, string> = {
+    general: "Company logo",
+    sidebar: "Sidebar logo",
+    payslip: "Payslip logo",
+  };
   const logoUploadM = useMutation({
-    mutationFn: async (file: File) => {
+    mutationFn: async ({ file, kind }: { file: File; kind: string }) => {
       const fd = new FormData();
       fd.append("logo", file);
-      const res = await api.patch("/settings/company/logo", fd);
+      const res = await api.patch(`/settings/company/logo?kind=${kind}`, fd);
       return res.data;
     },
-    onSuccess: () => {
+    onSuccess: (_d, vars) => {
       invalidateBranding();
-      alert("Company logo updated — it now appears on generated PDFs.");
+      brandLogosQ.refetch();
+      alert(`${KIND_LABEL[vars.kind] || "Logo"} updated.`);
     },
     onError: (err: any) => {
       alert(err.response?.data?.message || "Logo upload failed");
     },
   });
   const logoRemoveM = useMutation({
-    mutationFn: async () => {
-      const res = await api.delete("/settings/company/logo");
+    mutationFn: async (kind: string) => {
+      const res = await api.delete(`/settings/company/logo?kind=${kind}`);
       return res.data;
     },
-    onSuccess: () => {
+    onSuccess: (_d, kind) => {
       invalidateBranding();
-      alert("Company logo removed — PDFs will show the organisation name only.");
+      brandLogosQ.refetch();
+      alert(`${KIND_LABEL[kind] || "Logo"} removed.`);
     },
     onError: (err: any) => {
       alert(err.response?.data?.message || "Could not remove logo");
     },
+  });
+
+  // v3.29.0 — dedicated logo slots + sidebar branding toggles
+  const brandLogosQ = useQuery({
+    queryKey: ["sidebarBranding"],
+    queryFn: async () => (await api.get("/settings/branding")).data,
+    staleTime: 30 * 1000,
+  });
+  const logoInputRefs = {
+    general: useRef<HTMLInputElement>(null),
+    sidebar: useRef<HTMLInputElement>(null),
+    payslip: useRef<HTMLInputElement>(null),
+  };
+  const [sidebarBrandForm, setSidebarBrandForm] = useState({
+    showPoweredBy: true,
+    showVersionNo: true,
+  });
+  useEffect(() => {
+    if (brandLogosQ.data) {
+      setSidebarBrandForm({
+        showPoweredBy: brandLogosQ.data.showPoweredBy !== false,
+        showVersionNo: brandLogosQ.data.showVersionNo !== false,
+      });
+    }
+  }, [brandLogosQ.data]);
+  const sidebarBrandSaveM = useMutation({
+    mutationFn: async () =>
+      (await api.put("/settings", sidebarBrandForm)).data,
+    onSuccess: () => {
+      brandLogosQ.refetch();
+      alert("Sidebar branding saved.");
+    },
+    onError: (err: any) =>
+      alert(err.response?.data?.message || "Could not save sidebar branding"),
   });
 
   // Track explicit time-format overrides — when untouched, the backend
@@ -1291,7 +1337,7 @@ export default function SettingsPage() {
                       className="hidden"
                       onChange={(e) => {
                         const f = e.target.files?.[0];
-                        if (f) logoUploadM.mutate(f);
+                        if (f) logoUploadM.mutate({ file: f, kind: "general" });
                         e.currentTarget.value = "";
                       }}
                     />
@@ -1314,7 +1360,7 @@ export default function SettingsPage() {
                         size="sm"
                         variant="outline"
                         disabled={logoRemoveM.isPending}
-                        onClick={() => logoRemoveM.mutate()}
+                        onClick={() => logoRemoveM.mutate("general")}
                       >
                         {logoRemoveM.isPending ? (
                           <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />
@@ -1343,6 +1389,149 @@ export default function SettingsPage() {
                   <p>• Formats: PNG, JPG, WEBP or SVG — keep files under 2 MB.</p>
                   <p>• <span className="font-semibold text-foreground">Branding rule:</span> paid (premium) workspaces show their own logo in the sidebar; freemium workspaces keep the GlobizHR brand with a “Powered by GlobizHR” note. Without a logo, PDFs use the organisation name only.</p>
                 </div>
+              </CardContent>
+            </Card>
+
+            {/* v3.29.0 — dedicated Sidebar & Payslip logo slots */}
+            {([
+              {
+                kind: "sidebar",
+                title: "Sidebar logo",
+                desc: "Shown in the workspace sidebar (left rail) for paid workspaces — overrides the general logo there. Horizontal mark works best.",
+                preview: brandLogosQ.data?.sidebarLogo || brandLogosQ.data?.companyLogo || null,
+              },
+              {
+                kind: "payslip",
+                title: "Payslip logo",
+                desc: "Shown in the header of generated payslips — overrides the general logo there. Square mark with transparent background works best.",
+                preview: brandLogosQ.data?.payslipLogo || brandLogosQ.data?.companyLogo || null,
+              },
+            ] as const).map((slot) => (
+              <Card key={slot.kind}>
+                <CardHeader>
+                  <CardTitle className="flex items-center gap-2 text-base">
+                    <Sparkles className="h-4 w-4 text-primary" /> {slot.title}
+                  </CardTitle>
+                  <CardDescription>{slot.desc}</CardDescription>
+                </CardHeader>
+                <CardContent className="space-y-3">
+                  <div className="flex items-center gap-4 flex-wrap">
+                    <div className="flex size-16 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-border bg-muted/40">
+                      {slot.preview ? (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img
+                          src={resolveAssetUrl(slot.preview)}
+                          alt={`${slot.title} preview`}
+                          className="max-h-full max-w-full object-contain"
+                        />
+                      ) : (
+                        <span className="px-2 text-center text-[10px] text-muted-foreground">
+                          Not set — falls back to the general logo
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex min-w-0 flex-col gap-2">
+                      <input
+                        ref={logoInputRefs[slot.kind]}
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp,image/svg+xml"
+                        className="hidden"
+                        onChange={(e) => {
+                          const f = e.target.files?.[0];
+                          if (f) logoUploadM.mutate({ file: f, kind: slot.kind });
+                          e.currentTarget.value = "";
+                        }}
+                      />
+                      <Button
+                        type="button"
+                        size="sm"
+                        disabled={logoUploadM.isPending}
+                        onClick={() => logoInputRefs[slot.kind].current?.click()}
+                      >
+                        {logoUploadM.isPending ? (
+                          <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />
+                        ) : (
+                          <Upload className="mr-1.5 h-4 w-4" />
+                        )}
+                        {slot.preview ? `Replace ${slot.title.toLowerCase()}` : `Upload ${slot.title.toLowerCase()}`}
+                      </Button>
+                      {slot.preview && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={logoRemoveM.isPending}
+                          onClick={() => logoRemoveM.mutate(slot.kind)}
+                        >
+                          {logoRemoveM.isPending ? (
+                            <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />
+                          ) : (
+                            <Trash2 className="mr-1.5 h-4 w-4" />
+                          )}
+                          Remove
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                </CardContent>
+              </Card>
+            ))}
+
+            {/* v3.29.0 — Sidebar attribution toggles (org level; the super
+                admin's platform-wide defaults are combined with these) */}
+            <Card>
+              <CardHeader>
+                <CardTitle className="flex items-center gap-2 text-base">
+                  <CreditCard className="h-4 w-4 text-primary" /> Sidebar footer
+                </CardTitle>
+                <CardDescription>
+                  Controls the sidebar footer in this workspace. The platform-wide
+                  defaults set by the super admin are combined with these switches.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-3">
+                <label className="flex cursor-pointer select-none items-start gap-3">
+                  <input
+                    type="checkbox"
+                    className="mt-1 h-4 w-4 accent-emerald-600"
+                    checked={sidebarBrandForm.showPoweredBy}
+                    onChange={(e) =>
+                      setSidebarBrandForm((prev) => ({ ...prev, showPoweredBy: e.target.checked }))
+                    }
+                  />
+                  <span className="text-sm text-foreground">
+                    Show “Powered by GlobizHR” in the sidebar
+                    <span className="mt-0.5 block text-xs text-muted-foreground">
+                      Hidden automatically if the platform default disables it.
+                    </span>
+                  </span>
+                </label>
+                <label className="flex cursor-pointer select-none items-start gap-3">
+                  <input
+                    type="checkbox"
+                    className="mt-1 h-4 w-4 accent-emerald-600"
+                    checked={sidebarBrandForm.showVersionNo}
+                    onChange={(e) =>
+                      setSidebarBrandForm((prev) => ({ ...prev, showVersionNo: e.target.checked }))
+                    }
+                  />
+                  <span className="text-sm text-foreground">
+                    Show the version number next to it
+                  </span>
+                </label>
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={sidebarBrandSaveM.isPending}
+                  onClick={() => sidebarBrandSaveM.mutate()}
+                >
+                  {sidebarBrandSaveM.isPending ? (
+                    <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />
+                  ) : (
+                    <Save className="mr-1.5 h-4 w-4" />
+                  )}
+                  Save sidebar footer
+                </Button>
               </CardContent>
             </Card>
 

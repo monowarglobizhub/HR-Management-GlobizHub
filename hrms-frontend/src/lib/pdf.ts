@@ -1,5 +1,7 @@
 "use client";
 
+import { resolveAssetUrl } from "@/lib/api";
+
 // src/lib/pdf.ts
 // ALL client-side PDF generation goes through jsPDF (real text-based vector
 // PDFs) — no html canvas capture anywhere.
@@ -83,9 +85,11 @@ const logoCache = new Map<string, string | null>();
  * Private/unreachable URLs resolve to null so PDFs never break. */
 export async function loadLogoDataUrl(url?: string | null): Promise<string | null> {
   if (!url) return null;
-  if (logoCache.has(url)) return logoCache.get(url) ?? null;
+  // v3.29.0 — relative /uploads paths must hit the BACKEND origin in prod
+  const resolved = resolveAssetUrl(url);
+  if (logoCache.has(resolved)) return logoCache.get(resolved) ?? null;
   try {
-    const res = await fetch(url, { mode: "cors" });
+    const res = await fetch(resolved, { mode: "cors" });
     if (!res.ok) throw new Error(`logo fetch ${res.status}`);
     const blob = await res.blob();
     const dataUrl = await new Promise<string | null>((resolve) => {
@@ -109,10 +113,10 @@ export async function loadLogoDataUrl(url?: string | null): Promise<string | nul
       img.onerror = () => resolve(null);
       img.src = URL.createObjectURL(blob);
     });
-    logoCache.set(url, dataUrl);
+    logoCache.set(resolved, dataUrl);
     return dataUrl;
   } catch {
-    logoCache.set(url, null);
+    logoCache.set(resolved, null);
     return null;
   }
 }

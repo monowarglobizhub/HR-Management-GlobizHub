@@ -60,9 +60,18 @@ function SetupWizardInner() {
         <Link href="/" className="hover:opacity-90 transition-opacity">
           <Logo variant="text-lockup" size="md" showTagline />
         </Link>
-        <span className="text-xs font-semibold px-3 py-1 rounded-full bg-primary/10 text-primary border border-primary/20">
-          {accountCreated ? "Organization Onboarding" : "Setup Wizard"}
-        </span>
+        <div className="flex items-center gap-2">
+          <span className="text-xs font-semibold px-3 py-1 rounded-full bg-primary/10 text-primary border border-primary/20">
+            {accountCreated ? "Organization Onboarding" : "Setup Wizard"}
+          </span>
+          {/* v3.32.0 — direct login from the registration page */}
+          <Link
+            href="/login"
+            className="text-xs font-semibold px-3 py-1.5 rounded-full border border-slate-200 bg-white text-slate-700 hover:bg-slate-100 hover:text-slate-900 transition-colors"
+          >
+            Already registered? Sign in
+          </Link>
+        </div>
       </div>
 
       {/* Dynamic 10-Step Progress Bar with 5 visible per screen & hidden scrollbar */}

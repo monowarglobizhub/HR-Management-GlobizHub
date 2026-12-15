@@ -19,8 +19,7 @@ import {
   PLAN_TIER_LADDER,
   TIER_DEFAULT_MODULES,
   tierDefaultSet,
-  resolveEffectiveModules,
-} from '../platform/subscriptions/module-registry';
+  resolveEffectiveModules, LEGACY_MODULE_ALIASES } from '../platform/subscriptions/module-registry';
 import { computeGst } from '../common/gst';
 import { renderTaxInvoicePdf } from '../common/pdf/tax-invoice-pdf';
 import { loadLogoBuffer, loadGlobizhrLogo } from '../common/pdf/pdf.util';
@@ -85,7 +84,7 @@ export class TenantBillingService {
       }),
       this.prisma.platformPlan.findMany({
         where: { code: { in: [...PLAN_TIER_LADDER] } },
-        select: { code: true, name: true, monthlyPrice: true },
+        select: { code: true, name: true, monthlyPrice: true, entitlements: true },
       }),
     ]);
 
@@ -146,6 +145,45 @@ export class TenantBillingService {
       planTiers,
     );
 
+    // v3.30.0 — per-module upgrade target FROM THE DB ENTITLEMENT MATRIX
+    // (what the super admin actually configured), not tier defaults: for
+    // every module disabled for this org, the cheapest/lowest tier above the
+    // current one whose matrix enables it. UI renders "Upgrade to {name}".
+    const currentIdx = PLAN_TIER_LADDER.indexOf(plan?.code ?? '');
+    const entitlementsByCode = new Map<string, Map<string, boolean>>();
+    for (const lp of ladderPlans as any[]) {
+      const map = new Map<string, boolean>();
+      for (const e of lp.entitlements ?? []) {
+        const raw = String(e.moduleKey).toLowerCase();
+        // seeded rows may carry legacy spellings — normalize to registry keys
+        map.set(LEGACY_MODULE_ALIASES[raw] ?? raw, e.isEnabled);
+      }
+      entitlementsByCode.set(lp.code, map);
+    }
+    const moduleUpgradePlan: Record<string, { code: string; name: string; monthlyPrice: number }> = {};
+    for (const [key, enabled] of resolved) {
+      if (enabled) continue;
+      for (let i = currentIdx + 1; i < PLAN_TIER_LADDER.length; i++) {
+        const code = PLAN_TIER_LADDER[i];
+        const rows = entitlementsByCode.get(code);
+        let unlocksIt: boolean;
+        if (rows && rows.has(key.toLowerCase())) {
+          // explicit row wins
+          unlocksIt = rows.get(key.toLowerCase()) === true;
+        } else {
+          // no explicit row for this key on that tier → tier default decides
+          unlocksIt = TIER_DEFAULT_MODULES[code]?.has(key) ?? false;
+        }
+        if (unlocksIt) {
+          const tier = planTiers.find((t) => t.code === code);
+          if (tier) {
+            moduleUpgradePlan[key] = { code: tier.code, name: tier.name, monthlyPrice: tier.monthlyPrice };
+            break;
+          }
+        }
+      }
+    }
+
     return {
       plan: plan
         ? {
@@ -172,6 +210,8 @@ export class TenantBillingService {
       // ladder top or on a structural PLAN_TRIAL) with the registry modules
       // its tier defaults enable over the current tier defaults.
       nextPlan,
+      // v3.30.0 — moduleKey → the plan tier (from the DB matrix) that unlocks it
+      moduleUpgradePlan,
     };
   }
 

@@ -9,6 +9,7 @@ const ALLOWED_SETTINGS_FIELDS = new Set([
   'companyName',
   'companyLogo',
   'showPoweredBy',
+  'showVersionNo',
   'officeAddress',
   'timeZone',
   'timeFormat',
@@ -250,8 +251,8 @@ export class SettingsService {
     companyId: string,
     file: any | null,
     userRole: string,
-    actorId?: string,
-  ) {
+    actorId?: string, kind?: string,
+    ) {
     if (
       userRole !== 'SUPER_ADMIN' &&
       userRole !== 'OWNER' &&
@@ -281,13 +282,22 @@ export class SettingsService {
       logoUrl = await this.s3Service.uploadFile(file, 'company-logos');
     }
 
+    // v3.29.0 — separate branding surfaces: the sidebar mark, the payslip
+    // header mark and the general/report logo are uploaded independently.
+    const LOGO_COLUMN: Record<string, string> = {
+      general: 'companyLogo',
+      sidebar: 'sidebarLogo',
+      payslip: 'payslipLogo',
+    };
+    const column = LOGO_COLUMN[(kind || 'general').toLowerCase()] || 'companyLogo';
+
     const settings = await this.prisma.companySettings.upsert({
       where: { companyId },
-      update: { companyLogo: logoUrl },
+      update: { [column]: logoUrl },
       create: {
         companyId,
         workingDays: ['MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY'],
-        companyLogo: logoUrl,
+        [column]: logoUrl,
       },
     });
 
@@ -297,10 +307,42 @@ export class SettingsService {
       'UPDATE',
       'CompanySettings',
       settings.id,
-      { companyLogo: oldSettings?.companyLogo ?? null },
-      { companyLogo: logoUrl },
+      { [column]: oldSettings?.[column] ?? null },
+      { [column]: logoUrl },
     );
 
     return settings;
+  }
+
+
+  /**
+   * v3.29.0 — effective sidebar branding for the tenant sidebar footer:
+   * platform-wide defaults (SystemConfig.platformBranding, super-admin
+   * editable) AND-ed with the organization's own toggles.
+   */
+  async getSidebarBranding(companyId: string) {
+    const [settings, sys] = await Promise.all([
+      this.prisma.companySettings.findUnique({
+        where: { companyId },
+        select: {
+          showPoweredBy: true,
+          showVersionNo: true,
+          companyLogo: true,
+          sidebarLogo: true,
+          payslipLogo: true,
+        },
+      }),
+      this.prisma.systemConfig.findUnique({ where: { singletonKey: 'GLOBAL' } }),
+    ]);
+    const platform = (sys?.platformBranding as any) || {};
+    const platformPowered = platform.showPoweredBy !== false;
+    const platformVersion = platform.showVersionNo !== false;
+    return {
+      showPoweredBy: platformPowered && settings?.showPoweredBy !== false,
+      showVersionNo: platformVersion && settings?.showVersionNo !== false,
+      companyLogo: settings?.companyLogo ?? null,
+      sidebarLogo: settings?.sidebarLogo ?? null,
+      payslipLogo: settings?.payslipLogo ?? null,
+    };
   }
 }

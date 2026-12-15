@@ -30,6 +30,8 @@ interface PermissionContextType {
   designation: Designation | null;
   /** Whether designation data is still loading */
   isLoading: boolean;
+  /** Re-pull the current user's effective permissions (v3.31.0 unified refresh). */
+  refreshPermissions: () => Promise<void>;
   /** Ordered list of sidebar module keys the current user can see */
   sidebarModuleKeys: string[];
   /** Ordered list of dashboard widget keys enabled for the user */
@@ -47,8 +49,10 @@ const PermissionContext = createContext<PermissionContextType | undefined>(undef
 export function PermissionProvider({ children }: { children: React.ReactNode }) {
   const { user, activeRole, isViewAsUser, isLoading: userLoading } = useViewMode();
 
-  // Fetch designation permissions for the current user
-  const { data: designation, isLoading: designationLoading } = useQuery<Designation | null>({
+  // Fetch designation permissions for the current user.
+  // v3.31.0 — LIVE permissions: refetch on window focus + expose refresh()
+  // so designation/access-grant saves propagate to the sidebar instantly.
+  const { data: designation, isLoading: designationLoading, refetch: refetchDesignation } = useQuery<Designation | null>({
     queryKey: ["userDesignation", user?.id],
     queryFn: async () => {
       if (typeof window !== "undefined" && window.location.pathname.startsWith("/platform-admin")) return null;
@@ -65,7 +69,8 @@ export function PermissionProvider({ children }: { children: React.ReactNode }) 
       !window.location.pathname.startsWith("/platform-admin") &&
       Boolean(user?.id),
     retry: false,
-    staleTime: 5 * 60 * 1000, // Cache for 5 minutes
+    staleTime: 30 * 1000, // short freshness window — saves invalidate explicitly
+    refetchOnWindowFocus: true,
   });
 
   const isLoading = userLoading || designationLoading;
@@ -132,11 +137,17 @@ export function PermissionProvider({ children }: { children: React.ReactNode }) 
     return dashboardWidgetKeys.includes(widgetKey);
   };
 
+  // v3.31.0 — refresh helper: re-pull this user's effective permissions now
+  const refreshPermissions = async () => {
+    await refetchDesignation();
+  };
+
   return (
     <PermissionContext.Provider
       value={{
         designation: designation ?? null,
         isLoading,
+        refreshPermissions,
         sidebarModuleKeys,
         dashboardWidgetKeys,
         canAccessModule,

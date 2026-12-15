@@ -41,6 +41,8 @@ const BACKEND_PREFIXES = [
   "assets",
   "appraisal",
   "search", // v3.26.0 — global search
+  "access-grants", // v3.30.0 — flexible access grants
+  "approval-hierarchy", // v3.30.0 — approval chain manager
 ];
 
 const nextConfig: NextConfig = {

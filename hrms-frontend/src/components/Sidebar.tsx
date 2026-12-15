@@ -8,6 +8,7 @@ import {
   LayoutDashboard,
   Users,
   CalendarClock,
+  CalendarDays,
   Settings,
   Clock,
   Calendar,
@@ -42,6 +43,9 @@ import {
   KeyRound,
   Goal,
   FileStack,
+  Lock,
+  GitBranch,
+  UserCog,
   ScrollText,
   FileSpreadsheet,
   PanelLeftClose,
@@ -52,6 +56,7 @@ import {
 import { useViewMode } from "@/context/ViewModeContext";
 import { usePermissions } from "@/context/PermissionContext";
 import { usePlanModules } from "@/context/PlanModulesContext";
+import api, { resolveAssetUrl } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import Logo from "@/components/brand/Logo";
 import { useBranding } from "@/lib/use-branding";
@@ -82,7 +87,7 @@ export default function Sidebar({
   const pathname = usePathname();
   const { user, isViewAsUser } = useViewMode();
   const { sidebarModuleKeys, designation, canAccessModule } = usePermissions();
-  const { isEnabled: planModuleEnabled } = usePlanModules();
+  const { isEnabled: planModuleEnabled, moduleUpgradePlan } = usePlanModules();
 
   const isManagerMode = user?.role === "MANAGER" && !isViewAsUser;
   const isSimulatedUser = user?.role === "MANAGER" && isViewAsUser;
@@ -95,19 +100,44 @@ export default function Sidebar({
   // browser in localStorage so the workspace opens the way the user left it.
   const { sidebarLogoUrl } = useBranding();
 
-  // v3.27.0 — white-labeling: paid (premium) workspaces get THEIR OWN logo
-  // in the sidebar; freemium workspaces keep the GlobizHR brand. The company
-  // name always comes from the workspace itself.
-  const paidPlans = ["NORMAL", "PRO", "ENTERPRISE"];
-  const isPaidWorkspace = paidPlans.includes(user?.company?.subscription);
+  // v3.32.0 — white-labeling for EVERY workspace (the paid-only gate made
+  // uploads look broken): fallback chain is uploaded sidebar logo → general
+  // company logo → platform CMS mark → org-name lockup (initials disc) →
+  // product emblem. The company name always comes from the workspace itself.
   const companyLogoUrl: string =
-    isPaidWorkspace && user?.company?.settings?.companyLogo
-      ? user.company.settings.companyLogo
+    user?.company?.settings?.sidebarLogo || user?.company?.settings?.companyLogo
+      ? resolveAssetUrl(user.company.settings.sidebarLogo || user.company.settings.companyLogo)
       : "";
   const companyName: string =
     user?.company?.name || (user as any)?.companyName || "Workspace";
-  // Platform CMS branding (GlobizHR's own mark) is used for freemium.
+  // Platform CMS branding (GlobizHR's own mark) is used when the org has no
+  // logo of its own.
   const brandLogoUrl: string = !companyLogoUrl ? sidebarLogoUrl || "" : "";
+  // Org-name lockup: initials disc + name when no logo exists at all.
+  const orgInitials = companyName
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((w) => w[0]?.toUpperCase() ?? "")
+    .join("") || "G";
+  // v3.29.0 — sidebar branding: platform defaults ∩ org toggles
+  const [sidebarBranding, setSidebarBranding] = useState({
+    showPoweredBy: true,
+    showVersionNo: true,
+  });
+  useEffect(() => {
+    api
+      .get("/settings/branding")
+      .then((r) => {
+        if (r.data) {
+          setSidebarBranding({
+            showPoweredBy: r.data.showPoweredBy !== false,
+            showVersionNo: r.data.showVersionNo !== false,
+          });
+        }
+      })
+      .catch(() => {});
+  }, []);
   const [collapsed, setCollapsed] = useState(false);
   useEffect(() => {
     try {
@@ -129,6 +159,22 @@ export default function Sidebar({
       return next;
     });
   };
+
+  // v3.30.0 — plan-locked nav keys (rendered disabled + upgrade badge)
+  const planLockedKeys = new Set<string>();
+
+  // v3.29.0 — keys every role can see (plan gate still applies)
+  const MY_SPACE_KEYS = [
+    "my_attendance",
+    "my_leave",
+    "holidays",
+    "my_payslips",
+    "my_shifts",
+    "my_performance",
+    "my_surveys",
+    "my_tasks",
+    "my_documents",
+  ];
 
   // Navigation structure based on requested layout.
   // v3.13.0: Dashboard leads the sidebar; Peer Talk follows right after it.
@@ -184,15 +230,73 @@ export default function Sidebar({
       ],
     },
     {
-      title: "Feedback",
+      // v3.29.0 — MY SPACE: self-service for EVERY role (employees and
+      // leadership alike). Admins/HR additionally get the manage sections
+      // below; employees see exactly these plan-permitted pages.
+      title: "My Space",
       items: [
         {
-          key: "surveys",
-          name: "Employee Survey",
+          key: "my_attendance",
+          name: "My Attendance",
+          href: "/workspace/attendance",
+          icon: Clock,
+          planModuleKey: "attendance",
+        },
+        {
+          key: "my_leave",
+          name: "My Leave",
+          href: "/workspace/leave",
+          icon: CalendarClock,
+          planModuleKey: "leave",
+        },
+        {
+          key: "holidays",
+          name: "Holidays",
+          href: "/workspace/leave/holidays",
+          icon: CalendarDays,
+          planModuleKey: "leave",
+        },
+        {
+          key: "my_payslips",
+          name: "My Payslips",
+          href: "/workspace/my-payslips",
+          icon: Banknote,
+          planModuleKey: "payslips",
+        },
+        {
+          key: "my_shifts",
+          name: "My Shifts",
+          href: "/workspace/shifts",
+          icon: ArrowLeftRight,
+          planModuleKey: "shift_swaps",
+        },
+        {
+          key: "my_performance",
+          name: "My Performance",
+          href: "/workspace/performance-monthly",
+          icon: Goal,
+          planModuleKey: "performance_monthly",
+        },
+        {
+          key: "my_surveys",
+          name: "My Surveys",
           href: "/workspace/surveys",
           icon: BarChart3,
-          badge: "New",
           planModuleKey: "surveys",
+        },
+        {
+          key: "my_tasks",
+          name: "My Tasks",
+          href: "/workspace/tasks",
+          icon: CheckSquare,
+          planModuleKey: "tasks",
+        },
+        {
+          key: "my_documents",
+          name: "My Documents",
+          href: "/workspace/documents",
+          icon: FolderOpen,
+          planModuleKey: "documents",
         },
       ],
     },
@@ -255,6 +359,24 @@ export default function Sidebar({
           planModuleKey: "user_access",
         },
         {
+          // v3.30.0 — grant any module to a user/dept/role/designation
+          key: "access_grants",
+          name: "Access Grants",
+          href: "/workspace/settings/access-grants",
+          icon: UserCog,
+          adminOnly: true,
+          planModuleKey: "user_access",
+        },
+        {
+          // v3.30.0 — power hierarchy + custom approval chains
+          key: "approval_hierarchy",
+          name: "Approval Hierarchy",
+          href: "/workspace/settings/approval-hierarchy",
+          icon: GitBranch,
+          adminOnly: true,
+          planModuleKey: "user_access",
+        },
+        {
           key: "resignation",
           name: "Exit Management",
           href: "/workspace/resignation",
@@ -267,28 +389,23 @@ export default function Sidebar({
       title: "Attendance & Leave",
       items: [
         {
+          // v3.29.0 — renamed for admins/HR: the same page renders the
+          // all-employee console for them; employees use My Attendance above.
           key: "attendance",
-          name: "Attendance",
+          name: "Manage Attendance",
           href: "/workspace/attendance",
           icon: Clock,
+          adminOnly: true,
           planModuleKey: "attendance",
         },
-        // For Admin/Manager: Leave Approvals; For Employee: Leave
-        isAdminOrHR || isManagerMode
-          ? {
-              key: "leave_approvals",
-              name: "Leave Approvals",
-              href: "/workspace/leave/admin",
-              icon: CalendarCheck,
-              planModuleKey: "leave_approvals",
-            }
-          : {
-              key: "leave",
-              name: "Leave",
-              href: "/workspace/leave",
-              icon: CalendarClock,
-              planModuleKey: "leave",
-            },
+        {
+          key: "leave_approvals",
+          name: "Leave Approvals",
+          href: "/workspace/leave/admin",
+          icon: CalendarCheck,
+          adminOnly: true,
+          planModuleKey: "leave_approvals",
+        },
         {
           key: "leave_policies",
           name: "Leave Policies",
@@ -296,13 +413,6 @@ export default function Sidebar({
           icon: ScrollText,
           adminOnly: true,
           planModuleKey: "leave_policies",
-        },
-        {
-          key: "shift_swaps",
-          name: "My Shifts",
-          href: "/workspace/shifts",
-          icon: ArrowLeftRight,
-          planModuleKey: "shift_swaps",
         },
         {
           key: "shift_swaps_request",
@@ -336,22 +446,15 @@ export default function Sidebar({
       // CompanySettings.payrollCountry defaults to "IN"; more countries planned)
       title: "Payroll (India)",
       items: [
-        // For Admin: Payroll Processing; For Employee: My Payslips
-        isAdminOrHR
-          ? {
-              key: "payroll",
-              name: "Payroll Management",
-              href: "/workspace/payroll/admin",
-              icon: Calculator,
-              planModuleKey: "payroll",
-            }
-          : {
-              key: "payslips",
-              name: "My Payslips",
-              href: "/workspace/my-payslips",
-              icon: Banknote,
-              planModuleKey: "payslips",
-            },
+        {
+          // v3.29.0 — admins/HR only; employees use My Payslips (My Space)
+          key: "payroll",
+          name: "Payroll Management",
+          href: "/workspace/payroll/admin",
+          icon: Calculator,
+          adminOnly: true,
+          planModuleKey: "payroll",
+        },
         // Payroll console overview (HR/admin) — links payslip dispatch & statutory quick actions
         ...(isAdminOrHR
           ? [
@@ -411,13 +514,7 @@ export default function Sidebar({
           icon: Target,
           planModuleKey: "appraisal",
         },
-        {
-          key: "performance_monthly",
-          name: "Monthly Targets",
-          href: "/workspace/performance-monthly",
-          icon: Goal,
-          planModuleKey: "performance_monthly",
-        },
+
       ],
     },
     {
@@ -425,28 +522,14 @@ export default function Sidebar({
       title: "Operations",
       items: [
         {
-          key: "tasks",
-          name: "Tasks",
-          href: "/workspace/tasks",
-          icon: CheckSquare,
-          planModuleKey: "tasks",
+          // v3.29.0 — admin console; employees use My Tasks / My Documents
+          key: "documents_admin",
+          name: "Documents (Admin)",
+          href: "/workspace/documents/admin",
+          icon: FileStack,
+          adminOnly: true,
+          planModuleKey: "documents_admin",
         },
-        // For Admin: Documents (Admin); For Employee: Documents
-        isAdminOrHR
-          ? {
-              key: "documents_admin",
-              name: "Documents (Admin)",
-              href: "/workspace/documents/admin",
-              icon: FileStack,
-              planModuleKey: "documents_admin",
-            }
-          : {
-              key: "documents",
-              name: "Documents",
-              href: "/workspace/documents",
-              icon: FolderOpen,
-              planModuleKey: "documents",
-            },
         {
           key: "assets",
           name: "Asset Management",
@@ -468,11 +551,12 @@ export default function Sidebar({
       title: "System & AI",
       items: [
         {
+          // v3.31.0 — designation-toggleable: hide it from ANYONE (incl.
+          // admins) by switching it off in the designation editor.
           key: "billing",
           name: "Subscription & Billing",
           href: "/workspace/settings/billing",
           icon: CreditCard,
-          adminOnly: true,
         },
         {
           key: "settings",
@@ -507,10 +591,17 @@ export default function Sidebar({
   const isItemVisible = (item: NavItem): boolean => {
     if (item.adminOnly && !isAdminOrHR) return false;
 
-    // Plan-wise gating: hide modules not included in the tenant's plan
+    // v3.30.0 — plan-wise gating: modules NOT included in the tenant's plan
+    // stay VISIBLE but render disabled with an "Upgrade to {plan}" badge
+    // (the plan name comes from the DB entitlement matrix), so admins see
+    // what exists and what to upgrade. Enforcement remains server-side.
     if (item.planModuleKey && !planModuleEnabled(item.planModuleKey)) {
-      return false;
+      planLockedKeys.add(item.key);
     }
+
+    // v3.29.0 — My Space self-service pages are visible to EVERY role
+    // (plan-gated above; the pages themselves switch per role)
+    if (item.key && MY_SPACE_KEYS.includes(item.key)) return true;
 
     // v3.22.1: EMPLOYEES see ONLY their own related items. The blanket
     // bypasses further below (loans, messages, assets, appraisal, expenses,
@@ -519,6 +610,8 @@ export default function Sidebar({
     // permissions.ts SIDEBAR_MODULES defaultRoles, plus dashboard and
     // my_profile. The adminOnly + plan gates above still apply to them.
     if (role === "EMPLOYEE") {
+      // My Space keys already passed above; employees see only these plus
+      // whatever their designation grants via permissions.ts.
       return (
         item.key === "dashboard" ||
         item.key === "my_profile" ||
@@ -532,9 +625,15 @@ export default function Sidebar({
       return isAdminOrHR || sidebarModuleKeys.includes("designations");
     }
 
-    // User Access is an admin/HR console
+    // v3.31.0 — access consoles (User Access, Access Grants, Approval
+    // Hierarchy) are visible to Admin/HR by default AND to anyone whose
+    // designation explicitly includes the module, so access management is
+    // fully delegable and honors the designation editor's toggles.
     if (item.key === "user_access") {
-      return isAdminOrHR;
+      return isAdminOrHR || sidebarModuleKeys.includes("user_access");
+    }
+    if (item.key === "access_grants" || item.key === "approval_hierarchy") {
+      return isAdminOrHR || sidebarModuleKeys.includes("user_access");
     }
 
     // Org Chart rides on the Employees module (it was previously unreachable)
@@ -574,8 +673,11 @@ export default function Sidebar({
     }
 
     // Direct access check via permissions
+    // v3.31.0 — Subscription & Billing is a designation-level toggle (the
+    // admin can hide it from admins/HR by switching it off in the
+    // designation editor); defaults include it for Owner/Super Admin.
     if (item.key === "billing") {
-      return isAdminOrHR;
+      return sidebarModuleKeys.includes("billing");
     }
     if (sidebarModuleKeys.includes(item.key)) return true;
 
@@ -687,7 +789,12 @@ export default function Sidebar({
                     className="h-7 w-auto max-w-[60px] object-contain"
                   />
                 ) : (
-                  <Logo variant="emblem" size="sm" />
+                  <span
+                    className="flex items-center justify-center rounded-lg bg-primary/10 text-primary font-bold text-[11px] w-7 h-7 shrink-0"
+                    title={companyName}
+                  >
+                    {orgInitials}
+                  </span>
                 )}
               </Link>
             ) : (
@@ -708,7 +815,14 @@ export default function Sidebar({
                     className="h-8 w-auto max-w-[150px] object-contain"
                   />
                 ) : (
-                  <Logo variant="text-lockup" size="sm" />
+                  <span className="flex items-center gap-2 min-w-0">
+                    <span className="flex items-center justify-center rounded-lg bg-primary/10 text-primary font-bold text-[11px] w-8 h-8 shrink-0">
+                      {orgInitials}
+                    </span>
+                    <span className="truncate text-sm font-semibold text-foreground">
+                      {companyName}
+                    </span>
+                  </span>
                 )}
               </Link>
             )}
@@ -798,6 +912,36 @@ export default function Sidebar({
                 {section.items.map((item) => {
                   const Icon = item.icon;
                   const isActive = item.href === activeHref;
+                  // v3.30.0 — plan-locked: disabled row + "Upgrade to {plan}"
+                  const upgradePlan = item.planModuleKey
+                    ? moduleUpgradePlan[item.planModuleKey]
+                    : undefined;
+                  const planLocked = item.key ? planLockedKeys.has(item.key) : false;
+
+                  if (planLocked) {
+                    const tip = upgradePlan
+                      ? `${item.name} — included in ${upgradePlan.name}. Upgrade to unlock.`
+                      : `${item.name} — not included in your current plan.`;
+                    return (
+                      <div
+                        key={item.href}
+                        title={tip}
+                        className="group relative flex items-center min-h-[36px] px-2.5 py-1.5 rounded-[10px] text-[13.5px] tracking-tight select-none opacity-55 cursor-not-allowed text-muted-foreground/70"
+                      >
+                        <Icon className={cn("size-[18px] shrink-0 text-muted-foreground/60 stroke-[1.6]", !collapsed && "mr-2.5")} />
+                        {!collapsed && <span className="truncate">{item.name}</span>}
+                        {!collapsed && (
+                          <span className="ml-auto flex items-center gap-1 text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/25">
+                            <Lock className="size-3" />
+                            {upgradePlan ? `Upgrade to ${upgradePlan.name}` : "Upgrade"}
+                          </span>
+                        )}
+                        {collapsed && (
+                          <span className="absolute right-1 top-1 size-2 rounded-full bg-amber-500/80" />
+                        )}
+                      </div>
+                    );
+                  }
 
                   return (
                     <Link
@@ -862,16 +1006,25 @@ export default function Sidebar({
           {!collapsed && <span className="ml-2.5">Employee Helpdesk</span>}
         </Link>
 
-        {/* v3.27.0 — seller attribution: "Powered by GlobizHR" */}
-        {collapsed ? (
-          <p className="mt-1 text-center text-[9px] font-semibold tracking-wide text-label-tertiary select-none">
-            GB
-          </p>
-        ) : (
-          <p className="mt-1.5 text-center text-[10px] font-medium text-label-tertiary select-none">
-            Powered by <span className="font-semibold text-label-secondary">GlobizHR</span>
-          </p>
-        )}
+        {/* v3.29.0 — seller attribution, now toggleable: platform defaults
+            (super-admin) AND-ed with the org's own branding switches. The
+            version number is likewise switchable. */}
+        {sidebarBranding.showPoweredBy &&
+          (collapsed ? (
+            <p className="mt-1 text-center text-[9px] font-semibold tracking-wide text-label-tertiary select-none">
+              GB
+            </p>
+          ) : (
+            <p className="mt-1.5 text-center text-[10px] font-medium text-label-tertiary select-none">
+              Powered by{" "}
+              <span className="font-semibold text-label-secondary">GlobizHR</span>
+              {sidebarBranding.showVersionNo && (
+                <span className="ml-1 font-mono text-[9px] text-label-tertiary">
+                  v3.32.0
+                </span>
+              )}
+            </p>
+          ))}
       </div>
     </aside>
   );

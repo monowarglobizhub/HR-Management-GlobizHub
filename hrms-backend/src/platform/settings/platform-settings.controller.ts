@@ -58,6 +58,19 @@ export class PlatformSettingsController {
 
   // ---- platform SMTP (GlobizHR's own outgoing email) ----
 
+  // v3.29.0 — platform-wide sidebar branding defaults (Powered-by / version)
+  @Get('sidebar-branding')
+  @PlatformRoles('SUPER_ADMIN', 'PLATFORM_ADMIN')
+  async getSidebarBranding() {
+    return this.settingsService.getSidebarBranding();
+  }
+
+  @Put('sidebar-branding')
+  @PlatformRoles('SUPER_ADMIN')
+  async putSidebarBranding(@Body() body: { showPoweredBy?: boolean; showVersionNo?: boolean }) {
+    return this.settingsService.putSidebarBranding(body || {});
+  }
+
   @Get('smtp')
   @PlatformRoles('SUPER_ADMIN', 'PLATFORM_ADMIN')
   async getSmtp() {

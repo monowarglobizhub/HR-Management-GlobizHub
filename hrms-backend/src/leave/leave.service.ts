@@ -5,6 +5,7 @@ import {
   ForbiddenException,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
+import { ApprovalWorkflowsService } from '../approval-workflows/approval-workflows.service';
 import {
   coreIndianHolidays,
   fetchNagerHolidays,
@@ -14,6 +15,7 @@ import {
   LeaveStatus,
   LeaveType,
   TransactionType,
+  Prisma,
 } from '../../generated/prisma/client';
 import { CreateLeaveDto } from './dto/create-leave.dto';
 import { CreateLeavePolicyDto } from './dto/create-leave-policy.dto';
@@ -32,6 +34,7 @@ export class LeaveService {
     private readonly auditService: AuditService,
     private readonly email: EmailService,
     private readonly notifications: NotificationService,
+    private readonly workflows: ApprovalWorkflowsService,
   ) {}
 
   /**
@@ -558,7 +561,12 @@ export class LeaveService {
     const applicant = await this.prisma.employee.findUnique({
       where: { id: employeeId },
       select: {
+        id: true,
         reportingManagerId: true,
+        companyId: true,
+        departmentId: true,
+        roleId: true,
+        designationId: true,
         department: { select: { branchId: true } },
       },
     });
@@ -571,6 +579,24 @@ export class LeaveService {
       });
       approverId = branch?.headEmployeeId || null;
     }
+
+    // v3.30.0 — resolve the configurable approval chain (scoped branch /
+    // department / role / designation-wise). When a workflow matches the
+    // applicant, its resolved steps drive multi-level approvals instead of
+    // the legacy single approver.
+    const wfChain = applicant
+      ? await this.workflows.resolveChain(companyId, 'LEAVE', {
+          id: applicant.id,
+          branchId: applicant.department?.branchId ?? null,
+          departmentId: applicant.departmentId ?? null,
+          roleId: applicant.roleId ?? null,
+          designationId: applicant.designationId ?? null,
+        })
+      : null;
+    const wfSteps = wfChain && wfChain.steps.length > 0 ? wfChain.steps : [];
+    const firstLive = wfSteps.find((st) => st.approverIds.length > 0);
+    const chainJson = firstLive ? ({ workflowId: wfChain!.workflowId, workflowName: wfChain!.workflowName, steps: wfSteps } as any) : null;
+    const chainStartLevel = firstLive ? firstLive.level : 0;
 
     // Transaction to prevent creation race-conditions (Double spending via rapid pending requests)
     const request = await this.prisma.$transaction(async (tx) => {
@@ -624,6 +650,10 @@ export class LeaveService {
           reason: formattedReason,
           status: LeaveStatus.PENDING,
           managerId: approverId || undefined,
+          // v3.30.0 — configurable approval chain snapshot (null = legacy
+          // single-step flow). The first level WITH approvers wins.
+          workflowSteps: chainJson,
+          currentApprovalLevel: chainStartLevel,
         },
       });
     });
@@ -735,8 +765,32 @@ export class LeaveService {
     managerId: string,
     rejectionReason?: string,
   ) {
-    if (!['SUPER_ADMIN', 'HR_HEAD', 'MANAGER', 'OWNER'].includes(role)) {
-      // Branch Heads and explicitly designated approvers may also act.
+    const request = await this.prisma.leaveRequest.findUnique({
+      where: { id: requestId },
+    });
+
+    if (!request || request.companyId !== companyId)
+      throw new NotFoundException('Request not found');
+    if (request.status !== LeaveStatus.PENDING)
+      throw new BadRequestException('Already processed');
+
+    // ── v3.30.0 — configurable chain mode ─────────────────────────────────
+    const wfStepsRaw = (request as any).workflowSteps?.steps;
+    const wfSteps: Array<{ level: number; label: string; approverIds: string[]; isFinal: boolean }> =
+      Array.isArray(wfStepsRaw) ? wfStepsRaw : [];
+    const wfStep = wfSteps.length
+      ? wfSteps.find((st) => st.level === (request as any).currentApprovalLevel) || null
+      : null;
+
+    if (wfStep) {
+      // Eligibility: management always; otherwise the CURRENT step's approvers
+      if (!['SUPER_ADMIN', 'OWNER'].includes(role) && !wfStep.approverIds.includes(managerId)) {
+        throw new ForbiddenException(
+          `Only the current approver level (${wfStep.label}) can action this request`,
+        );
+      }
+    } else if (!['SUPER_ADMIN', 'HR_HEAD', 'MANAGER', 'OWNER'].includes(role)) {
+      // Legacy: Branch Heads and explicitly designated approvers may also act.
       const [isBranchHead, isDesignated] = await Promise.all([
         this.prisma.branch.count({
           where: { companyId, headEmployeeId: managerId },
@@ -750,18 +804,40 @@ export class LeaveService {
       }
     }
 
-    const request = await this.prisma.leaveRequest.findUnique({
-      where: { id: requestId },
-    });
-
-    if (!request || request.companyId !== companyId)
-      throw new NotFoundException('Request not found');
-    if (request.status !== LeaveStatus.PENDING)
-      throw new BadRequestException('Already processed');
-
     // CLAUSE: no self-approval — even a manager/branch head cannot action
     // their own leave; it escalates to their higher authority.
     assertNotSelfApproval(managerId, request.employeeId, 'leave request');
+
+    // v3.30.0 — multi-level advance: approving a non-final step keeps the
+    // request PENDING and moves it to the next level with approvers; the
+    // final step runs the legacy approval path (allocation deduction etc.).
+    if (wfStep && status === LeaveStatus.APPROVED) {
+      const nextLevel = wfSteps
+        .filter((st) => st.level > wfStep.level && st.approverIds.length > 0)
+        .sort((a, b) => a.level - b.level)[0];
+      if (nextLevel) {
+        const bumped = await this.prisma.leaveRequest.update({
+          where: { id: requestId },
+          data: { currentApprovalLevel: nextLevel.level },
+        });
+        // notify the next level's approvers (in-app, best-effort)
+        for (const approverId of nextLevel.approverIds) {
+          if (approverId === request.employeeId) continue;
+          await this.notifications
+            .sendInternalNotification(
+              request.companyId,
+              approverId,
+              'Leave approval needed',
+              `A leave request advanced to your approval level (${nextLevel.label}).`,
+              'LEAVE_REQUEST_APPROVER',
+              '/workspace/leave/admin',
+            )
+            .catch(() => {});
+        }
+        return bumped;
+      }
+      // final step → fall through to the normal APPROVED path
+    }
 
     let result;
     if (status === LeaveStatus.REJECTED) {
@@ -973,6 +1049,28 @@ export class LeaveService {
     });
   }
 
+  /**
+   * v3.30.0 — PENDING requests on configurable chains where the user is an
+   * approver of the CURRENT level (or management).
+   */
+  private async wfPendingForUser(companyId: string, userId: string) {
+    const wfClaims = await this.prisma.leaveRequest.findMany({
+      where: {
+        companyId,
+        status: LeaveStatus.PENDING,
+        workflowSteps: { not: Prisma.DbNull },
+      },
+      orderBy: { createdAt: 'desc' },
+      take: 500,
+    });
+    return wfClaims.filter((r: any) => {
+      const steps = r.workflowSteps?.steps;
+      if (!Array.isArray(steps)) return false;
+      const step = steps.find((st: any) => st.level === r.currentApprovalLevel);
+      return !!step && Array.isArray(step.approverIds) && step.approverIds.includes(userId);
+    });
+  }
+
   async getApprovals(companyId: string, user: { sub: string; role: string }) {
     const isAdminOrHR = ['SUPER_ADMIN', 'OWNER', 'HR_HEAD'].includes(user.role);
     const isManager = user.role === 'MANAGER';
@@ -997,11 +1095,15 @@ export class LeaveService {
     // SECURITY: plain employees have no approvals desk — never expose
     // colleagues' pending requests (they contain private reasons)
     if (!isAdminOrHR && !isManager && branchEmployeeIds.length === 0) {
-      // Still allow requests explicitly routed to this user as approver.
-      const routed = await this.prisma.leaveRequest.count({
-        where: { companyId, status: LeaveStatus.PENDING, managerId: user.sub },
-      });
-      if (routed === 0) return [];
+      // Still allow requests explicitly routed to this user as approver
+      // (legacy managerId routing OR current workflow step, v3.30.0).
+      const [routed, wfMine] = await Promise.all([
+        this.prisma.leaveRequest.count({
+          where: { companyId, status: LeaveStatus.PENDING, managerId: user.sub },
+        }),
+        this.wfPendingForUser(companyId, user.sub),
+      ]);
+      if (routed === 0 && wfMine.length === 0) return [];
     }
 
     let filter: any = { companyId, status: LeaveStatus.PENDING };
@@ -1035,7 +1137,7 @@ export class LeaveService {
       }
     }
 
-    return this.prisma.leaveRequest.findMany({
+    const legacy = await this.prisma.leaveRequest.findMany({
       where: filter,
       include: {
         employee: {
@@ -1054,6 +1156,14 @@ export class LeaveService {
       },
       orderBy: { createdAt: 'desc' },
     });
+
+    // v3.30.0 — merge workflow-mode claims for non-admin approvers (admins
+    // already see every PENDING request via the unrestricted filter).
+    const wfMine = isAdminOrHR ? [] : await this.wfPendingForUser(companyId, user.sub);
+    const seen = new Set(legacy.map((r) => r.id));
+    const merged = [...legacy, ...wfMine.filter((r) => !seen.has(r.id))];
+    merged.sort((a: any, b: any) => (b.createdAt?.getTime?.() || 0) - (a.createdAt?.getTime?.() || 0));
+    return merged;
   }
 
   async getAllCompanyLeaves(

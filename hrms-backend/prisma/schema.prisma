@@ -555,6 +555,10 @@ model CompanySettings {
   // General
   companyName   String?
   companyLogo   String?
+  // v3.29.0 — separate branding surfaces + sidebar version flag
+  sidebarLogo   String?
+  payslipLogo   String?
+  showVersionNo Boolean @default(true)
   // v3.9.8: "Powered by GlobizHR" PDF footer — companies can turn it off;
   // on PAID plans it is hidden automatically regardless of this flag.
   showPoweredBy Boolean @default(true)
@@ -1596,6 +1600,9 @@ model LeaveRequest {
 
   // (Optional but recommended) Map the managerId to the Employee table:
   managerId String?
+  // v3.30.0 — configurable approval chain snapshot (null = legacy single-step)
+  workflowSteps           Json?
+  currentApprovalLevel    Int     @default(0)
   manager   Employee? @relation("ManagerApprovals", fields: [managerId], references: [id]) // ✅ ADD THIS LINE
 
   @@index([companyId, status, createdAt])
@@ -3652,7 +3659,8 @@ model SystemConfig {
   publicCareersPage       Boolean  @default(true)
 
   // ---- Platform-level email (GlobizHR's own SMTP for platform work) ----
-  platformSmtp Json? // {host,port,secure,username,passwordEnc,fromName,fromEmail,enabled}
+  platformSmtp Json?
+  platformBranding Json? // v3.29.0 sidebar branding defaults {showPoweredBy,showVersionNo} // {host,port,secure,username,passwordEnc,fromName,fromEmail,enabled}
 
   updatedAt               DateTime @updatedAt
   updatedBy               String?
@@ -4447,6 +4455,9 @@ model ExpenseClaim {
   // PENDING -> HR_APPROVED -> ACCOUNTS_APPROVED -> BRANCH_APPROVED -> APPROVED -> REIMBURSED | REJECTED
   status       String          @default("PENDING")
   currentLevel Int             @default(1)
+  // v3.30.0 — configurable approval chain (wins over the legacy 4 levels)
+  workflowId    String?
+  workflowSteps Json?
   approvals    Json            @default("[]")
   comment      String?
   createdAt    DateTime        @default(now())
@@ -4694,4 +4705,76 @@ model GratuityPayout {
 
   @@index([companyId, paidDate])
   @@index([employeeId])
+}
+
+// ═══ v3.30.0 — flexible access grants, power hierarchy, approval workflows ═══
+
+enum PermissionGrantScope {
+  USER
+  DEPARTMENT
+  ROLE
+  DESIGNATION
+}
+
+/// Module grants OUTSIDE the designation matrix: an admin can hand any
+/// module (incl. manage action) to a specific user, department, custom role
+/// or designation. Effective access = designation defaults ∪ all matching grants.
+model PermissionGrant {
+  id        String               @id @default(uuid())
+  companyId String
+  scopeType PermissionGrantScope
+  scopeId   String
+  moduleKey String
+  /// grants the sidebar entry (page visible in nav)
+  sidebar   Boolean              @default(false)
+  /// action keys: view/create/edit/delete or "manage"
+  actions   String[]             @default([])
+  grantedBy String?
+  createdAt DateTime             @default(now())
+
+  @@unique([scopeType, scopeId, moduleKey])
+  @@index([companyId, scopeType, scopeId])
+}
+
+/// Visual power hierarchy: ranked bands, 0 = top (Super Admin).
+model PowerRank {
+  id        String   @id @default(uuid())
+  companyId String
+  rank      Int // 0 = most powerful
+  label     String
+  roleKeys  String[] // EmployeeRole enum values covered by this band
+  @@unique([companyId, rank])
+}
+
+/// Tenant-configurable approval chains per event, scoped branch/department/
+/// role/designation-wise; the most specific active scope wins over COMPANY.
+model ApprovalWorkflow {
+  id            String                 @id @default(uuid())
+  companyId     String
+  name          String
+  /// LEAVE | EXPENSE (extensible)
+  eventType     String
+  /// COMPANY | BRANCH | DEPARTMENT | ROLE | DESIGNATION
+  scopeType     String                 @default("COMPANY")
+  scopeId       String?
+  isActive      Boolean                @default(true)
+  createdAt     DateTime               @default(now())
+  steps         ApprovalWorkflowStep[]
+
+  @@index([companyId, eventType])
+}
+
+model ApprovalWorkflowStep {
+  id            String           @id @default(uuid())
+  workflowId    String
+  workflow      ApprovalWorkflow @relation(fields: [workflowId], references: [id], onDelete: Cascade)
+  level         Int // 1..n in approval order
+  label         String
+  /// REPORTING_MANAGER | DEPARTMENT_HEAD | BRANCH_HEAD | SPECIFIC_EMPLOYEE | ROLE | DESIGNATION | POWER_RANK
+  approverType  String
+  /// employeeId / roleId / designationId / rank number (as string)
+  approverValue String?
+  isFinal       Boolean          @default(false)
+
+  @@unique([workflowId, level])
 }

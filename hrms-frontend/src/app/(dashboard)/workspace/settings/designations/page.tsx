@@ -893,9 +893,10 @@ function PermissionEditor({
   const saveMutation = useMutation({
     mutationFn: async () => {
       return await designationsApi.updatePermissions(designation.id, {
-        // Always-on modules are part of every plan and every designation —
-        // keep them in the saved list even though they show as locked chips.
-        sidebarModules: Array.from(new Set([...sidebarModules, ...ALWAYS_ON_MODULE_KEYS])),
+        // v3.31.0 — exactly what the admin toggled; no forced always-on keys.
+        // New designations still START from the role defaults (which include
+        // the core pages), and every module is now explicitly toggleable.
+        sidebarModules,
         // The clock in/out widget is core functionality and auto-enabled at runtime.
         dashboardWidgets: Array.from(new Set([...dashboardWidgets, ...FORCED_WIDGET_KEYS])),
         modulePermissions,
@@ -935,8 +936,9 @@ function PermissionEditor({
     markDirty("sidebar");
   };
   const selectGroup = (group: string) => {
+    // v3.31.0 — every module is toggleable: "All" covers the whole plan-enabled group
     const keys = MODULE_REGISTRY
-      .filter((m) => m.group === group && !m.alwaysOn && isEnabled(m.key))
+      .filter((m) => m.group === group && isEnabled(m.key))
       .map((m) => m.key);
     setSidebarModules((prev) => Array.from(new Set([...prev, ...keys])));
     markDirty("sidebar");
@@ -948,7 +950,7 @@ function PermissionEditor({
   };
   const selectAllSidebar = () => {
     setSidebarModules(
-      MODULE_REGISTRY.filter((m) => !m.alwaysOn && isEnabled(m.key)).map((m) => m.key)
+      MODULE_REGISTRY.filter((m) => isEnabled(m.key)).map((m) => m.key)
     );
     markDirty("sidebar");
   };
@@ -1040,10 +1042,7 @@ function PermissionEditor({
     () => MODULE_REGISTRY.filter((m) => !m.alwaysOn && !isEnabled(m.key)).length,
     [isEnabled]
   );
-  const enabledModuleCount = useMemo(
-    () => new Set([...sidebarModules, ...ALWAYS_ON_MODULE_KEYS]).size,
-    [sidebarModules]
-  );
+  const enabledModuleCount = useMemo(() => sidebarModules.length, [sidebarModules]);
   const sidebarGroups = useMemo(
     () =>
       MODULE_GROUPS.map((group) => ({
@@ -1232,8 +1231,8 @@ function PermissionEditor({
                 const selectableKeys = groupEntries
                   .filter((m) => !m.alwaysOn && isEnabled(m.key))
                   .map((m) => m.key);
-                const selectedInGroup = selectableKeys.filter(
-                  (k) => ALWAYS_ON_MODULE_KEYS.includes(k) || sidebarModules.includes(k)
+                const selectedInGroup = selectableKeys.filter((k) =>
+                  sidebarModules.includes(k)
                 ).length;
                 const lockedInGroup = groupEntries.filter(
                   (m) => !m.alwaysOn && !isEnabled(m.key)
@@ -1272,8 +1271,7 @@ function PermissionEditor({
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 items-start">
                       {entries.map((mod) => {
                         const Icon = getModuleIcon(mod.key);
-                        const selected =
-                          ALWAYS_ON_MODULE_KEYS.includes(mod.key) || sidebarModules.includes(mod.key);
+                        const selected = sidebarModules.includes(mod.key);
                         const planAllowed = Boolean(mod.alwaysOn) || isEnabled(mod.key);
                         const rowKey = `mod:${mod.key}`;
                         return (
@@ -1282,8 +1280,8 @@ function PermissionEditor({
                             icon={Icon}
                             label={mod.name}
                             description={mod.description}
+                            moduleKey={mod.key}
                             selected={selected}
-                            alwaysOn={Boolean(mod.alwaysOn)}
                             planLocked={!planAllowed}
                             expanded={expandedPlanKey === rowKey}
                             onExpandToggle={() =>
@@ -1400,7 +1398,7 @@ function PermissionEditor({
                                 </div>
                               </div>
                             </div>
-                            {!planAllowed && expandedPlanKey === rowKey && <PlanUpgradeCard />}
+                            {!planAllowed && expandedPlanKey === rowKey && <PlanUpgradeCard moduleKey={rowKey} />}
                           </div>
                         );
                       }
@@ -1412,6 +1410,7 @@ function PermissionEditor({
                           icon={Icon}
                           label={mod.name}
                           description={mod.description}
+                          moduleKey={mod.key}
                           selected={perms.length > 0}
                           planLocked={!planAllowed}
                           expanded={expandedPlanKey === rowKey}
@@ -1575,8 +1574,8 @@ function PermissionEditor({
                           icon={LayoutDashboard}
                           label={widget.label}
                           description={description}
+                          moduleKey={WIDGET_MODULE_DEPENDENCY[widget.key]}
                           selected={selected}
-                          alwaysOn={forced}
                           planLocked={!planAllowed && !forced}
                           expanded={expandedPlanKey === rowKey}
                           onExpandToggle={() =>
@@ -1616,9 +1615,9 @@ function PlanGateRow({
   icon: Icon,
   label,
   description,
+  moduleKey,
   selected,
   planLocked,
-  alwaysOn,
   expanded,
   onExpandToggle,
   onToggle,
@@ -1627,9 +1626,9 @@ function PlanGateRow({
   icon: LucideIcon;
   label: string;
   description: string;
+  moduleKey?: string;
   selected: boolean;
   planLocked?: boolean;
-  alwaysOn?: boolean;
   expanded?: boolean;
   onExpandToggle?: () => void;
   onToggle?: () => void;
@@ -1671,8 +1670,7 @@ function PlanGateRow({
         <div className="flex items-center gap-2 shrink-0">
           {children}
           {planLocked && <NotInPlanChip />}
-          {alwaysOn && <AlwaysOnChip />}
-          {!children && !alwaysOn && (
+          {!children && (
             <div className={planLocked ? "opacity-50 pointer-events-none" : ""}>
               <ToggleSwitch enabled={selected} />
             </div>
@@ -1686,7 +1684,7 @@ function PlanGateRow({
           )}
         </div>
       </div>
-      {planLocked && expanded && <PlanUpgradeCard />}
+      {planLocked && expanded && <PlanUpgradeCard moduleKey={moduleKey} />}
     </div>
   );
 }
@@ -1717,8 +1715,42 @@ function AlwaysOnChip() {
 // Inline Upgrade Card (shown when a plan-locked row is clicked)
 // ============================================================
 
-function PlanUpgradeCard() {
-  const { nextPlan, plan } = usePlanModules();
+function PlanUpgradeCard({ moduleKey }: { moduleKey?: string }) {
+  const { nextPlan, plan, moduleUpgradePlan } = usePlanModules();
+
+  // v3.30.0 — the DB entitlement matrix names the exact tier that unlocks
+  // THIS module; show it when known so the badge says what to buy.
+  const target = moduleKey ? moduleUpgradePlan[moduleKey] : undefined;
+  if (target) {
+    return (
+      <div className="mt-2 rounded-xl border border-primary/30 bg-gradient-to-br from-primary/10 via-card to-secondary/10 p-4">
+        <div className="flex items-start gap-2.5">
+          <ArrowUpCircle className="w-5 h-5 text-primary mt-0.5 shrink-0" />
+          <div className="min-w-0 flex-1">
+            <p className="text-sm font-semibold text-foreground">
+              Upgrade to {target.name} to unlock this module
+              {" "}— {formatMonthlyPrice(target.monthlyPrice, target.isPaid)}
+            </p>
+            <p className="text-xs text-muted-foreground mt-0.5">
+              {plan ? `${plan.name} does not include this module. ` : ""}
+              The {target.name} plan adds it to this workspace — sidebar pages
+              and their actions unlock automatically once your plan changes.
+            </p>
+            <p className="text-[11px] text-muted-foreground mt-2.5">
+              Go to{" "}
+              <Link
+                href="/workspace/settings/billing"
+                className="font-semibold text-primary hover:underline"
+              >
+                Subscription &amp; Billing
+              </Link>{" "}
+              to upgrade.
+            </p>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   if (!nextPlan) {
     return (
@@ -1849,8 +1881,8 @@ function SidebarPreview({
   enabledModules: string[];
   designationColor: string;
 }) {
-  // Always-on modules are permanently visible regardless of selection
-  const enabledSet = new Set([...enabledModules, ...ALWAYS_ON_MODULE_KEYS]);
+  // v3.31.0 — the preview shows exactly what this designation will see
+  const enabledSet = new Set([...enabledModules]);
   const visibleModules = SIDEBAR_MODULES.filter((m) => enabledSet.has(m.key));
 
   return (

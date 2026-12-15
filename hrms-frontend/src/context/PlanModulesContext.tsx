@@ -47,6 +47,11 @@ interface PlanModulesContextValue {
   nextPlan: NextPlanInfo | null;
   /** All plan tiers, ordered cheapest first (when the backend provides them). */
   planTiers: PlanTier[];
+  /**
+   * v3.30.0 — moduleKey → the plan tier (from the DB entitlement matrix the
+   * super admin configured) that unlocks it. Empty when nothing is locked.
+   */
+  moduleUpgradePlan: Record<string, PlanTier>;
   /** Is the module included in the tenant's plan? (defaults true while loading) */
   isEnabled: (moduleKey: string) => boolean;
   refresh: () => Promise<void>;
@@ -61,6 +66,7 @@ const PlanModulesContext = createContext<PlanModulesContextValue>({
   modules: [],
   nextPlan: null,
   planTiers: [],
+  moduleUpgradePlan: {},
   isEnabled: () => true,
   refresh: async () => {},
 });
@@ -75,6 +81,7 @@ export function PlanModulesProvider({ children }: { children: React.ReactNode })
     modules: [],
     nextPlan: null,
     planTiers: [],
+    moduleUpgradePlan: {},
   });
 
   const load = useCallback(async () => {
@@ -122,6 +129,22 @@ export function PlanModulesProvider({ children }: { children: React.ReactNode })
                 isPaid: Boolean(t.isPaid),
               }))
           : [],
+        moduleUpgradePlan:
+          d.moduleUpgradePlan && typeof d.moduleUpgradePlan === "object"
+            ? Object.fromEntries(
+                Object.entries(d.moduleUpgradePlan)
+                  .filter(([, v]) => v && typeof v === "object")
+                  .map(([k, v]: any) => [
+                    String(k),
+                    {
+                      code: String(v.code ?? ""),
+                      name: String(v.name ?? v.code ?? "a higher plan"),
+                      monthlyPrice: Number(v.monthlyPrice ?? 0),
+                      isPaid: Boolean(v.isPaid),
+                    },
+                  ]),
+              )
+            : {},
       });
     } catch {
       // On failure keep defaults (everything enabled) — the backend guard
@@ -132,6 +155,29 @@ export function PlanModulesProvider({ children }: { children: React.ReactNode })
 
   useEffect(() => {
     load();
+  }, [load]);
+
+  // v3.31.0 — keep the plan matrix in sync with the super admin: re-pull
+  // when the tab becomes visible / window regains focus (throttled), so a
+  // plan change made in Platform Admin reaches a live tenant session
+  // without a logout.
+  useEffect(() => {
+    let last = 0;
+    const maybeReload = () => {
+      const now = Date.now();
+      if (now - last < 30_000) return;
+      last = now;
+      load();
+    };
+    const onVisible = () => {
+      if (document.visibilityState === "visible") maybeReload();
+    };
+    window.addEventListener("focus", maybeReload);
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      window.removeEventListener("focus", maybeReload);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
   }, [load]);
 
   const isEnabled = useCallback(

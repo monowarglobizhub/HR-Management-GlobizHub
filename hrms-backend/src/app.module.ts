@@ -8,6 +8,8 @@ import { AttendanceModule } from './attendance/attendance.module';
 import { ScheduleModule as CronModule } from '@nestjs/schedule'; // Background Timer
 import { LeaveModule } from './leave/leave.module';
 import { SettingsModule } from './settings/settings.module';
+import { AccessGrantsModule } from './access-grants/access-grants.module';
+import { ApprovalWorkflowsModule } from './approval-workflows/approval-workflows.module';
 import { ScheduleModule } from './schedule/schedule.module'; // Local Shift Engine
 import { OrganizationModule } from './organization/organization.module';
 import { SearchModule } from './search/search.module';
@@ -113,6 +115,8 @@ import { UserModule } from './user/user.module';
     AttendanceModule,
     LeaveModule,
     SettingsModule,
+    AccessGrantsModule,
+    ApprovalWorkflowsModule,
     OrganizationModule,
     SearchModule,
     PayrollModule,

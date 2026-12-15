@@ -286,4 +286,24 @@ export class UpdateCompanySettingsDto {
   @IsIn(['IN'])
   @IsOptional()
   payrollCountry?: string;
+
+  // ── v3.29.0 fix: scheduled report auto-email ──────────────────────────────
+  // These were whitelisted in the service but missing from the DTO, so the
+  // global ValidationPipe (whitelist: true) stripped them from every request —
+  // the "Schedule" toggle in Settings → Email never saved.
+  @IsBoolean()
+  @IsOptional()
+  reportEmailEnabled?: boolean;
+
+  @IsString()
+  @IsOptional()
+  reportEmailFrequency?: string;
+
+  @IsString()
+  @IsOptional()
+  reportEmailRecipients?: string;
+
+  @IsString()
+  @IsOptional()
+  reportEmailBranchId?: string;
 }

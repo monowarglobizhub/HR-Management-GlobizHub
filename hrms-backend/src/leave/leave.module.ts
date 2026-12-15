@@ -5,8 +5,10 @@ import { PrismaModule } from '../prisma/prisma.module';
 import { EmailModule } from '../email/email.module';
 import { NotificationModule } from '../notification/notification.module';
 
+import { ApprovalWorkflowsModule } from '../approval-workflows/approval-workflows.module';
+
 @Module({
-  imports: [PrismaModule, EmailModule, NotificationModule],
+  imports: [ ApprovalWorkflowsModule,PrismaModule, EmailModule, NotificationModule],
   controllers: [LeaveController],
   providers: [LeaveService],
   exports: [LeaveService],

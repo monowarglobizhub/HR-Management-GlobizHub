@@ -5,7 +5,6 @@ import { EmployeeDashboardView } from "@/components/dashboard/EmployeeDashboardV
 import { ManagerDashboardView } from "@/components/dashboard/ManagerDashboardView";
 import { HRDashboardView } from "@/components/dashboard/HRDashboardView";
 import { AdminDashboardView } from "@/components/dashboard/AdminDashboardView";
-import StatutoryNoticeMarquee from "@/components/dashboard/StatutoryNoticeMarquee";
 import { useViewMode } from "@/context/ViewModeContext";
 import { usePermissions } from "@/context/PermissionContext";
 
@@ -37,11 +36,9 @@ export default function DashboardRouter() {
     }
   };
 
-  // Statutory benefits marquee (PF/ESIC facts) pinned to the very top of the
   // employee dashboard — carried over from v3.11.0.
   return (
     <>
-      <StatutoryNoticeMarquee />
       {renderView()}
     </>
   );

@@ -259,7 +259,7 @@ export default function HRPayrollDashboard() {
     const emp = payslip.employee || {};
     // v3.9.8 branding: signed payload logo, else the Settings → Branding one
     const logoDataUrl =
-      (await loadLogoDataUrl(payslip.company?.settings?.companyLogo)) ?? branding.logoDataUrl;
+      (await loadLogoDataUrl(payslip.company?.settings?.payslipLogo || payslip.company?.settings?.companyLogo)) ?? branding.logoDataUrl;
     const doc = await generatePayslipPdf({
       month: payslip.month,
       year: payslip.year,

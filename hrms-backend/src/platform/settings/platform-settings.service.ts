@@ -446,4 +446,32 @@ export class PlatformSettingsService implements OnModuleInit {
       return { ok: false, message: error?.message || 'Connection failed' };
     }
   }
+
+
+  // ── v3.29.0 — platform-wide sidebar branding defaults ───────────────────
+  // Stored on the GLOBAL SystemConfig row next to platformSmtp. Values are
+  // DEFAULTS: each organization can still tighten them in its own settings
+  // (effective = platform AND org, resolved by SettingsService.getSidebarBranding).
+  async getSidebarBranding(): Promise<{ showPoweredBy: boolean; showVersionNo: boolean }> {
+    const sys = await this.prisma.systemConfig.findUnique({ where: { singletonKey: 'GLOBAL' } });
+    const branding = (sys?.platformBranding as any) || {};
+    return {
+      showPoweredBy: branding.showPoweredBy !== false,
+      showVersionNo: branding.showVersionNo !== false,
+    };
+  }
+
+  async putSidebarBranding(body: { showPoweredBy?: boolean; showVersionNo?: boolean }) {
+    const current = await this.getSidebarBranding();
+    const next = {
+      showPoweredBy: body.showPoweredBy === undefined ? current.showPoweredBy : !!body.showPoweredBy,
+      showVersionNo: body.showVersionNo === undefined ? current.showVersionNo : !!body.showVersionNo,
+    };
+    await this.prisma.systemConfig.upsert({
+      where: { singletonKey: 'GLOBAL' },
+      update: { platformBranding: next },
+      create: { singletonKey: 'GLOBAL', platformBranding: next } as any,
+    });
+    return next;
+  }
 }

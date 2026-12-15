@@ -4,7 +4,9 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
+import { Prisma } from '../../generated/prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { ApprovalWorkflowsService, ResolvedChain } from '../approval-workflows/approval-workflows.service';
 import { assertNotSelfApproval, requireRejectionReason } from '../common/approval-guard';
 import { S3Service } from '../s3/s3.service';
 import { NotificationService } from '../notification/notification.service';
@@ -51,6 +53,33 @@ const fromPrismaJson = <T>(value: unknown) => value as T;
 
 const COMPANY_VIEW_ROLES = ['SUPER_ADMIN', 'OWNER', 'HR_HEAD', 'MANAGER'];
 
+/** v3.30.0 — parsed workflow chain snapshot (null = legacy fixed levels). */
+interface WfStepSnapshot {
+  level: number;
+  label: string;
+  approverType: string;
+  approverValue: string | null;
+  isFinal: boolean;
+  approverIds: string[];
+  approverNames: string[];
+}
+
+const parseWfSteps = (raw: unknown): WfStepSnapshot[] | null => {
+  const steps = (raw as any)?.steps;
+  if (!Array.isArray(steps) || steps.length === 0) return null;
+  return steps as WfStepSnapshot[];
+};
+
+const wfStepAt = (steps: WfStepSnapshot[], level: number) =>
+  steps.find((st) => st.level === level) || null;
+
+const wfNextLevel = (steps: WfStepSnapshot[], fromLevel: number): number | null => {
+  for (const st of steps) {
+    if (st.level > fromLevel && st.approverIds.length > 0) return st.level;
+  }
+  return null;
+};
+
 /** Rows of the approvals Json column */
 interface ApprovalEntry {
   level: number;
@@ -70,6 +99,7 @@ export class ExpensesService {
     private s3: S3Service,
     private notifications: NotificationService,
     private audit: AuditService,
+    private workflows: ApprovalWorkflowsService,
   ) {}
 
   // ==========================================
@@ -260,11 +290,24 @@ export class ExpensesService {
 
   /** Throws ForbiddenException when `actor` may not act at the claim's level. */
   private async assertEligibleAtLevel(
-    claim: { companyId: string; branchId: string | null; currentLevel: number },
+    claim: { companyId: string; branchId: string | null; currentLevel: number; workflowSteps?: unknown },
     actor: { id: string; role: string },
   ) {
     // Management can act at any level
     if (actor.role === 'OWNER' || actor.role === 'SUPER_ADMIN') return;
+
+    // v3.30.0 — configurable chain: eligibility = actor is an approver of
+    // the CURRENT step.
+    const wfSteps = parseWfSteps(claim.workflowSteps);
+    if (wfSteps) {
+      const step = wfStepAt(wfSteps, claim.currentLevel);
+      if (!step || !step.approverIds.includes(actor.id)) {
+        throw new ForbiddenException(
+          `You are not an eligible approver at the current level (${step?.label || 'Level ' + claim.currentLevel})`,
+        );
+      }
+      return;
+    }
 
     const companyId = claim.companyId;
     switch (claim.currentLevel) {
@@ -459,6 +502,25 @@ export class ExpensesService {
     const claimantName = this.employeeName(employee);
     const title = dto.title.trim();
 
+    // v3.30.0 — configurable approval chain (branch/dept/role/designation
+    // scoped) wins over the legacy fixed 4-level flow when one matches.
+    const wfChain = await this.workflows.resolveChain(companyId, 'EXPENSE', {
+      id: employee.id,
+      branchId,
+      departmentId: (employee as any).departmentId ?? null,
+      roleId: (employee as any).roleId ?? null,
+      designationId: (employee as any).designationId ?? null,
+    });
+    let wfStepsJson: any = null;
+    let startLevel = 1;
+    if (wfChain && wfChain.steps.length > 0) {
+      const firstLive = wfChain.steps.find((st) => st.approverIds.length > 0);
+      if (firstLive) {
+        wfStepsJson = toPrismaJson(wfChain);
+        startLevel = firstLive.level;
+      }
+    }
+
     const created = await this.prisma.expenseClaim.create({
       data: {
         companyId,
@@ -471,18 +533,22 @@ export class ExpensesService {
         description: dto.description ?? null,
         billUrl: dto.billUrl ?? null,
         status: 'PENDING',
-        currentLevel: 1,
+        currentLevel: startLevel,
         approvals: [],
+        workflowId: wfChain?.workflowId ?? null,
+        workflowSteps: wfStepsJson,
       },
     });
 
     // Auto-skip levels whose approver group is empty (starting at level 1)
-    const { approvals, currentLevel } = await this.appendAutoSkips(
-      companyId,
-      branchId,
-      1,
-      [],
-    );
+    const { approvals, currentLevel } = wfStepsJson
+      ? { approvals: [] as ApprovalEntry[], currentLevel: startLevel }
+      : await this.appendAutoSkips(
+          companyId,
+          branchId,
+          1,
+          [],
+        );
     const claim = await this.prisma.expenseClaim.update({
       where: { id: created.id },
       data: { approvals: toPrismaJson(approvals), currentLevel },
@@ -578,17 +644,46 @@ export class ExpensesService {
       }
     }
 
-    if (levelConditions.length === 0) return [];
+    const legacyConditions = levelConditions.map((c) => ({
+      ...c,
+      workflowSteps: null,
+    }));
 
-    return this.prisma.expenseClaim.findMany({
-      where: {
-        companyId,
-        status: { notIn: TERMINAL_STATUSES },
-        OR: levelConditions,
-      },
-      include: this.claimInclude(),
-      orderBy: { createdAt: 'desc' },
+    const legacy = levelConditions.length
+      ? await this.prisma.expenseClaim.findMany({
+          where: {
+            companyId,
+            status: { notIn: TERMINAL_STATUSES },
+            OR: legacyConditions,
+          },
+          include: this.claimInclude(),
+          orderBy: { createdAt: 'desc' },
+        })
+      : [];
+
+    // v3.30.0 — configurable-chain claims: eligible if the actor is an
+    // approver of the claim's CURRENT step (management sees all).
+    const wfClaims =
+      user.role === 'OWNER' || user.role === 'SUPER_ADMIN'
+        ? []
+        : await this.prisma.expenseClaim.findMany({
+            where: {
+              companyId,
+              status: { notIn: TERMINAL_STATUSES },
+              workflowSteps: { not: Prisma.DbNull },
+            },
+            include: this.claimInclude(),
+            orderBy: { createdAt: 'desc' },
+            take: 500,
+          });
+    const wfMine = wfClaims.filter((c) => {
+      const steps = parseWfSteps((c as any).workflowSteps);
+      if (!steps) return false;
+      const step = wfStepAt(steps, c.currentLevel);
+      return !!step && step.approverIds.includes(user.sub);
     });
+
+    return [...legacy, ...wfMine];
   }
 
   async listCompany(
@@ -658,6 +753,69 @@ export class ExpensesService {
     // CLAUSE: no self-approval — the claimant (even at manager level) cannot
     // release their own claim; it goes to the next approval level / admins.
     assertNotSelfApproval(actor.id, claim.employeeId, 'expense claim');
+
+    // ── v3.30.0 — configurable-chain mode ─────────────────────────────────
+    const wfSteps = parseWfSteps((claim as any).workflowSteps);
+    if (wfSteps) {
+      const step = wfStepAt(wfSteps, claim.currentLevel);
+      const stepLabel = step?.label || `Level ${claim.currentLevel}`;
+      const approverName = await this.actorName(actor.id, actor.name);
+      const approvals: ApprovalEntry[] = [
+        ...(Array.isArray(claim.approvals)
+          ? (fromPrismaJson<ApprovalEntry[]>(claim.approvals))
+          : []),
+        {
+          level: claim.currentLevel,
+          levelName: stepLabel,
+          approverId: actor.id,
+          approverName,
+          action: 'APPROVED',
+          ...(comment ? { comment } : {}),
+          at: new Date().toISOString(),
+        },
+      ];
+
+      const nextLevel = wfNextLevel(wfSteps, claim.currentLevel);
+      const isLast = nextLevel === null;
+      const updated = await this.prisma.expenseClaim.update({
+        where: { id: claim.id },
+        data: {
+          status: isLast ? 'APPROVED' : 'PENDING',
+          currentLevel: isLast ? claim.currentLevel : nextLevel!,
+          approvals: toPrismaJson(approvals),
+          ...(comment ? { comment } : {}),
+        },
+        include: this.claimInclude(),
+      });
+
+      if (!isLast) {
+        const nextStep = wfStepAt(wfSteps, nextLevel!);
+        await this.notifyEmployees(
+          companyId,
+          (nextStep?.approverIds || []).filter((id) => id !== actor.id),
+          'Expense claim approval needed',
+          `${claim.title} (${updated.currency} ${updated.amount}) cleared ${stepLabel} — awaiting ${nextStep?.label || 'next level'} approval.`,
+        );
+      } else {
+        await this.notifyEmployees(
+          companyId,
+          [claim.employeeId],
+          'Expense claim approved',
+          `Your claim "${claim.title}" (${updated.currency} ${updated.amount}) cleared all approval levels.`,
+        );
+      }
+
+      await this.audit.logAction(
+        companyId,
+        actor.id,
+        'APPROVE',
+        'ExpenseClaim',
+        claim.id,
+        { status: claim.status, currentLevel: claim.currentLevel },
+        { status: isLast ? 'APPROVED' : 'PENDING', level: stepLabel },
+      );
+      return updated;
+    }
 
     const level = this.levelDef(claim.currentLevel);
     const approverName = await this.actorName(actor.id, actor.name);
@@ -756,7 +914,11 @@ export class ExpensesService {
     assertNotSelfApproval(actor.id, claim.employeeId, 'expense claim');
     comment = requireRejectionReason(comment);
 
-    const level = this.levelDef(claim.currentLevel);
+    const wfStepsR = parseWfSteps((claim as any).workflowSteps);
+    const wfStepR = wfStepsR ? wfStepAt(wfStepsR, claim.currentLevel) : null;
+    const level = wfStepR
+      ? { level: claim.currentLevel, levelName: wfStepR.label || `Level ${claim.currentLevel}` }
+      : this.levelDef(claim.currentLevel);
     const approverName = await this.actorName(actor.id, actor.name);
     const approvals: ApprovalEntry[] = [
       ...(Array.isArray(claim.approvals)

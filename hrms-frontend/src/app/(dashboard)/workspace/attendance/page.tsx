@@ -199,9 +199,18 @@ export default function AttendanceHubPage() {
   const { toast } = useToast();
   const canEdit = useModulePermission("attendance", "edit");
   const canView = useModulePermission("attendance", "view");
-  const isPrivileged = canEdit || canView;
   const { user } = useViewMode();
   const searchParams = useSearchParams();
+
+  // v3.31.0 — the Company Register / approvals desk is an ADMIN view. A
+  // plain employee's designation only carries the default `view` action for
+  // their own attendance, so role alone no longer opens the register:
+  // privileged = management role, or the designation explicitly grants the
+  // `edit` (manage) action, or branch-head duties.
+  const roleKey = String(user?.role || "");
+  const isManagementRole = ["HR_HEAD", "OWNER", "SUPER_ADMIN", "MANAGER"].includes(roleKey);
+  const isBranchHead = Boolean((user as any)?.isBranchHead);
+  const isPrivileged = isManagementRole || isBranchHead || canEdit;
 
   // FIELD / DEPUTATION APPROVALS: visible to HR Heads / Owners / Super Admins
   // and Managers (the backend scopes Managers to the department they head).

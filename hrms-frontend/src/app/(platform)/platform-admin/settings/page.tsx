@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import { platformApi } from "@/lib/platform-api";
 import PlatformStorageCard from "./PlatformStorageCard";
+import SidebarBrandingCard from "./SidebarBrandingCard";
 import { useToast } from "@/components/ToastProvider";
 
 interface SystemConfig {
@@ -623,6 +624,10 @@ export default function PlatformSettingsPage() {
 
       {/* Platform Email tab */}
       {activeTab === "email" && <PlatformEmailCard />}
+
+      {/* v3.29.0 — sidebar branding defaults (rendered on every tab so the
+          super admin always finds it) */}
+      <SidebarBrandingCard />
 
       {/* v3.27.0 — File storage tab (on-server vs external) */}
       {activeTab === "storage" && <PlatformStorageCard />}
