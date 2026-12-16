@@ -158,6 +158,16 @@ export const employeesApi = {
     });
     return res.data as { photoUrl?: string };
   },
+  // v3.32.1 — admins/HR can set a photo for ANY employee of their org
+  // (the self-service endpoint above only works for the logged-in user).
+  uploadPhotoFor: async (employeeId: string, file: File) => {
+    const form = new FormData();
+    form.append("file", file);
+    const res = await api.post(`/employees/${employeeId}/photo`, form, {
+      headers: { "Content-Type": "multipart/form-data" },
+    });
+    return res.data as { photoUrl?: string };
+  },
 
   // Skills
   addSkill: async (employeeId: string, data: any) => {

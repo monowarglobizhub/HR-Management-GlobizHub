@@ -198,6 +198,24 @@ export class EmployeeController {
     return this.employeeService.updateMyPhoto(req.user.sub, file);
   }
 
+  // v3.32.1 — admins/HR set the photo for ANY employee of their org
+  // (permission-gated like employee.edit; self-service stays on me/photo).
+  @Post(':id/photo')
+  @RequirePermissions('employee.edit')
+  @UseInterceptors(ProfilePhotoFile('file'))
+  async uploadEmployeePhoto(
+    @Request() req,
+    @Param('id') id: string,
+    @UploadedFile() file?: Express.Multer.File,
+  ) {
+    return this.employeeService.updateEmployeePhotoById(
+      req.user.companyId,
+      id,
+      file,
+      req.user.sub,
+    );
+  }
+
   @Get('me/devices')
   async getMyDevices(@Request() req) {
     return this.employeeService.getMyDevices(req.user.sub);

@@ -1,6 +1,6 @@
 "use client";
 
-import api, { API_BASE_URL } from "@/lib/api";
+import api, { resolveAssetUrl, API_BASE_URL } from "@/lib/api";
 
 import React, { useMemo, useState, useEffect } from "react";
 import axios from "axios";
@@ -591,7 +591,7 @@ export default function OnboardingPage() {
                       {/* Candidate Avatar & Details */}
                       <div className="flex items-center gap-4">
                         <Avatar className="h-12 w-12 border border-slate-200">
-                          <AvatarImage src={c.employee.profilePhoto || undefined} />
+                          <AvatarImage src={resolveAssetUrl(c.employee.profilePhoto) || undefined} />
                           <AvatarFallback className="bg-emerald-100 font-bold text-emerald-700">
                             {c.employee.firstName[0]}
                             {c.employee.lastName[0]}

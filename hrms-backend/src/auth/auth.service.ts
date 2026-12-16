@@ -522,6 +522,7 @@ export class AuthService {
 
     // 5. Process and Invite Additional Employees (from Bulk Excel/CSV upload or comma-separated emails)
     const employeesToInvite: Array<{
+      fullName?: string;
       firstName?: string;
       lastName?: string;
       email: string;
@@ -1055,6 +1056,7 @@ export class AuthService {
 
     // 5. Process employee invites (same as the legacy wizard)
     const employeesToInvite: Array<{
+      fullName?: string;
       firstName?: string;
       lastName?: string;
       email: string;
@@ -1182,6 +1184,7 @@ export class AuthService {
     companyId: string,
     adminId: string,
     uniqueInvites: Array<{
+      fullName?: string;
       firstName?: string;
       lastName?: string;
       email: string;
@@ -1241,8 +1244,25 @@ export class AuthService {
             }
           }
 
-          const fName = inv.firstName || inv.email.split('@')[0] || 'Team';
-          const lName = inv.lastName || 'Member';
+          // v3.32.1 — fullName single-column support (auto-split)
+          let invFirst = inv.firstName || '';
+          let invLast = inv.lastName || '';
+          if ((!invFirst || !invLast) && inv.fullName?.trim()) {
+            const tokens = inv.fullName
+              .trim()
+              .replace(/\s+/g, ' ')
+              .replace(/^(mr|mrs|ms|miss|dr|er|prof|rev|shri|smt)\.?\s+/i, '')
+              .replace(/\s+(jr|sr|ii|iii|iv|phd)\.?$/i, '')
+              .split(' ')
+              .filter(Boolean);
+            if (tokens.length === 1 && !invFirst) invFirst = tokens[0];
+            if (tokens.length > 1) {
+              if (!invFirst) invFirst = tokens[0];
+              if (!invLast) invLast = tokens.slice(1).join(' ');
+            }
+          }
+          const fName = invFirst || inv.email.split('@')[0] || 'Team';
+          const lName = invLast || 'Member';
 
           const createdEmp = await this.prisma.employee.create({
             data: {

@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import api from "@/lib/api";
+import { resolveAssetUrl } from "@/lib/api";
 import { useRouter, usePathname } from "next/navigation";
 import {
   Search,
@@ -424,7 +424,10 @@ export default function Header() {
                 </div>
 
                 <Avatar className="h-9 w-9 border border-border">
-                  <AvatarImage src={user?.profileImage || ""} alt={user?.firstName} />
+                  <AvatarImage
+                  src={resolveAssetUrl(user?.profileImage) || ""}
+                  alt={user?.firstName}
+                />
                   <AvatarFallback className="bg-primary/20 text-secondary font-bold">
                     {getInitials(user?.firstName, user?.lastName)}
                   </AvatarFallback>

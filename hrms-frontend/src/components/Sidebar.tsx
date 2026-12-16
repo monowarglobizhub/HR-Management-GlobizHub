@@ -1020,7 +1020,7 @@ export default function Sidebar({
               <span className="font-semibold text-label-secondary">GlobizHR</span>
               {sidebarBranding.showVersionNo && (
                 <span className="ml-1 font-mono text-[9px] text-label-tertiary">
-                  v3.32.0
+                  v3.33.0
                 </span>
               )}
             </p>

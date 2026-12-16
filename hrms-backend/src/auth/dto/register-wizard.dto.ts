@@ -9,6 +9,8 @@ import {
 import { Type } from 'class-transformer';
 
 export class InvitedEmployeeDto {
+  /** v3.32.1 — optional single-column name, split when first/last missing. */
+  @IsString() @IsOptional() fullName?: string;
   @IsString() @IsOptional() firstName?: string;
   @IsString() @IsOptional() lastName?: string;
   @IsEmail() email: string;

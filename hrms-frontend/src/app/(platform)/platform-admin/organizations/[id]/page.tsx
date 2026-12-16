@@ -56,6 +56,11 @@ export default function OrganizationDetailsPage({
   const [error, setError] = useState<string | null>(null);
   const [isDiagnosticModalOpen, setIsDiagnosticModalOpen] = useState(false);
   const [isActionLoading, setIsActionLoading] = useState(false);
+  // v3.33.0 — super-admin seat adjustment for this organization
+  const [isSeatsModalOpen, setIsSeatsModalOpen] = useState(false);
+  const [seatsInput, setSeatsInput] = useState("");
+  const [seatsReason, setSeatsReason] = useState("");
+  const [isSeatsLoading, setIsSeatsLoading] = useState(false);
 
   const fetchDetails = async () => {
     setIsLoading(true);
@@ -73,6 +78,41 @@ export default function OrganizationDetailsPage({
   useEffect(() => {
     fetchDetails();
   }, [id]);
+
+  // v3.33.0 — extend/reduce this organization's pre-paid seat pool
+  const handleSaveSeats = async () => {
+    const seats = parseInt(seatsInput, 10);
+    if (Number.isNaN(seats) || seats < 0) {
+      setError("Enter a valid seat count");
+      return;
+    }
+    setIsSeatsLoading(true);
+    setError(null);
+    try {
+      await platformApi.patch(`/platform/organizations/${id}/seats`, {
+        seats,
+        reason: seatsReason || undefined,
+      });
+      setIsSeatsModalOpen(false);
+      await fetchData();
+    } catch (e: any) {
+      setError(
+        e?.response?.data?.message || "Could not update the seat count"
+      );
+    } finally {
+      setIsSeatsLoading(false);
+    }
+  };
+
+  const openSeatsModal = () => {
+    const current =
+      (data as any)?.subscription?.activeSubscription?.seatsPaid ??
+      (data as any)?.usage?.maxPlanEmployees ??
+      0;
+    setSeatsInput(String(current));
+    setSeatsReason("");
+    setIsSeatsModalOpen(true);
+  };
 
   const handleStatusChange = async (
     newStatus: "VERIFIED" | "SUSPENDED" | "PENDING_VERIFICATION",
@@ -406,6 +446,20 @@ export default function OrganizationDetailsPage({
               <p className="text-xs text-muted-foreground mt-1">
                 Plan Code: <span className="font-mono text-foreground">{subscription.currentPlan?.code || "PLAN_FREE"}</span> · Max Seats: {usage.maxPlanEmployees}
               </p>
+              <p className="text-xs text-muted-foreground mt-1">
+                Pre-paid seats:{" "}
+                <span className="font-mono font-semibold text-foreground">
+                  {subscription.activeSubscription?.seatsPaid ?? "plan default"}
+                </span>
+                {" "}· Active employees:{" "}
+                <span className="font-mono text-foreground">{usage.totalEmployees}</span>
+              </p>
+              <button
+                onClick={openSeatsModal}
+                className="mt-3 px-3 py-1.5 rounded-lg text-[11px] font-semibold border border-primary/40 text-primary hover:bg-primary/10 transition-colors"
+              >
+                Adjust seats
+              </button>
             </div>
             <div className="text-right">
               <span className="text-2xl font-bold text-foreground">
@@ -739,7 +793,67 @@ export default function OrganizationDetailsPage({
       )}
 
       {/* Controlled Diagnostic Support Access Modal */}
-      <ControlledAccessModal
+            {/* v3.33.0 — super-admin seat adjustment */}
+      {isSeatsModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+          <div
+            className="absolute inset-0 bg-black/60 backdrop-blur-xs"
+            onClick={() => !isSeatsLoading && setIsSeatsModalOpen(false)}
+          />
+          <div className="relative w-full max-w-md rounded-2xl bg-card border border-border shadow-xl p-6 space-y-4">
+            <div>
+              <h3 className="text-lg font-bold text-foreground">Adjust pre-paid seats</h3>
+              <p className="text-xs text-muted-foreground mt-1">
+                Sets the organization's seat pool (Subscription.seatsPaid) directly. The new count cannot be
+                below the current active employees. This is audited.
+              </p>
+            </div>
+            <div className="space-y-1.5">
+              <label className="text-xs font-medium text-foreground">Seat count</label>
+              <input
+                type="number"
+                min={0}
+                value={seatsInput}
+                onChange={(e) => setSeatsInput(e.target.value)}
+                className="w-full py-2 px-3 rounded-lg bg-background border border-border text-sm text-foreground focus:outline-none focus:ring-1 focus:ring-primary"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <label className="text-xs font-medium text-foreground">Reason (optional)</label>
+              <input
+                type="text"
+                value={seatsReason}
+                onChange={(e) => setSeatsReason(e.target.value)}
+                placeholder="e.g. Contract upgrade committed offline"
+                className="w-full py-2 px-3 rounded-lg bg-background border border-border text-sm text-foreground focus:outline-none focus:ring-1 focus:ring-primary"
+              />
+            </div>
+            {error && (
+              <p className="text-xs text-destructive">{error}</p>
+            )}
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                onClick={() => setIsSeatsModalOpen(false)}
+                disabled={isSeatsLoading}
+                className="px-4 py-2 rounded-lg text-xs font-semibold border border-border text-foreground hover:bg-muted"
+              >
+                Cancel
+              </button>
+              <button
+                onClick={handleSaveSeats}
+                disabled={isSeatsLoading}
+                className="px-4 py-2 rounded-lg text-xs font-semibold bg-primary text-primary-foreground hover:bg-primary/90 disabled:opacity-60 flex items-center gap-1.5"
+              >
+                {isSeatsLoading && (
+                  <span className="h-3 w-3 rounded-full border-2 border-primary-foreground/40 border-t-transparent animate-spin" />
+                )}
+                Save seats
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+<ControlledAccessModal
         isOpen={isDiagnosticModalOpen}
         onClose={() => setIsDiagnosticModalOpen(false)}
         organizationId={overview.id}

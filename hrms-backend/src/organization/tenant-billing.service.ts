@@ -436,17 +436,22 @@ export class TenantBillingService {
     let baseAmount = quote.baseAmount;
     let couponCode: string | null = null;
 
+    let freeCheckout = false;
     if (dto.couponCode && dto.couponCode.trim()) {
       const validated = await this.platformBilling.validateCoupon(
         dto.couponCode,
         baseAmount,
       );
-      baseAmount = validated.finalAmount;
+      baseAmount = Math.max(0, validated.finalAmount);
       couponCode = validated.code;
     }
 
+    // v3.33.0 — a coupon can legitimately zero out the amount (100% or
+    // full-value codes). Instead of refusing checkout, settle it for free:
+    // the invoice is marked PAID with a zero-value COUPON payment and the
+    // plan/seat activation below proceeds immediately.
     if (baseAmount <= 0) {
-      throw new BadRequestException('Computed amount must be greater than zero');
+      freeCheckout = true;
     }
 
     const gst = computeGst(
@@ -580,6 +585,23 @@ export class TenantBillingService {
         },
       })
       .catch(() => {});
+
+    // v3.33.0 — fully-discounted checkout: no gateway, instant settlement.
+    if (freeCheckout) {
+      await this.settleFreeInvoice(invoice, couponCode, actor);
+      return {
+        freeCheckout: true,
+        message: 'Coupon covered the entire amount — your plan is active.',
+        invoice: {
+          id: invoice.id,
+          invoiceNumber: invoice.invoiceNumber,
+          amountDue: Number(invoice.amountDue),
+          currency: invoice.currency,
+          couponCode,
+          status: 'PAID',
+        },
+      };
+    }
 
     return this.buildCheckoutResponse(invoice, null);
   }
@@ -779,11 +801,47 @@ export class TenantBillingService {
     companyId: string,
     seats: number,
     actor: { id: string; email: string },
+    couponCode?: string,
   ) {
     const n = Math.floor(Number(seats) || 0);
     if (n < 1) throw new BadRequestException('Seat count must be at least 1');
 
     const quote = await this.seatQuote(companyId, n);
+    // v3.33.0 — coupons now apply to seat top-ups as well: discount the
+    // prorated seat base, recompute GST on the discounted base. A coupon
+    // that zeroes the amount settles the purchase instantly (no gateway).
+    let seatCouponCode: string | null = null;
+    if (couponCode && couponCode.trim()) {
+      const validated = await this.platformBilling.validateCoupon(
+        couponCode,
+        quote.baseAmount,
+      );
+      const discountedBase = Math.max(0, validated.finalAmount);
+      const config0 = await this.settings.getConfig();
+      const company0 = await this.prisma.company.findUnique({
+        where: { id: companyId },
+        select: { state: true },
+      });
+      const gst0 = computeGst(
+        discountedBase,
+        config0.gstPercent,
+        company0?.state,
+        config0.sellerState,
+        config0.gstEnabled,
+      );
+      quote.baseAmount = discountedBase;
+      quote.amount = Math.round((discountedBase + gst0.taxAmount) * 100) / 100;
+      quote.tax = {
+        label: gst0.taxLabel,
+        rate: gst0.taxRate,
+        amount: gst0.taxAmount,
+        cgst: gst0.cgstAmount,
+        sgst: gst0.sgstAmount,
+        igst: gst0.igstAmount,
+        placeOfSupply: gst0.placeOfSupply,
+      };
+      seatCouponCode = validated.code;
+    }
     const config = await this.settings.getConfig();
     const company = await this.prisma.company.findUnique({
       where: { id: companyId },
@@ -811,6 +869,7 @@ export class TenantBillingService {
         dueDate: new Date(now.getTime() + config.invoiceDueDays * 86400000),
         periodStart: now,
         periodEnd: contractEndsAt,
+        couponCode: seatCouponCode,
         perUserPrice: config.pricePerUserPerMonth,
         userCount: n,
         kind: 'SEATS',
@@ -849,6 +908,31 @@ export class TenantBillingService {
         },
       })
       .catch(() => {});
+
+    // v3.33.0 — fully-discounted seat purchase: settle immediately and grow
+    // the pre-paid seat pool without a gateway round-trip.
+    if (Number(quote.amount) <= 0) {
+      await this.settleFreeInvoice(invoice, seatCouponCode, actor);
+      await this.prisma.subscription.update({
+        where: { id: subscription.id },
+        data: { seatsPaid: (subscription.seatsPaid ?? 0) + n },
+      });
+      this.subGuard.invalidate(companyId);
+      return {
+        freeCheckout: true,
+        message: 'Coupon covered the entire amount — seats added instantly.',
+        invoice: {
+          id: invoice.id,
+          invoiceNumber: invoice.invoiceNumber,
+          amountDue: Number(invoice.amountDue),
+          currency: invoice.currency,
+          couponCode: seatCouponCode,
+          status: 'PAID',
+        },
+        seatsAdded: n,
+        seatsPaid: (subscription.seatsPaid ?? 0) + n,
+      };
+    }
 
     return this.buildCheckoutResponse(invoice, null);
   }
@@ -904,6 +988,121 @@ export class TenantBillingService {
     }
 
     return buffer;
+  }
+
+  /**
+   * v3.33.0 — settle a fully-discounted invoice without a gateway: mark the
+   * invoice PAID, record a zero-value COUPON payment (idempotent) and
+   * consume the coupon exactly once.
+   */
+  private async settleFreeInvoice(
+    invoice: {
+      id: string;
+      companyId?: string;
+      invoiceNumber: string;
+      amountDue: any;
+      currency: string;
+    },
+    couponCode: string | null,
+    actor: { id: string; email: string },
+  ) {
+    await this.prisma.invoice.update({
+      where: { id: invoice.id },
+      data: {
+        amountPaid: Number(invoice.amountDue) || 0,
+        status: 'PAID',
+        paidAt: new Date(),
+      },
+    });
+    await this.prisma.payment.upsert({
+      where: { idempotencyKey: `coupon_${invoice.id}` },
+      update: { status: 'SUCCEEDED', failureReason: null },
+      create: {
+        invoiceId: invoice.id,
+        amount: Number(invoice.amountDue) || 0,
+        currency: invoice.currency || 'INR',
+        gateway: 'COUPON',
+        idempotencyKey: `coupon_${invoice.id}`,
+        status: 'SUCCEEDED',
+      },
+    });
+    if (couponCode) {
+      await this.prisma.coupon
+        .updateMany({
+          where: { code: couponCode },
+          data: { usageCount: { increment: 1 } },
+        })
+        .catch(() => {});
+    }
+    await this.prisma.platformAuditLog
+      .create({
+        data: {
+          actorEmail: actor.email,
+          actorRole: 'TENANT_ADMIN',
+          action: 'FREE_CHECKOUT_SETTLED',
+          targetEntity: 'Invoice',
+          targetId: invoice.id,
+          companyId: (invoice as any).companyId,
+          afterState: {
+            invoiceNumber: invoice.invoiceNumber,
+            couponCode,
+            amount: Number(invoice.amountDue) || 0,
+            settledBy: 'COUPON',
+          } as any,
+        },
+      })
+      .catch(() => {});
+  }
+
+  /**
+   * v3.33.0 — tenant-facing coupon preview: validates the code server-side
+   * against the LIVE quote (contract or prorated seats), recomputes GST on
+   * the discounted base and returns the payable amount so the UI can show
+   * the discount before checkout — and flag a full-discount instant purchase.
+   */
+  async couponPreview(
+    companyId: string,
+    code: string,
+    mode: 'contract' | 'seats',
+    seats?: number,
+  ) {
+    const clean = (code || '').trim().toUpperCase();
+    if (!clean) throw new BadRequestException('Coupon code is required');
+
+    const [config, company] = await Promise.all([
+      this.settings.getConfig(),
+      this.prisma.company.findUnique({
+        where: { id: companyId },
+        select: { state: true },
+      }),
+    ]);
+    const q =
+      mode === 'seats'
+        ? await this.seatQuote(companyId, Math.max(1, Math.floor(Number(seats) || 1)))
+        : await this.quote(companyId);
+
+    const validated = await this.platformBilling.validateCoupon(clean, q.baseAmount);
+    const discountedBase = Math.max(0, validated.finalAmount);
+    const gst = computeGst(
+      discountedBase,
+      config.gstPercent,
+      company?.state,
+      config.sellerState,
+      config.gstEnabled,
+    );
+    const payable = Math.round((discountedBase + gst.taxAmount) * 100) / 100;
+
+    return {
+      code: validated.code,
+      name: validated.name,
+      discountType: validated.discountType,
+      discountValue: validated.discountValue,
+      originalAmount: q.amount,
+      discountAmount: Math.round((q.amount - payable) * 100) / 100,
+      payable,
+      currency: q.currency,
+      freeCheckout: payable <= 0,
+    };
   }
 
   /**

@@ -141,6 +141,10 @@ export default function WorkspaceBillingPage() {
     gstPercent: number;
   } | null>(null);
   const [couponCode, setCouponCode] = useState("");
+  // v3.33.0 — live server-validated discount preview (nothing consumed)
+  const [couponPreview, setCouponPreview] = useState<any>(null);
+  const [couponPreviewLoading, setCouponPreviewLoading] = useState(false);
+  const [couponPreviewError, setCouponPreviewError] = useState<string | null>(null);
   const [isCheckingOut, setIsCheckingOut] = useState(false);
   const [checkout, setCheckout] = useState<CheckoutResponse | null>(null);
   const [checkoutDone, setCheckoutDone] = useState(false);
@@ -151,6 +155,64 @@ export default function WorkspaceBillingPage() {
     "contract"
   );
   const [seatsCount, setSeatsCount] = useState(1);
+  // v3.33.0 — shared discount-code field for BOTH the contract upgrade and
+  // the seat top-up modes, with a live server-validated discount preview.
+  const couponField = (
+    <div className="mb-4">
+      <label className="block text-foreground font-medium mb-1.5 text-xs">
+        Discount code (optional)
+      </label>
+      <div className="flex items-center gap-2">
+        <div className="relative flex-1">
+          <TicketPercent className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
+          <input
+            type="text"
+            placeholder="e.g. LAUNCH50"
+            value={couponCode}
+            onChange={(e) => setCouponCode(e.target.value.toUpperCase())}
+            className="w-full pl-9 pr-3 py-2 rounded-lg bg-card border border-border text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-primary"
+          />
+        </div>
+      </div>
+      {couponPreviewLoading && couponCode.trim().length >= 3 && (
+        <p className="text-[10px] text-muted-foreground mt-1.5 flex items-center gap-1">
+          <Loader2 className="h-3 w-3 animate-spin" /> Checking code…
+        </p>
+      )}
+      {couponPreviewError && (
+        <p className="text-[10px] text-destructive mt-1.5">{couponPreviewError}</p>
+      )}
+      {couponPreview && !couponPreviewError && (
+        <div className="mt-1.5 rounded-lg border border-primary/30 bg-primary/5 px-2.5 py-2 text-[11px] space-y-1">
+          {couponPreview.freeCheckout ? (
+            <p className="text-primary font-semibold flex items-center gap-1.5">
+              <TicketPercent className="h-3 w-3" />
+              100% covered — purchase completes instantly, no payment needed
+            </p>
+          ) : (
+            <>
+              <div className="flex justify-between">
+                <span className="text-muted-foreground">Discount ({couponPreview.code})</span>
+                <span className="text-primary font-semibold font-mono">
+                  −₹{Number(couponPreview.discountAmount).toLocaleString()}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-muted-foreground font-semibold">You pay</span>
+                <span className="text-primary font-bold font-mono">
+                  ₹{Number(couponPreview.payable).toLocaleString()}
+                </span>
+              </div>
+            </>
+          )}
+        </div>
+      )}
+      <p className="text-[10px] text-muted-foreground mt-1">
+        Codes are validated server-side; usage is counted once per settled invoice.
+      </p>
+    </div>
+  );
+
   const [seatQuote, setSeatQuote] = useState<
     | {
         seats: number;
@@ -299,6 +361,35 @@ export default function WorkspaceBillingPage() {
     };
   }, [upgradeModalOpen, modalMode, seatsCount]);
 
+  // v3.33.0 — validate the discount code against the live server quote and
+  // show the discounted payable amount BEFORE checkout; a code that zeroes
+  // the amount announces an instant, payment-free purchase.
+  useEffect(() => {
+    const code = couponCode.trim();
+    if (!upgradeModalOpen || modalMode === "invoice" || code.length < 3) {
+      setCouponPreview(null);
+      setCouponPreviewError(null);
+      return;
+    }
+    const mode = modalMode === "seats" ? "seats" : "contract";
+    const t = setTimeout(async () => {
+      setCouponPreviewLoading(true);
+      setCouponPreviewError(null);
+      try {
+        const res = await organizationApi.previewCoupon(code, mode, seatsCount);
+        setCouponPreview(res);
+      } catch (err: any) {
+        setCouponPreview(null);
+        setCouponPreviewError(
+          err?.response?.data?.message || "This discount code is not valid."
+        );
+      } finally {
+        setCouponPreviewLoading(false);
+      }
+    }, 600);
+    return () => clearTimeout(t);
+  }, [upgradeModalOpen, modalMode, couponCode, seatsCount]);
+
   const loadRazorpayScript = (): Promise<boolean> =>
     new Promise((resolve) => {
       if (window.Razorpay) return resolve(true);
@@ -367,6 +458,17 @@ export default function WorkspaceBillingPage() {
       const res = await organizationApi.startCheckout(
         couponCode.trim() || undefined
       );
+      if (res?.freeCheckout) {
+        // v3.33.0 — coupon covered the entire amount: nothing to pay.
+        closeUpgradeModal();
+        await fetchOverview();
+        toast(
+          res.message ||
+            "Coupon covered the entire amount — your plan is active.",
+          "success"
+        );
+        return;
+      }
       await runGatewayFlow(res);
     } catch (err: any) {
       toast(
@@ -382,7 +484,19 @@ export default function WorkspaceBillingPage() {
   const handleSeatCheckout = async () => {
     setIsCheckingOut(true);
     try {
-      const res = await organizationApi.startSeatCheckout(seatsCount);
+      const res = await organizationApi.startSeatCheckout(
+        seatsCount,
+        couponCode.trim() || undefined
+      );
+      if (res?.freeCheckout) {
+        closeUpgradeModal();
+        await fetchOverview();
+        toast(
+          res.message || "Coupon covered the entire amount — seats added.",
+          "success"
+        );
+        return;
+      }
       await runGatewayFlow(res);
     } catch (err: any) {
       toast(
@@ -939,6 +1053,8 @@ export default function WorkspaceBillingPage() {
                       )}
                     </div>
 
+                    {couponField}
+
                     <button
                       onClick={handleSeatCheckout}
                       disabled={isCheckingOut || isLoadingSeatQuote || !seatQuote}
@@ -951,6 +1067,8 @@ export default function WorkspaceBillingPage() {
                       )}
                       {isCheckingOut
                         ? "Preparing secure checkout…"
+                        : couponPreview?.freeCheckout
+                        ? `Buy ${seatsCount} seat${seatsCount > 1 ? "s" : ""} — free with ${couponPreview.code}`
                         : seatQuote
                         ? `Buy ${seatsCount} seat${seatsCount > 1 ? "s" : ""} — ₹${seatQuote.amount.toLocaleString()}`
                         : "Buy seats"}
@@ -1068,26 +1186,7 @@ export default function WorkspaceBillingPage() {
                   </p>
                 </div>
 
-                <div className="mb-4">
-                  <label className="block text-foreground font-medium mb-1.5 text-xs">
-                    Discount code (optional)
-                  </label>
-                  <div className="flex items-center gap-2">
-                    <div className="relative flex-1">
-                      <TicketPercent className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
-                      <input
-                        type="text"
-                        placeholder="e.g. LAUNCH50"
-                        value={couponCode}
-                        onChange={(e) => setCouponCode(e.target.value.toUpperCase())}
-                        className="w-full pl-9 pr-3 py-2 rounded-lg bg-card border border-border text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-primary"
-                      />
-                    </div>
-                  </div>
-                  <p className="text-[10px] text-muted-foreground mt-1">
-                    Codes are validated server-side; usage is counted once per settled invoice.
-                  </p>
-                </div>
+                {couponField}
 
                 <button
                   onClick={handleStartCheckout}
@@ -1099,7 +1198,13 @@ export default function WorkspaceBillingPage() {
                   ) : (
                     <CreditCard className="w-4 h-4" />
                   )}
-                  {isCheckingOut ? "Preparing secure checkout…" : `Pay ₹${quote?.amount ?? ""} securely`}
+                  {isCheckingOut
+                    ? "Preparing secure checkout…"
+                    : couponPreview?.freeCheckout
+                    ? `Activate now — ${couponPreview.code} covers 100%`
+                    : couponPreview && !couponPreviewError
+                    ? `Pay ₹${Number(couponPreview.payable).toLocaleString()} securely (with ${couponPreview.code})`
+                    : `Pay ₹${quote?.amount ?? ""} securely`}
                 </button>
                   </>
                 )}

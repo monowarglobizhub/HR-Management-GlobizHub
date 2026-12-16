@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useRef, type ReactNode } from "react";
 import api from "@/lib/api";
+import { resolveAssetUrl } from "@/lib/api";
 import Link from "next/link";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import axios from "axios";
@@ -651,11 +652,9 @@ export default function EnterpriseScheduleManager() {
 
   // "On Shift Now" chip helpers (same pattern as the employee directory)
   const getProfilePhotoUrl = (photoPath?: string | null) => {
-    if (!photoPath) return "";
-    if (photoPath.startsWith("http://") || photoPath.startsWith("https://")) {
-      return photoPath;
-    }
-    return `${API_BASE_URL}${photoPath}`;
+    // v3.32.1 — delegate to resolveAssetUrl: prefixes the API origin AND
+    // re-anchors legacy localhost-absolute rows that used to 404.
+    return resolveAssetUrl(photoPath);
   };
   const getInitials = (firstName?: string, lastName?: string) => {
     if (!firstName) return "E";

@@ -1,6 +1,6 @@
 "use client";
 
-import api, { API_BASE_URL } from "@/lib/api";
+import api, { resolveAssetUrl, API_BASE_URL } from "@/lib/api";
 
 import { useState, useEffect, useRef } from "react";
 import { useRouter } from "next/navigation";
@@ -70,7 +70,7 @@ export default function EmployeeProfileSettings() {
         uanNumber: user.uanNumber || "",
         esicIpNumber: user.esicIpNumber || "",
       });
-      setPreviewImage(user.profileImage || null);
+      setPreviewImage(resolveAssetUrl(user.profileImage) || null);
     }
   }, [user]);
 

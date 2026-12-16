@@ -9,7 +9,7 @@ import { BulkAssignTemplateDialog } from "@/components/payroll/BulkAssignTemplat
 import { useEffect, useState, useCallback, useMemo } from "react";
 import { useSearchParams } from "next/navigation";
 import { useQuery } from "@tanstack/react-query";
-import api, { employeesApi, API_BASE_URL } from "@/lib/api";
+import api, { resolveAssetUrl, employeesApi, API_BASE_URL } from "@/lib/api";
 import { downloadEmployeeBlob } from "@/lib/api/employees";
 import {
   Loader2,
@@ -253,12 +253,10 @@ function EmployeeDirectoryPageInner() {
     }
   }
 
-  const getProfilePhotoUrl = (photoPath?: string) => {
-    if (!photoPath) return "";
-    if (photoPath.startsWith("http://") || photoPath.startsWith("https://")) {
-      return photoPath;
-    }
-    return `${API_BASE_URL}${photoPath}`;
+  const getProfilePhotoUrl = (photoPath?: string | null) => {
+    // v3.32.1 — delegate to resolveAssetUrl: prefixes the API origin AND
+    // re-anchors legacy localhost-absolute rows that used to 404.
+    return resolveAssetUrl(photoPath);
   };
 
   const getInitials = (firstName?: string, lastName?: string) => {

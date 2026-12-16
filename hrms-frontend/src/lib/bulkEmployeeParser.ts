@@ -96,7 +96,7 @@ export interface SystemFieldDef {
 export const SYSTEM_FIELDS: SystemFieldDef[] = [
   { key: "firstName", label: "First Name", required: true, aliases: ["firstname", "fname", "givenname"] },
   { key: "lastName", label: "Last Name", required: true, aliases: ["lastname", "lname", "surname"] },
-  { key: "fullName", label: "Full Name (auto-split)", required: false, aliases: ["fullname", "name", "employeename", "staffname", "candidateName"] },
+  { key: "fullName", label: "Full Name (auto-split)", required: false, aliases: ["fullname", "name", "employeename", "employeefullname", "empname", "empfullname", "staffname", "candidatename", "employeesname", "employeename1"] },
   { key: "email", label: "Email", required: false, aliases: ["email", "emailaddress", "workemail", "mail"] },
   { key: "phone", label: "Phone", required: false, aliases: ["phone", "phonenumber", "mobile", "contact", "cell"] },
   { key: "department", label: "Department", required: false, aliases: ["department", "dept", "division"] },
@@ -324,7 +324,20 @@ function buildRow(
     for (const [key, val] of Object.entries(displayRow)) {
       const normalized = normalizeKey(key);
       const value = (val ?? "").toString().trim();
-      if (value && ["name", "fullname", "employeename"].includes(normalized)) {
+      if (
+        value &&
+        [
+          "name",
+          "fullname",
+          "employeename",
+          "employeefullname",
+          "empname",
+          "empfullname",
+          "staffname",
+          "candidatename",
+          "employeesname",
+        ].includes(normalized)
+      ) {
         const split = splitFullName(value);
         firstName = split.firstName;
         lastName = split.lastName;
@@ -641,6 +654,7 @@ export async function parseEmployeeFile(
 
 const SAMPLE_HEADERS = [
   "Employee ID",
+  "Full Name",
   "First Name*",
   "Last Name*",
   "Email*",

@@ -21,6 +21,11 @@ export class SeatCheckoutDto {
   @IsInt()
   @Min(1)
   seats: number;
+
+  // v3.33.0 — optional discount code; zeroes the amount → instant purchase.
+  @IsOptional()
+  @IsString()
+  couponCode?: string;
 }
 
 @Controller('organization')
@@ -83,10 +88,32 @@ export class TenantBillingController {
    */
   @Post('billing/seats/checkout')
   async seatCheckout(@Request() req, @Body() dto: SeatCheckoutDto) {
-    return this.tenantBilling.seatCheckout(req.user.companyId, Number(dto.seats), {
-      id: req.user.sub,
-      email: req.user.email,
-    });
+    return this.tenantBilling.seatCheckout(
+      req.user.companyId,
+      Number(dto.seats),
+      {
+        id: req.user.sub,
+        email: req.user.email,
+      },
+      dto.couponCode,
+    );
+  }
+
+  /**
+   * v3.33.0 — validate a discount code against the live quote so the UI can
+   * show the discount before checkout (side-effect free; nothing consumed).
+   */
+  @Post('billing/coupon/preview')
+  async couponPreview(
+    @Request() req,
+    @Body() dto: { couponCode?: string; mode?: string; seats?: number },
+  ) {
+    return this.tenantBilling.couponPreview(
+      req.user.companyId,
+      dto.couponCode || '',
+      dto.mode === 'seats' ? 'seats' : 'contract',
+      dto.seats,
+    );
   }
 
   /** Create the payable invoice + Razorpay order (amount computed server-side) */

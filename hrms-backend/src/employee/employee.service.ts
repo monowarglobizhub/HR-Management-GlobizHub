@@ -1278,6 +1278,47 @@ export class EmployeeService {
     return { photoUrl };
   }
 
+  /**
+   * v3.32.1 — photo upload for ANY employee of the caller's company
+   * (admin/HR flow; permission `employee.edit` enforced at the controller).
+   */
+  async updateEmployeePhotoById(
+    companyId: string,
+    employeeId: string,
+    file: Express.Multer.File | undefined,
+    actorId: string,
+  ) {
+    if (!file) {
+      throw new BadRequestException('No photo file uploaded');
+    }
+    const target = await this.prisma.employee.findFirst({
+      where: { id: employeeId, companyId },
+      select: { id: true, companyId: true },
+    });
+    if (!target) {
+      throw new NotFoundException('Employee not found in your organization');
+    }
+    const photoUrl = profilePhotoPublicUrl(file.filename);
+    const updated = await this.prisma.employee.update({
+      where: { id: employeeId },
+      data: { profilePhoto: photoUrl },
+      select: { id: true, companyId: true, profilePhoto: true },
+    });
+
+    await this.auditService
+      .logAction(
+        companyId,
+        actorId,
+        'UPDATE',
+        'Employee',
+        employeeId,
+        { info: 'Profile photo updated by admin' },
+      )
+      .catch(() => {});
+
+    return { photoUrl };
+  }
+
   async getMyDevices(employeeId: string) {
     return this.prisma.employeeDevice.findMany({
       where: { employeeId },
@@ -2199,13 +2240,33 @@ export class EmployeeService {
         .update(rawInviteToken)
         .digest('hex');
 
+      // v3.32.1 — accept a single "Full Name" column: split into first/last
+      // (first token → first name, remainder → last name) when the explicit
+      // columns are missing. Honorifics/suffixes stripped.
+      let rowFirstName = row.firstName?.trim() || '';
+      let rowLastName = row.lastName?.trim() || '';
+      if ((!rowFirstName || !rowLastName) && row.fullName?.trim()) {
+        const tokens = row.fullName
+          .trim()
+          .replace(/\s+/g, ' ')
+          .replace(/^(mr|mrs|ms|miss|dr|er|prof|rev|shri|smt)\.?\s+/i, '')
+          .replace(/\s+(jr|sr|ii|iii|iv|phd)\.?$/i, '')
+          .split(' ')
+          .filter(Boolean);
+        if (tokens.length === 1) {
+          if (!rowFirstName) rowFirstName = tokens[0];
+        } else if (tokens.length > 1) {
+          if (!rowFirstName) rowFirstName = tokens[0];
+          if (!rowLastName) rowLastName = tokens.slice(1).join(' ');
+        }
+      }
       const firstName =
-        row.firstName?.trim() ||
+        rowFirstName ||
         (row.email && !row.email.endsWith('@noemail.local')
           ? row.email.split('@')[0]
           : '') ||
         'Team';
-      const lastName = row.lastName?.trim() || 'Member';
+      const lastName = rowLastName || 'Member';
 
       try {
         const createdEmp = await this.prisma.employee.create({

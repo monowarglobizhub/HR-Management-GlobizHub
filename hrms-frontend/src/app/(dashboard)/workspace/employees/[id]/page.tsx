@@ -1,9 +1,9 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import api, { employeesApi, organizationApi, API_BASE_URL } from "@/lib/api";
+import api, { resolveAssetUrl, employeesApi, organizationApi, API_BASE_URL } from "@/lib/api";
 import { authApi } from "@/lib/api/auth";
 import type { Branch } from "@/lib/api/organization";
 import { useForm } from "react-hook-form";
@@ -33,8 +33,7 @@ import {
   Clock,
   KeyRound,
   Copy,
-  RefreshCw,
-} from "lucide-react";
+  RefreshCw, Camera } from "lucide-react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { useModulePermission } from "@/context/PermissionContext";
@@ -145,6 +144,18 @@ export default function EmployeeDetailsPage() {
   const router = useRouter();
   const employeeId = params.id as string;
   const queryClient = useQueryClient();
+  // v3.32.1 — admin photo upload for this employee
+  const photoInputRef = useRef<HTMLInputElement>(null);
+  const photoUploadMutation = useMutation({
+    mutationFn: async (file: File) => {
+      return employeesApi.uploadPhotoFor(employeeId, file);
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["employeeDetails", employeeId] });
+      queryClient.invalidateQueries({ queryKey: ["employees"] });
+      queryClient.invalidateQueries({ queryKey: ["userProfileBase"] });
+    },
+  });
 
   const [feedbackMessage, setFeedbackMessage] = useState<{ type: "success" | "error"; text: string } | null>(null);
 
@@ -669,11 +680,9 @@ export default function EmployeeDetailsPage() {
   });
 
   const getProfilePhotoUrl = (photoPath?: string) => {
-    if (!photoPath) return "";
-    if (photoPath.startsWith("http://") || photoPath.startsWith("https://")) {
-      return photoPath;
-    }
-    return `${API_BASE_URL}${photoPath}`;
+    // v3.32.1 — delegate to resolveAssetUrl: prefixes the API origin AND
+    // re-anchors legacy localhost-absolute rows that used to 404.
+    return resolveAssetUrl(photoPath);
   };
 
   const getInitials = (firstName?: string, lastName?: string) => {
@@ -787,16 +796,36 @@ export default function EmployeeDetailsPage() {
       {/* Profile Header Hero Card */}
       <div className="bg-card border border-border rounded-2xl p-6 shadow-sm relative overflow-hidden">
         <div className="flex flex-col md:flex-row items-start md:items-center gap-6">
-          <Avatar className="h-24 w-24 border-4 border-background shadow-md shrink-0">
-            <AvatarImage
-              src={getProfilePhotoUrl(employee.profilePhoto)}
-              alt={`${employee.firstName} ${employee.lastName}`}
-              className="object-cover"
-            />
-            <AvatarFallback className="bg-primary/20 text-foreground font-bold text-2xl">
-              {getInitials(employee.firstName, employee.lastName)}
-            </AvatarFallback>
-          </Avatar>
+          {/* v3.32.1 — admins/HR can upload the employee's photo right here */}
+          <div className="relative shrink-0 group">
+            <Avatar className="h-24 w-24 border-4 border-background shadow-md">
+              <AvatarImage
+                src={getProfilePhotoUrl(employee.profilePhoto)}
+                alt={`${employee.firstName} ${employee.lastName}`}
+                className="object-cover"
+              />
+              <AvatarFallback className="bg-primary/20 text-foreground font-bold text-2xl">
+                {getInitials(employee.firstName, employee.lastName)}
+              </AvatarFallback>
+            </Avatar>
+            <label
+              className="absolute bottom-0 right-0 flex items-center justify-center h-8 w-8 rounded-full bg-primary text-primary-foreground shadow-md cursor-pointer hover:bg-primary/90 transition-colors"
+              title="Upload photo"
+            >
+              <Camera className="h-4 w-4" />
+              <input
+                ref={photoInputRef}
+                type="file"
+                accept="image/png,image/jpeg,image/webp"
+                className="hidden"
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  if (f) photoUploadMutation.mutate(f);
+                  e.target.value = "";
+                }}
+              />
+            </label>
+          </div>
 
           <div className="space-y-1.5 flex-1 min-w-0">
             <div className="flex flex-wrap items-center gap-3">

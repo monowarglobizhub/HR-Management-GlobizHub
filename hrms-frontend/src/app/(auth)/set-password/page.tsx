@@ -34,13 +34,22 @@ function SetPasswordForm() {
   // React Query useMutation replaces useState for loading/error handling
   const mutation = useMutation({
     mutationFn: async (password: string) => {
-      const response = await authApi.setPassword({ token, password });
-      return response.data;
+      // v3.33.0 fix — authApi.setPassword ALREADY returns the parsed body
+      // ({ access_token, message }). Unwrapping `.data` again produced
+      // undefined, so onSuccess threw AFTER the server had saved the
+      // password — the user saw an error while the password was actually set
+      // (and the single-use invite token was already consumed).
+      return authApi.setPassword({ token, password });
     },
     onSuccess: (data) => {
-      // Securely update the database, save token, and drop straight into the HRMS Dashboard!
-      localStorage.setItem("hrms_token", data.access_token);
-      router.push("/workspace/dashboard");
+      const token0 = (data as any)?.access_token;
+      if (token0) {
+        localStorage.setItem("hrms_token", token0);
+        router.push("/workspace/dashboard");
+      } else {
+        // Password is set server-side either way — never fake an error.
+        router.push("/login");
+      }
     }
   });
 

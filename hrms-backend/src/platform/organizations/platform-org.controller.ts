@@ -15,6 +15,7 @@ import { OrganizationQueryDto } from './dto/organization-query.dto';
 import { CreateOrganizationDto } from './dto/create-organization.dto';
 import { UpdateOrganizationStatusDto } from './dto/update-organization-status.dto';
 import { ChangeOrganizationPlanDto } from './dto/change-organization-plan.dto';
+import { ChangeOrganizationSeatsDto } from './dto/change-organization-seats.dto';
 import { CreateAccessSessionDto } from './dto/create-access-session.dto';
 import { PlatformAuthGuard } from '../auth/guards/platform-auth.guard';
 import { PlatformRolesGuard } from '../auth/guards/platform-roles.guard';
@@ -69,6 +70,25 @@ export class PlatformOrgController {
     @CurrentPlatformUser() currentUser: any,
   ) {
     return this.orgService.changePlan(
+      id,
+      dto,
+      currentUser.id,
+      currentUser.email,
+    );
+  }
+
+  /**
+   * v3.33.0 — super admin extends/reduces an organization's pre-paid seat
+   * pool (Subscription.seatsPaid) directly, with an audit trail.
+   */
+  @Patch(':id/seats')
+  @PlatformRoles('SUPER_ADMIN', 'PLATFORM_ADMIN')
+  async changeOrganizationSeats(
+    @Param('id') id: string,
+    @Body() dto: ChangeOrganizationSeatsDto,
+    @CurrentPlatformUser() currentUser: any,
+  ) {
+    return this.orgService.changeSeats(
       id,
       dto,
       currentUser.id,

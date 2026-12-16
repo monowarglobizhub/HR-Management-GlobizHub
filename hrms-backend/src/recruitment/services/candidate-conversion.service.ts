@@ -18,7 +18,7 @@ import {
 import { ConvertCandidateDto } from '../dto/convert-candidate.dto';
 import { Resend } from 'resend';
 import * as bcrypt from 'bcrypt';
-import { randomBytes } from 'crypto';
+import { createHash, randomBytes } from 'crypto';
 import { SubscriptionLimitsService } from '../../platform/subscriptions/subscription-limits.service';
 
 const DEFAULT_ONBOARDING_TASKS = [
@@ -187,6 +187,13 @@ export class CandidateConversionService {
 
       // 2.2 Generate secure one-time invite token and locked password hash
       const inviteToken = randomBytes(32).toString('hex');
+      // v3.33.0 fix — persist the SHA-256 hash (the scheme /auth/set-password
+      // looks up), not the raw token; the raw token only ever lives in the
+      // invite link. Storing raw made converted candidates' first-time
+      // password links fail with "Invalid or expired invitation token".
+      const inviteTokenHash = createHash('sha256')
+        .update(inviteToken)
+        .digest('hex');
       const tempLockedPassword = await bcrypt.hash(
         randomBytes(32).toString('hex'),
         10,
@@ -218,7 +225,7 @@ export class CandidateConversionService {
           employmentStatus: EmploymentStatus.ONBOARDING,
           role: EmployeeRole.EMPLOYEE,
           password: tempLockedPassword,
-          inviteToken,
+          inviteToken: inviteTokenHash,
           resetPasswordExpires: tokenExpiry,
         },
       });

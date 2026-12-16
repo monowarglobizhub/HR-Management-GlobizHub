@@ -10,6 +10,14 @@ import {
 import { Type } from 'class-transformer';
 
 export class BulkImportEmployeeRowDto {
+  /**
+   * v3.32.1 — optional single-column name ("Employee Full Name").
+   * Split server-side into first/last when those are missing.
+   */
+  @IsOptional()
+  @IsString()
+  fullName?: string;
+
   @IsOptional()
   @IsString()
   firstName?: string;

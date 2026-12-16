@@ -3,6 +3,7 @@ import {
   NotFoundException,
   ConflictException,
   Logger,
+  BadRequestException,
 } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { JwtService } from '@nestjs/jwt';
@@ -13,6 +14,7 @@ import { CreateOrganizationDto } from './dto/create-organization.dto';
 import { UpdateOrganizationStatusDto } from './dto/update-organization-status.dto';
 import { CreateAccessSessionDto } from './dto/create-access-session.dto';
 import { ChangeOrganizationPlanDto } from './dto/change-organization-plan.dto';
+import { ChangeOrganizationSeatsDto } from './dto/change-organization-seats.dto';
 
 @Injectable()
 export class PlatformOrgService {
@@ -567,6 +569,91 @@ export class PlatformOrgService {
    * Updates the tenant Subscription row (planId, ACTIVE) and mirrors the
    * tier on Company.subscription so legacy filters keep working. Audited.
    */
+  /**
+   * v3.33.0 — extend (or reduce) an organization's pre-paid seat pool.
+   * Accepts an absolute seat count or a relative delta; null seatsPaid
+   * (legacy orgs capped by the plan row) is treated as 0 and converted to
+   * the explicit pre-paid model. Fully audited.
+   */
+  async changeSeats(
+    id: string,
+    dto: ChangeOrganizationSeatsDto,
+    actorId?: string,
+    actorEmail?: string,
+  ) {
+    const company = await this.prisma.company.findUnique({
+      where: { id },
+      include: {
+        subscriptions: true,
+        _count: { select: { employees: true } },
+      },
+    });
+    if (!company) throw new NotFoundException('Organization not found');
+
+    const subscription = company.subscriptions[0];
+    if (!subscription) {
+      throw new NotFoundException(
+        'Organization has no subscription record — assign a plan first',
+      );
+    }
+
+    const currentSeats = subscription.seatsPaid ?? 0;
+    let nextSeats: number;
+    if (dto.seats !== undefined && dto.seats !== null) {
+      nextSeats = Math.floor(Number(dto.seats));
+    } else if (dto.addSeats !== undefined && dto.addSeats !== null) {
+      nextSeats = currentSeats + Math.floor(Number(dto.addSeats));
+    } else {
+      throw new BadRequestException(
+        'Provide either `seats` (absolute) or `addSeats` (delta)',
+      );
+    }
+
+    if (nextSeats < 0) {
+      throw new BadRequestException('Seat count cannot be negative');
+    }
+    if (nextSeats > 100000) {
+      throw new BadRequestException('Seat count too large (max 100000)');
+    }
+    if (nextSeats < company._count.employees) {
+      throw new BadRequestException(
+        `Cannot set seats below the current employee count (${company._count.employees})`,
+      );
+    }
+
+    const updated = await this.prisma.subscription.update({
+      where: { id: subscription.id },
+      data: { seatsPaid: nextSeats },
+    });
+
+    if (actorId && actorEmail) {
+    this.prisma.platformAuditLog
+      .create({
+        data: {
+          actorId,
+          actorEmail,
+          actorRole: 'SUPER_ADMIN',
+          action: 'ORG_SEATS_CHANGED',
+          targetEntity: 'Company',
+          targetId: id,
+          afterState: {
+            previousSeats: currentSeats,
+            newSeats: nextSeats,
+            reason: dto.reason || null,
+          } as any,
+        },
+      })
+      .catch(() => {});
+    }
+
+    return {
+      companyId: id,
+      previousSeats: currentSeats,
+      seatsPaid: updated.seatsPaid,
+      activeEmployees: company._count.employees,
+    };
+  }
+
   async changePlan(
     id: string,
     dto: ChangeOrganizationPlanDto,

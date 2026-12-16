@@ -3,7 +3,7 @@
 import React, { useState, useMemo } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
-import { employeesApi } from "@/lib/api";
+import { resolveAssetUrl, employeesApi } from "@/lib/api";
 import {
   Network,
   Users,
@@ -753,8 +753,8 @@ function TreeNodeComponent({
         {/* Member Profile Info */}
         <div className="flex items-center gap-3">
           <Avatar className="size-10 border border-border/80 shrink-0">
-            {node.profilePhoto ? (
-              <AvatarImage src={node.profilePhoto} alt={node.name} />
+            {resolveAssetUrl(node.profilePhoto) ? (
+              <AvatarImage src={resolveAssetUrl(node.profilePhoto)} alt={node.name} />
             ) : (
               <AvatarFallback className="bg-primary/10 text-primary font-bold text-xs">
                 {node.name
@@ -908,8 +908,8 @@ function ListRowComponent({
           )}
 
           <Avatar className="size-7 border border-border/80 shrink-0">
-            {node.profilePhoto ? (
-              <AvatarImage src={node.profilePhoto} alt={node.name} />
+            {resolveAssetUrl(node.profilePhoto) ? (
+              <AvatarImage src={resolveAssetUrl(node.profilePhoto)} alt={node.name} />
             ) : (
               <AvatarFallback className="bg-primary/10 text-primary font-bold text-[10px]">
                 {node.name.charAt(0)}

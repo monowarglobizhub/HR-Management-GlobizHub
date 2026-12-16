@@ -61,6 +61,7 @@ const EXPORT_HEADERS = [
 // stay untouched; the sample rows below follow this exact order.
 const IMPORT_TEMPLATE_HEADERS = [
   'Employee ID',
+  'Full Name',
   'First Name*',
   'Last Name*',
   'Email*',
@@ -79,7 +80,7 @@ const IMPORT_TEMPLATE_HEADERS = [
   'PF Number',
 ] as const;
 
-const IMPORT_TEMPLATE_COL_WIDTHS = [
+const IMPORT_TEMPLATE_COL_WIDTHS = [26, 
   14, 16, 16, 34, 18, 18, 22, 20, 12, 14, 16, 12, 14, 13, 15, 16, 18,
 ];
 
@@ -166,6 +167,7 @@ export class EmployeeImportExportService {
     // unknown branch to demonstrate the tolerant parsing rules.
     sheet.addRow([
       'EMP-001',
+      'Alexander Wright',
       'Alexander',
       'Wright',
       'alexander.wright@acmecorp.com',
@@ -185,6 +187,7 @@ export class EmployeeImportExportService {
     ]);
     sheet.addRow([
       'EMP-002',
+      'Sophia Chen',
       'Sophia',
       'Chen',
       'sophia.chen@acmecorp.com',

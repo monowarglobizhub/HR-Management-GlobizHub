@@ -199,8 +199,19 @@ export const organizationApi = {
     });
     return res.data;
   },
-  startSeatCheckout: async (seats: number): Promise<any> => {
+  startSeatCheckout: async (seats: number, couponCode?: string): Promise<any> => {
     const res = await api.post("/organization/billing/seats/checkout", {
+      seats,
+      couponCode: couponCode || undefined,
+    });
+    return res.data;
+  },
+  // v3.33.0 — server-side coupon validation against the live quote
+  // (side-effect free: nothing is consumed until checkout settles).
+  previewCoupon: async (couponCode: string, mode: "contract" | "seats", seats?: number): Promise<any> => {
+    const res = await api.post("/organization/billing/coupon/preview", {
+      couponCode,
+      mode,
       seats,
     });
     return res.data;
