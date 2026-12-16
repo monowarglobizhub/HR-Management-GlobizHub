@@ -418,10 +418,17 @@ export default function EmployeeDetailsPage() {
 
   // Watch the branch so Department options can react to it. "auto" means the
   // branch is inherited from the department — show all departments then.
+  // v3.35.1 fix — ALL departments stay visible when a branch is picked
+  // (branch-matching sort first, others carry a branch label). The old hard
+  // filter emptied the dropdown whenever the employee's branch had no
+  // matching departments — the "department list not showing" bug.
   const selectedBranchId = form.watch("branchId") || "auto";
   const visibleDepartments =
     selectedBranchId && selectedBranchId !== "auto"
-      ? departments.filter((d) => d.branch?.id === selectedBranchId)
+      ? [
+          ...departments.filter((d) => d.branch?.id === selectedBranchId),
+          ...departments.filter((d) => d.branch?.id !== selectedBranchId),
+        ]
       : departments;
 
   // On branch change, drop a selected department that belongs to another branch.
@@ -434,6 +441,19 @@ export default function EmployeeDetailsPage() {
       const dept = departments.find((d) => d.id === currentDeptId);
       if (dept?.branch?.id && dept.branch.id !== branchId) {
         form.setValue("departmentId", "none");
+      }
+    }
+  }
+
+  // v3.35.1 — picking a department from a different branch (options from all
+  // branches are now visible) switches the branch back to "inherit from
+  // department" so the saved pair is always consistent.
+  function handleDepartmentChange(deptId: string) {
+    form.setValue("departmentId", deptId);
+    if (selectedBranchId && selectedBranchId !== "auto") {
+      const dept = departments.find((d) => d.id === deptId);
+      if (dept?.branch?.id && dept.branch.id !== selectedBranchId) {
+        form.setValue("branchId", "auto");
       }
     }
   }
@@ -1082,10 +1102,10 @@ export default function EmployeeDetailsPage() {
                               <SelectValue placeholder="Select system role">
                                 {(val) => {
                                   const rolesMap: Record<string, string> = {
-                                    SUPER_ADMIN: "Super Admin",
                                     HR_HEAD: "HR Head / Admin",
                                     OWNER: "Owner",
                                     MANAGER: "Manager",
+                                    ACCOUNTANT: "Accountant",
                                     EMPLOYEE: "Standard Employee",
                                   };
                                   return rolesMap[val as string] || val;
@@ -1094,10 +1114,10 @@ export default function EmployeeDetailsPage() {
                             </SelectTrigger>
                           </FormControl>
                           <SelectContent>
-                            <SelectItem value="SUPER_ADMIN">Super Admin</SelectItem>
                             <SelectItem value="HR_HEAD">HR Head / Admin</SelectItem>
                             <SelectItem value="OWNER">Owner</SelectItem>
                             <SelectItem value="MANAGER">Manager</SelectItem>
+                            <SelectItem value="ACCOUNTANT">Accountant</SelectItem>
                             <SelectItem value="EMPLOYEE">Standard Employee</SelectItem>
                           </SelectContent>
                         </Select>
@@ -1168,7 +1188,7 @@ export default function EmployeeDetailsPage() {
                     render={({ field }) => (
                       <FormItem>
                         <FormLabel className="text-xs font-semibold text-foreground">Department</FormLabel>
-                        <Select key={`dept-${departments.length}-${selectedBranchId}`} value={field.value || "none"} onValueChange={field.onChange}>
+                        <Select key={`dept-${departments.length}-${selectedBranchId}`} value={field.value || "none"} onValueChange={handleDepartmentChange}>
                           <FormControl>
                             <SelectTrigger className="h-10 rounded-lg bg-card border-border">
                               <SelectValue placeholder="Select department">
@@ -1184,6 +1204,11 @@ export default function EmployeeDetailsPage() {
                             {visibleDepartments.map((dept) => (
                               <SelectItem key={dept.id} value={dept.id}>
                                 {dept.name}
+                                {selectedBranchId !== "auto" &&
+                                dept.branch?.id &&
+                                dept.branch.id !== selectedBranchId
+                                  ? ` — ${dept.branch.name}`
+                                  : ""}
                               </SelectItem>
                             ))}
                           </SelectContent>

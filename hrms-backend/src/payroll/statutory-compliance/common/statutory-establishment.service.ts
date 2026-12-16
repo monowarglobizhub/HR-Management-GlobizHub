@@ -126,6 +126,40 @@ export class StatutoryEstablishmentService {
     return establishment;
   }
 
+  /**
+   * v3.35.0 — delete a statutory establishment. Blocked while employee
+   * statutory profiles still reference it so PF/ESI history is never
+   * orphaned; the UI surfaces the message so HR can reassign first.
+   */
+  async deleteEstablishment(companyId: string, id: string) {
+    const exists = await this.prisma.statutoryEstablishment.findFirst({
+      where: { id, companyId },
+    });
+    if (!exists) {
+      throw new NotFoundException('Establishment not found');
+    }
+
+    const linkedProfiles =
+      await this.prisma.employeeStatutoryProfile.count({
+        where: { establishmentId: id },
+      });
+    if (linkedProfiles > 0) {
+      throw new NotFoundException(
+        `${linkedProfiles} employee statutory profile(s) still reference "${exists.name}". Reassign or remove them before deleting this establishment.`,
+      );
+    }
+
+    await this.prisma.statutoryEstablishment.delete({ where: { id } });
+
+    await this.notifyLeaders(
+      companyId,
+      'Statutory establishment removed',
+      `"${exists.name}" was removed from statutory compliance. Verify open PF/ESIC filings for this establishment.`,
+    );
+
+    return { deleted: true, id };
+  }
+
   async upsertEmployeeProfile(
     companyId: string,
     dto: UpsertEmployeeStatutoryProfileDto,

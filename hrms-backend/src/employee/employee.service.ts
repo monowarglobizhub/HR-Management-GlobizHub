@@ -2230,7 +2230,8 @@ export class EmployeeService {
       let assignedRole: any = 'EMPLOYEE';
       if (row.role) {
         const upper = row.role.toUpperCase().replace(/\s+/g, '_');
-        if (['HR_HEAD', 'MANAGER', 'EMPLOYEE'].includes(upper)) {
+        // v3.35.0 — ACCOUNTANT is assignable (finance staff system role)
+        if (['HR_HEAD', 'MANAGER', 'EMPLOYEE', 'ACCOUNTANT'].includes(upper)) {
           assignedRole = upper;
         }
       }

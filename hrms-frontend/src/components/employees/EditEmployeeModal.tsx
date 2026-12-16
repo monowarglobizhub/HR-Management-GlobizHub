@@ -152,9 +152,17 @@ export function EditEmployeeModal({ employee }: { employee: EmployeeForEdit }) {
   // Watch the branch so Department options can react to it. "auto" means the
   // branch is inherited from the department — show all departments then.
   const selectedBranchId = form.watch("branchId") || BRANCH_AUTO;
+  // v3.35.1 fix — show ALL departments. Previously the list was hard-filtered
+  // to the employee's/selected branch, so departments of other branches and
+  // company-wide departments (no branch) vanished and the dropdown looked
+  // empty while editing. Branch-matching departments sort first; the rest
+  // stay selectable with a branch label on the option.
   const visibleDepartments =
     selectedBranchId && selectedBranchId !== BRANCH_AUTO
-      ? departments.filter((d) => d.branch?.id === selectedBranchId)
+      ? [
+          ...departments.filter((d) => d.branch?.id === selectedBranchId),
+          ...departments.filter((d) => d.branch?.id !== selectedBranchId),
+        ]
       : departments;
 
   // On branch change, drop a selected department that belongs to another branch.
@@ -167,6 +175,19 @@ export function EditEmployeeModal({ employee }: { employee: EmployeeForEdit }) {
       const dept = departments.find((d) => d.id === currentDeptId);
       if (dept?.branch?.id && dept.branch.id !== branchId) {
         form.setValue("departmentId", "none");
+      }
+    }
+  }
+
+  // v3.35.1 — picking a department from a different branch (options from all
+  // branches are now visible) switches the branch back to "inherit from
+  // department" so the saved pair is always consistent.
+  function handleDepartmentChange(deptId: string) {
+    form.setValue("departmentId", deptId);
+    if (selectedBranchId && selectedBranchId !== BRANCH_AUTO) {
+      const dept = departments.find((d) => d.id === deptId);
+      if (dept?.branch?.id && dept.branch.id !== selectedBranchId) {
+        form.setValue("branchId", BRANCH_AUTO);
       }
     }
   }
@@ -360,10 +381,10 @@ export function EditEmployeeModal({ employee }: { employee: EmployeeForEdit }) {
                               <SelectValue placeholder="Select a role">
                                 {(value) => {
                                   const rolesMap: Record<string, string> = {
-                                    SUPER_ADMIN: "Super Admin",
                                     HR_HEAD: "HR Admin",
                                     OWNER: "Owner",
                                     MANAGER: "Manager",
+                                    ACCOUNTANT: "Accountant",
                                     EMPLOYEE: "Standard Employee",
                                   };
                                   return rolesMap[value as string] || value;
@@ -372,10 +393,10 @@ export function EditEmployeeModal({ employee }: { employee: EmployeeForEdit }) {
                             </SelectTrigger>
                           </FormControl>
                           <SelectContent>
-                            <SelectItem value="SUPER_ADMIN">Super Admin</SelectItem>
                             <SelectItem value="HR_HEAD">HR Admin</SelectItem>
                             <SelectItem value="OWNER">Owner</SelectItem>
                             <SelectItem value="MANAGER">Manager</SelectItem>
+                            <SelectItem value="ACCOUNTANT">Accountant</SelectItem>
                             <SelectItem value="EMPLOYEE">Standard Employee</SelectItem>
                           </SelectContent>
                         </Select>
@@ -432,7 +453,7 @@ export function EditEmployeeModal({ employee }: { employee: EmployeeForEdit }) {
                     <FormField control={form.control} name="departmentId" render={({ field }) => (
                       <FormItem>
                         <FormLabel className="text-xs font-semibold text-slate-600">Department</FormLabel>
-                        <Select key={`dept-${departments.length}-${selectedBranchId}`} value={field.value || "none"} onValueChange={field.onChange}>
+                        <Select key={`dept-${departments.length}-${selectedBranchId}`} value={field.value || "none"} onValueChange={handleDepartmentChange}>
                           <FormControl>
                             <SelectTrigger className="h-9 text-sm border-slate-200 focus:ring-emerald-500 rounded-lg bg-white">
                               <SelectValue placeholder="Select department">
@@ -446,7 +467,14 @@ export function EditEmployeeModal({ employee }: { employee: EmployeeForEdit }) {
                           <SelectContent>
                             <SelectItem value="none">None</SelectItem>
                             {visibleDepartments.map((dept) => (
-                              <SelectItem key={dept.id} value={dept.id}>{dept.name}</SelectItem>
+                              <SelectItem key={dept.id} value={dept.id}>
+                                {dept.name}
+                                {selectedBranchId !== BRANCH_AUTO &&
+                                dept.branch?.id &&
+                                dept.branch.id !== selectedBranchId
+                                  ? ` — ${dept.branch.name}`
+                                  : ""}
+                              </SelectItem>
                             ))}
                           </SelectContent>
                         </Select>

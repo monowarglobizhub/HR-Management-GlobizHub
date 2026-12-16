@@ -102,6 +102,8 @@ export default function StatutoryCompliancePage() {
 
   // Modals state
   const [isEstModalOpen, setIsEstModalOpen] = useState(false);
+  // v3.35.0 — establishment edit/delete: holds the establishment being edited
+  const [editingEst, setEditingEst] = useState<any | null>(null);
   const [isSubmitModalOpen, setIsSubmitModalOpen] = useState(false);
   const [isChallanModalOpen, setIsChallanModalOpen] = useState(false);
   const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(false);
@@ -156,8 +158,9 @@ export default function StatutoryCompliancePage() {
     receiptPath: "",
   }));
 
-  // 1. Fetch Establishments
-  const { data: establishments, isLoading: isEstLoading } = useQuery({
+  // 1. Fetch Establishments (v3.35.0 — 403 surfaces a plan-gate panel,
+  // not a silent console error, when the module isn't in the plan matrix)
+  const { data: establishments, isLoading: isEstLoading, error: estError } = useQuery({
     queryKey: ["statutoryEstablishments"],
     queryFn: async () => {
       const data = await payrollApi.listEstablishments();
@@ -166,6 +169,7 @@ export default function StatutoryCompliancePage() {
       }
       return data;
     },
+    retry: false,
   });
 
   // 2. Fetch Returns
@@ -215,9 +219,32 @@ export default function StatutoryCompliancePage() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["statutoryEstablishments"] });
       setIsEstModalOpen(false);
+      setEditingEst(null);
       setEstForm({ name: "", epfoEstablishmentCode: "", epfoExtension: "", esicEmployerCode: "" });
     },
     onError: (err: any) => alert(err.response?.data?.message || "Failed to create establishment"),
+  });
+
+  // v3.35.0 — establishment edit/delete (PF/ESI details stay correct)
+  const updateEstMutation = useMutation({
+    mutationFn: ({ id, data }: { id: string; data: typeof estForm }) =>
+      payrollApi.updateEstablishment(id, data),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["statutoryEstablishments"] });
+      setIsEstModalOpen(false);
+      setEditingEst(null);
+      setEstForm({ name: "", epfoEstablishmentCode: "", epfoExtension: "", esicEmployerCode: "" });
+    },
+    onError: (err: any) => alert(err.response?.data?.message || "Failed to update establishment"),
+  });
+
+  const deleteEstMutation = useMutation({
+    mutationFn: (id: string) => payrollApi.deleteEstablishment(id),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["statutoryEstablishments"] });
+    },
+    onError: (err: any) =>
+      alert(err.response?.data?.message || "Failed to delete establishment"),
   });
 
   const calculateMutation = useMutation({
@@ -1486,8 +1513,24 @@ export default function StatutoryCompliancePage() {
         );
       })()}
 
-      {/* TAB 2: ESTABLISHMENTS */}
-      {activeTab === "establishments" && (
+      {/* TAB 2: ESTABLISHMENTS — hidden behind the plan matrix gate when the
+          "Advanced Payroll" module isn't enabled for the tenant's plan */}
+      {activeTab === "establishments" && (estError as any)?.response?.status === 403 && (
+        <Card className="rounded-xl border border-amber-200 bg-amber-50/40 shadow-sm">
+          <CardContent className="p-6">
+            <p className="text-sm font-semibold text-amber-800">
+              Statutory establishment administration is not included in your current plan
+            </p>
+            <p className="text-xs text-amber-700/90 mt-1.5 leading-relaxed">
+              {(estError as any)?.response?.data?.message ||
+                'This feature requires the "Advanced Payroll" module, which is not enabled for your plan.'}{" "}
+              Your HR admin can request it from the plan entitlement matrix (Super Admin console) — statutory returns, challans and calculations keep working; only multi-establishment administration is gated.
+            </p>
+          </CardContent>
+        </Card>
+      )}
+
+      {activeTab === "establishments" && (estError as any)?.response?.status !== 403 && (
         <Card className="rounded-xl border border-slate-200 overflow-hidden shadow-sm">
           <CardHeader className="bg-white border-b border-slate-100 py-4 px-6 flex flex-row items-center justify-between">
             <div>
@@ -1498,7 +1541,14 @@ export default function StatutoryCompliancePage() {
                 Manage multi-establishment registrations under your company.
               </p>
             </div>
-            <Button size="sm" onClick={() => setIsEstModalOpen(true)}>
+            <Button
+              size="sm"
+              onClick={() => {
+                setEditingEst(null);
+                setEstForm({ name: "", epfoEstablishmentCode: "", epfoExtension: "", esicEmployerCode: "" });
+                setIsEstModalOpen(true);
+              }}
+            >
               <Plus className="w-4 h-4 mr-1" /> Add Establishment
             </Button>
           </CardHeader>
@@ -1512,6 +1562,7 @@ export default function StatutoryCompliancePage() {
                   <TableHead>ESIC Employer Code</TableHead>
                   <TableHead>Employees</TableHead>
                   <TableHead>Returns Filed</TableHead>
+                  <TableHead className="text-right">Actions</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -1523,6 +1574,44 @@ export default function StatutoryCompliancePage() {
                     <TableCell className="font-mono text-sm">{est.esicEmployerCode || "-"}</TableCell>
                     <TableCell>{est._count?.employeeProfiles || 0}</TableCell>
                     <TableCell>{est._count?.returns || 0}</TableCell>
+                    <TableCell className="text-right">
+                      <div className="flex items-center justify-end gap-1.5">
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="h-7 px-2 text-xs"
+                          onClick={() => {
+                            setEditingEst(est);
+                            setEstForm({
+                              name: est.name || "",
+                              epfoEstablishmentCode: est.epfoEstablishmentCode || "",
+                              epfoExtension: est.epfoExtension || "",
+                              esicEmployerCode: est.esicEmployerCode || "",
+                            });
+                            setIsEstModalOpen(true);
+                          }}
+                        >
+                          Edit
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          className="h-7 px-2 text-xs text-red-600 hover:text-red-700 hover:bg-red-50"
+                          disabled={deleteEstMutation.isPending}
+                          onClick={() => {
+                            if (
+                              window.confirm(
+                                `Delete establishment "${est.name}"? This cannot be undone. Establishments with linked employee statutory profiles must be reassigned first.`,
+                              )
+                            ) {
+                              deleteEstMutation.mutate(est.id);
+                            }
+                          }}
+                        >
+                          {deleteEstMutation.isPending && deleteEstMutation.variables === est.id ? "Deleting…" : "Delete"}
+                        </Button>
+                      </div>
+                    </TableCell>
                   </TableRow>
                 ))}
               </TableBody>
@@ -1717,11 +1806,11 @@ export default function StatutoryCompliancePage() {
         </div>
       )}
 
-      {/* MODAL 1: ADD ESTABLISHMENT */}
+      {/* MODAL 1: ADD / EDIT ESTABLISHMENT */}
       <Dialog open={isEstModalOpen} onOpenChange={setIsEstModalOpen}>
         <DialogContent className="sm:max-w-[480px]">
           <DialogHeader>
-            <DialogTitle>Register New Establishment</DialogTitle>
+            <DialogTitle>{editingEst ? "Edit Establishment" : "Register New Establishment"}</DialogTitle>
           </DialogHeader>
           <div className="space-y-4 py-2">
             <div>
@@ -1762,11 +1851,19 @@ export default function StatutoryCompliancePage() {
               Cancel
             </Button>
             <Button
-              onClick={() => createEstMutation.mutate(estForm)}
-              disabled={createEstMutation.isPending || !estForm.name}
+              onClick={() => {
+                if (editingEst) {
+                  updateEstMutation.mutate({ id: editingEst.id, data: estForm });
+                } else {
+                  createEstMutation.mutate(estForm);
+                }
+              }}
+              disabled={createEstMutation.isPending || updateEstMutation.isPending || !estForm.name}
             >
-              {createEstMutation.isPending && <Loader2 className="w-4 h-4 mr-2 animate-spin" />}
-              Save Establishment
+              {(createEstMutation.isPending || updateEstMutation.isPending) && (
+                <Loader2 className="w-4 h-4 mr-2 animate-spin" />
+              )}
+              {editingEst ? "Save Changes" : "Save Establishment"}
             </Button>
           </DialogFooter>
         </DialogContent>

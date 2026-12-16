@@ -794,10 +794,10 @@ function EmployeeDirectoryPageInner() {
             className="h-10 px-3 py-1.5 rounded-[10px] border-0 bg-fill text-foreground text-[13px] focus:outline-none focus:ring-1 focus:ring-primary w-full sm:w-40 capitalize cursor-pointer"
           >
             <option value="">All Roles</option>
-            <option value="SUPER_ADMIN">Super Admin</option>
             <option value="HR_HEAD">HR Head</option>
             <option value="OWNER">Owner</option>
             <option value="MANAGER">Manager</option>
+            <option value="ACCOUNTANT">Accountant</option>
             <option value="EMPLOYEE">Employee</option>
           </select>
         </div>

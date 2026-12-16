@@ -3,6 +3,7 @@ import {
   Get,
   Post,
   Patch,
+  Delete,
   Body,
   Param,
   Query,
@@ -93,6 +94,17 @@ export class StatutoryComplianceController {
       req.user.companyId,
       id,
       dto,
+    );
+  }
+
+  // v3.35.0 — establishment delete (UI edit/delete actions on PF/ESI cards)
+  @Delete('establishments/:id')
+  @RequirePermissions('payroll.manage')
+  @RequirePayrollTier(PayrollFeatureTier.ENTERPRISE)
+  async deleteEstablishment(@Request() req, @Param('id') id: string) {
+    return this.establishmentService.deleteEstablishment(
+      req.user.companyId,
+      id,
     );
   }
 

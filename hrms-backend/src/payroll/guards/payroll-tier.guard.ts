@@ -7,35 +7,55 @@ import {
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { PrismaService } from '../../prisma/prisma.service';
-import { SubscriptionLimitsService } from '../../platform/subscriptions/subscription-limits.service';
+import { ModuleEntitlementGuard } from '../../platform/subscriptions/guards/module-entitlement.guard';
 
+/**
+ * v3.35.0 — plan-matrix driven payroll feature tiers.
+ *
+ * HISTORIC BEHAVIOUR (removed): the guard derived the company's tier purely
+ * from its plan CODE (PLAN_STARTER=1 < PLAN_PRO=2 < PLAN_ENTERPRISE=3), so
+ * statutory establishment access was hardcoded to the Enterprise edition and
+ * the super-admin plan matrix had no say — the exact complaint raised
+ * repeatedly ("why pf statutory hardcoded for enterprise edition, it can be
+ * managed from super admin plan matrix").
+ *
+ * NEW BEHAVIOUR: each feature tier maps to a plan-matrix module key and the
+ * check runs against the company's EFFECTIVE module set — organization
+ * overrides > plan entitlement rows (matrix) > tier defaults — through the
+ * same shared resolver/cache the global ModuleEntitlementGuard uses:
+ *
+ *   NORMAL     → no extra check (the global guard already gates 'payroll')
+ *   GROWTH     → matrix key 'india'            (Statutory Compliance PF·ESI·PT·TDS)
+ *   ENTERPRISE → matrix key 'payroll_advanced' (Form 24Q/16 · JV · Arrears)
+ *
+ * The super admin can now enable either pack on ANY plan from the matrix,
+ * and per-organization overrides apply too. Legacy plans without any
+ * configuration keep working: a missing plan/entitlement configuration
+ * allows (same rule as the global guard), and an unlisted module key is
+ * only blocked when a stored row / tier default explicitly disables it.
+ */
 export enum PayrollFeatureTier {
   STARTER = 'NORMAL', // Salary calculation + Payslips
   GROWTH = 'PRO', // + Statutory Returns (EPFO, ESIC, PT, TDS)
-  ENTERPRISE = 'ENTERPRISE', // + Accounting JV, Form 24Q, Form 16/16A, Multi-branch, Custom Cut-offs, Arrears
+  ENTERPRISE = 'ENTERPRISE', // + Form 24Q, Form 16/16A, JV, Arrears
 }
 
 export const PAYROLL_TIER_KEY = 'payroll_feature_tier';
 export const RequirePayrollTier = (minTier: PayrollFeatureTier) =>
   SetMetadata(PAYROLL_TIER_KEY, minTier);
 
-/**
- * Plan tier weights — derived from the ACTIVE subscription, never from the
- * legacy company.subscription enum. Trial orgs preview everything; freemium
- * orgs keep the starter payroll feature set; paid plans unlock higher tiers
- * via their plan code (all plan rows are managed by the super admin).
- */
-const PLAN_WEIGHTS: Record<string, number> = {
-  PLAN_FREE: 1,
-  PLAN_STARTER: 1,
-  PLAN_PRO: 2,
-  PLAN_ENTERPRISE: 3,
+/** Feature tier → plan-matrix module key that unlocks it. */
+const TIER_MODULE_REQUIREMENT: Record<PayrollFeatureTier, string | null> = {
+  [PayrollFeatureTier.STARTER]: null,
+  [PayrollFeatureTier.GROWTH]: 'india',
+  [PayrollFeatureTier.ENTERPRISE]: 'payroll_advanced',
 };
 
-const TIER_WEIGHTS: Record<string, number> = {
-  NORMAL: 1,
-  PRO: 2,
-  ENTERPRISE: 3,
+/** Human names for the 403 payloads. */
+const TIER_LABEL: Record<PayrollFeatureTier, string> = {
+  [PayrollFeatureTier.STARTER]: 'Starter',
+  [PayrollFeatureTier.GROWTH]: 'Statutory Compliance',
+  [PayrollFeatureTier.ENTERPRISE]: 'Advanced Payroll',
 };
 
 @Injectable()
@@ -43,7 +63,6 @@ export class PayrollTierGuard implements CanActivate {
   constructor(
     private readonly reflector: Reflector,
     private readonly prisma: PrismaService,
-    private readonly limits: SubscriptionLimitsService,
   ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
@@ -71,32 +90,21 @@ export class PayrollTierGuard implements CanActivate {
       );
     }
 
-    const usage = await this.limits.getUsageInfo(companyId);
-    const subscription = await this.prisma.subscription.findUnique({
-      where: { companyId },
-      include: { plan: { select: { code: true } } },
-    });
+    const moduleKey = TIER_MODULE_REQUIREMENT[requiredTier];
+    if (!moduleKey) return true; // NORMAL tier: global guard already gates payroll
 
-    // Weight comes from the plan code only (no trial concept: freemium gets
-    // its own plan weight; paid plans unlock higher tiers)
-    void usage;
-    const planCode = subscription?.plan?.code || 'PLAN_FREE';
-    const currentWeight = PLAN_WEIGHTS[planCode] ?? 1;
-    const requiredWeight = TIER_WEIGHTS[requiredTier] ?? 1;
+    const plan = await ModuleEntitlementGuard.getPlanModules(
+      this.prisma,
+      companyId,
+    );
+    // Legacy tenant without a plan/entitlement configuration: allow
+    if (!plan) return true;
 
-    if (currentWeight < requiredWeight) {
-      const planName =
-        requiredTier === PayrollFeatureTier.ENTERPRISE
-          ? 'Enterprise'
-          : requiredTier === PayrollFeatureTier.GROWTH
-            ? 'Growth (Pro)'
-            : 'Starter';
+    const enabled = plan.modules.get(moduleKey);
+    if (enabled === undefined || enabled) return true;
 
-      throw new ForbiddenException(
-        `This feature requires the ${planName} Plan. Please upgrade your subscription to unlock this feature.`,
-      );
-    }
-
-    return true;
+    throw new ForbiddenException(
+      `This feature requires the "${TIER_LABEL[requiredTier]}" module, which is not enabled for your ${plan.planName} plan. The platform administrator can enable it from the plan entitlement matrix (or grant your organization an override) — no plan upgrade needed.`,
+    );
   }
 }

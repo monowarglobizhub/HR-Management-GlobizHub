@@ -26,7 +26,9 @@ import {
   ArrowRight,
   Activity,
   CheckCircle2,
+  BookOpen,
 } from "lucide-react";
+import { openPlatformGuide } from "@/lib/platform-search";
 
 export default function PlatformDashboardPage() {
   const { user } = usePlatformAuth();
@@ -84,6 +86,24 @@ export default function PlatformDashboardPage() {
 
   return (
     <div className="max-w-7xl mx-auto space-y-6">
+      {/* v3.34.0 — Setup guide banner (also opens via the header search bar) */}
+      <button
+        type="button"
+        onClick={() => openPlatformGuide()}
+        className="w-full flex items-center gap-3 rounded-xl border border-primary/25 bg-gradient-to-r from-primary/10 via-primary/5 to-transparent px-4 py-3 text-left hover:border-primary/50 transition-colors cursor-pointer"
+      >
+        <BookOpen className="size-5 shrink-0 text-primary" />
+        <span className="min-w-0 flex-1">
+          <span className="block text-sm font-semibold text-foreground">
+            New here? Run the Platform Setup Guide
+          </span>
+          <span className="block text-xs text-muted-foreground truncate">
+            10 steps from commercial defaults to plans, entitlements, coupons, onboarding and day-2 ops.
+          </span>
+        </span>
+        <ArrowRight className="size-4 shrink-0 text-primary" />
+      </button>
+
       {/* Page Title & Controls */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-4 border-b border-border">
         <div>

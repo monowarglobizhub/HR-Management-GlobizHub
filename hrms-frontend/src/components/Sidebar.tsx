@@ -24,6 +24,7 @@ import {
   GraduationCap,
   Sparkles,
   Network,
+  MapPin,
   CreditCard,
   Wallet,
   IndianRupee,
@@ -352,6 +353,23 @@ export default function Sidebar({
           planModuleKey: "designations",
         },
         {
+          // v3.35.0 — direct Core HR menu items (departments were previously
+          // only reachable inside Company Settings and the list there was
+          // reported as not showing)
+          key: "departments",
+          name: "Departments",
+          href: "/workspace/settings/departments",
+          icon: Network,
+          planModuleKey: "organization",
+        },
+        {
+          key: "branches",
+          name: "Branches",
+          href: "/workspace/settings/branches",
+          icon: MapPin,
+          planModuleKey: "organization",
+        },
+        {
           key: "user_access",
           name: "User Access",
           href: "/workspace/settings/user-access",
@@ -623,6 +641,17 @@ export default function Sidebar({
     // Designations is accessible for Admins and HR
     if (item.key === "designations") {
       return isAdminOrHR || sidebarModuleKeys.includes("designations");
+    }
+
+    // v3.35.0 — dedicated Departments / Branches pages ride the
+    // organization module (Admin/HR by default, or when the user's
+    // designation grants it)
+    if (item.key === "departments" || item.key === "branches") {
+      return (
+        isAdminOrHR ||
+        canAccessModule("organization") ||
+        sidebarModuleKeys.includes("organization")
+      );
     }
 
     // v3.31.0 — access consoles (User Access, Access Grants, Approval

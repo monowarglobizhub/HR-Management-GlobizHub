@@ -54,8 +54,18 @@ interface PlanModuleCacheEntry {
  */
 @Injectable()
 export class ModuleEntitlementGuard implements CanActivate {
-  private readonly cache = new Map<string, PlanModuleCacheEntry>();
-  private readonly CACHE_TTL_MS = 15_000;
+  /**
+   * v3.33.1 fix — the guard is instantiated twice: once as APP_GUARD
+   * (useClass in app.module.ts) and once via DI into
+   * PlatformSubscriptionService. With a per-instance cache,
+   * service.invalidate() cleared the DI copy while the APP_GUARD copy kept
+   * serving stale 403 MODULE_NOT_INCLUDED responses after a super-admin
+   * re-enabled a module. The cache is now a single static Map shared by
+   * every instance, so invalidate() always reaches the gating instance.
+   */
+  private static readonly cache = new Map<string, PlanModuleCacheEntry>();
+  private static readonly CACHE_TTL_STATIC = 15_000;
+  private readonly CACHE_TTL_MS = ModuleEntitlementGuard.CACHE_TTL_STATIC;
 
   constructor(
     private reflector: Reflector,
@@ -133,10 +143,19 @@ export class ModuleEntitlementGuard implements CanActivate {
   private async resolvePlanState(
     companyId: string,
   ): Promise<PlanModuleCacheEntry | null> {
-    const cached = this.cache.get(companyId);
-    if (cached && Date.now() - cached.at < this.CACHE_TTL_MS) return cached;
+    return ModuleEntitlementGuard.resolvePlanStateFor(this.prisma, companyId);
+  }
 
-    const subscription = await this.prisma.subscription.findUnique({
+  /** Static core of resolvePlanState — shared via getPlanModules(). */
+  private static async resolvePlanStateFor(
+    prisma: PrismaService,
+    companyId: string,
+  ): Promise<PlanModuleCacheEntry | null> {
+    const cached = ModuleEntitlementGuard.cache.get(companyId);
+    if (cached && Date.now() - cached.at < ModuleEntitlementGuard.CACHE_TTL_STATIC)
+      return cached;
+
+    const subscription = await prisma.subscription.findUnique({
       where: { companyId },
       include: {
         plan: { include: { entitlements: true } },
@@ -144,7 +163,7 @@ export class ModuleEntitlementGuard implements CanActivate {
     });
     if (!subscription || !subscription.plan) return null;
 
-    const overrides = await this.prisma.organizationFeatureOverride.findMany({
+    const overrides = await prisma.organizationFeatureOverride.findMany({
       where: { companyId },
       select: { moduleKey: true, isEnabled: true },
     });
@@ -177,13 +196,27 @@ export class ModuleEntitlementGuard implements CanActivate {
       isPaidPlan,
       at: Date.now(),
     };
-    this.cache.set(companyId, entry);
+    ModuleEntitlementGuard.cache.set(companyId, entry);
     return entry;
   }
 
+  /**
+   * Shared, cache-backed resolver for ANY consumer that needs a company's
+   * effective module map (v3.35.0: PayrollTierGuard uses this instead of
+   * hardcoding plan-code tier weights, so statutory/advanced payroll access
+   * follows the super-admin plan matrix). One static cache, one
+   * invalidation path (invalidate()).
+   */
+  static async getPlanModules(
+    prisma: PrismaService,
+    companyId: string,
+  ): Promise<PlanModuleCacheEntry | null> {
+    return ModuleEntitlementGuard.resolvePlanStateFor(prisma, companyId);
+  }
+
   invalidate(companyId?: string) {
-    if (companyId) this.cache.delete(companyId);
-    else this.cache.clear();
+    if (companyId) ModuleEntitlementGuard.cache.delete(companyId);
+    else ModuleEntitlementGuard.cache.clear();
   }
 }
 

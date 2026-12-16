@@ -72,6 +72,12 @@ export const payrollApi = {
     return res.data;
   },
 
+  // v3.35.0 — establishment delete (edit/delete actions on PF/ESI cards)
+  deleteEstablishment: async (id: string) => {
+    const res = await api.delete(`/payroll/statutory/establishments/${id}`);
+    return res.data;
+  },
+
   listRules: async (establishmentId: string) => {
     const res = await api.get(`/payroll/statutory/rules/${establishmentId}`);
     return res.data;

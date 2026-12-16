@@ -358,6 +358,25 @@ export const MODULE_REGISTRY: ModuleRegistryEntry[] = [
     group: 'payroll',
   },
   {
+    // v3.35.0 — statutory compliance is now a FIRST-CLASS matrix column.
+    // Previously `india` only existed in ALL_MODULE_KEYS/ROUTE_MODULE_MAP, so
+    // the super-admin plan matrix had no India/Statutory column and the
+    // PayrollTierGuard hardcoded establishment access to the ENTERPRISE plan
+    // code. With a registry entry the matrix controls it directly.
+    key: 'india',
+    name: 'Statutory Compliance (PF · ESI · PT · TDS)',
+    description:
+      'PF/ESI establishments, statutory rules, challans and monthly/annual returns',
+    group: 'payroll',
+  },
+  {
+    key: 'payroll_advanced',
+    name: 'Advanced Payroll (Form 24Q/16 · JV · Arrears)',
+    description:
+      'Enterprise payroll extras: multi-branch establishment administration, Form 24Q quarterly statements, Form 16/16A, accounting JV export, custom cut-offs and arrears',
+    group: 'payroll',
+  },
+  {
     key: 'expenses',
     name: 'Expense Management',
     description:
@@ -503,6 +522,16 @@ const TIER_ALL_EXCEPT_AI: Set<string> = new Set(
   ).map((m) => m.key),
 );
 
+// v3.35.0 — PLAN_STARTER (legacy ladder weight 1): everything except the AI
+// suite AND the statutory/advanced payroll packs. The old PayrollTierGuard
+// encoded this as plan-code weights (STARTER=1 < GROWTH/PRO=2); the matrix
+// now expresses it and the admin can override per plan.
+const TIER_STARTER_KEYS: Set<string> = new Set(
+  [...TIER_ALL_EXCEPT_AI].filter(
+    (k) => k !== 'india' && k !== 'payroll_advanced',
+  ),
+);
+
 // Freemium: workspace + core_hr + attendance_leave basics only (alwaysOn
 // keys are forced open by the resolver regardless of the tier set).
 const TIER_FREE_KEYS: Set<string> = new Set(
@@ -517,7 +546,7 @@ const TIER_FREE_KEYS: Set<string> = new Set(
 export const TIER_DEFAULT_MODULES: Readonly<Record<string, ReadonlySet<string>>> =
   {
     PLAN_FREE: TIER_FREE_KEYS,
-    PLAN_STARTER: TIER_ALL_EXCEPT_AI,
+    PLAN_STARTER: TIER_STARTER_KEYS,
     PLAN_PRO: TIER_ALL_KEYS,
     PLAN_ENTERPRISE: TIER_ALL_KEYS,
     PLAN_ULTIMATE: TIER_ALL_KEYS,

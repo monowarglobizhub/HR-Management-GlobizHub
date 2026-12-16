@@ -58,19 +58,49 @@ export function CopilotWidget() {
     }
   }, [pathname]);
 
+  /**
+   * v3.35.0 — dual-path copilot transport.
+   * 1. POST /api/copilot (Next.js route: knowledge base + optional LLM keys)
+   * 2. On 404/network failure → POST /copilot via the shared axios instance
+   *    (the NestJS backend now serves the same knowledge-base contract).
+   * Deployments that proxy /api/* to the backend no longer get console 404s
+   * from the widget; it just switches to the backend endpoint.
+   */
+  let copilotBackendFallback: boolean | null = null;
+  const askCopilot = async (payload: {
+    message: string;
+    currentRoute: string;
+    role: string;
+  }) => {
+    if (copilotBackendFallback !== true) {
+      try {
+        const res = await fetch("/api/copilot", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        if (res.ok) {
+          copilotBackendFallback = false;
+          return await res.json();
+        }
+        // Non-OK (404 when /api/* is proxied to the backend) → fall through
+      } catch {
+        /* fall through to the backend endpoint */
+      }
+    }
+    copilotBackendFallback = true;
+    const res = await api.post("/copilot", payload);
+    return res.data;
+  };
+
   const loadInitialGreeting = async () => {
     setIsLoading(true);
     try {
-      const res = await fetch("/api/copilot", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          message: "", // empty triggers greeting
-          currentRoute: pathname,
-          role: activeRole || "EMPLOYEE",
-        }),
+      const data = await askCopilot({
+        message: "", // empty triggers greeting
+        currentRoute: pathname,
+        role: activeRole || "EMPLOYEE",
       });
-      const data = await res.json();
       setMessages([
         {
           id: generateCopilotMessageId("welcome"),
@@ -83,7 +113,7 @@ export function CopilotWidget() {
         },
       ]);
     } catch (e) {
-      console.error("Failed to load Copilot greeting:", e);
+      console.warn("Copilot unavailable (assistant disabled for this deployment):", e);
     } finally {
       setIsLoading(false);
     }
@@ -105,17 +135,12 @@ export function CopilotWidget() {
     setIsLoading(true);
 
     try {
-      const res = await fetch("/api/copilot", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          message: query,
-          currentRoute: pathname,
-          role: activeRole || "EMPLOYEE",
-        }),
+      const data = await askCopilot({
+        message: query,
+        currentRoute: pathname,
+        role: activeRole || "EMPLOYEE",
       });
 
-      const data = await res.json();
       const botMessage: Message = {
         id: generateCopilotMessageId("copilot"),
         sender: "copilot",

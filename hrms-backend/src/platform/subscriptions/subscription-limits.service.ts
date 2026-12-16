@@ -343,7 +343,9 @@ export class SubscriptionLimitsService {
   sanitizeAssignableRole(role?: string | null): string {
     if (!role) return 'EMPLOYEE';
     const upper = String(role).toUpperCase().replace(/\s+/g, '_');
-    if (['HR_HEAD', 'MANAGER', 'EMPLOYEE'].includes(upper)) return upper;
+    // v3.35.0 — ACCOUNTANT added as an assignable workspace system role
+    if (['HR_HEAD', 'MANAGER', 'EMPLOYEE', 'ACCOUNTANT'].includes(upper))
+      return upper;
     return 'EMPLOYEE';
   }
 }

@@ -5,6 +5,7 @@ import { useRouter, usePathname } from "next/navigation";
 import { PlatformAuthProvider, usePlatformAuth } from "@/context/PlatformAuthContext";
 import { PlatformSidebar } from "@/components/platform/PlatformSidebar";
 import { PlatformHeader } from "@/components/platform/PlatformHeader";
+import { PlatformGuideHost } from "@/components/platform/PlatformSetupGuide";
 import { Loader2 } from "lucide-react";
 
 function PlatformAdminShell({ children }: { children: React.ReactNode }) {
@@ -56,6 +57,9 @@ function PlatformAdminShell({ children }: { children: React.ReactNode }) {
           {children}
         </main>
       </div>
+
+      {/* Setup guide modal — openable from the search bar, header button or ?openGuide=1 deep link */}
+      <PlatformGuideHost />
     </div>
   );
 }

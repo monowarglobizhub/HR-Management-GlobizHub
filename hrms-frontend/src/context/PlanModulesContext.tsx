@@ -8,6 +8,7 @@ import React, {
   useMemo,
   useState,
 } from "react";
+import api from "@/lib/api";
 
 /**
  * Plan-wise module gating for the workspace UI.
@@ -16,6 +17,13 @@ import React, {
  * (GET /organization/subscription/modules) and exposes it to the sidebar
  * and pages, so modules not included in the plan are hidden and any direct
  * navigation shows an upgrade prompt instead of a dead 403.
+ *
+ * v3.35.0 fix — this used to be a raw fetch("/organization/…"), which
+ * bypassed the shared axios base URL. In deployments where the API is served
+ * under a prefix (e.g. NEXT_PUBLIC_API_URL="/api"), the request hit the Next
+ * server instead of the backend and returned 404 for EVERY tenant session
+ * (the console error reported repeatedly). It now goes through the same
+ * `api` instance as the rest of the app, so it works behind any gateway.
  */
 
 export interface PlanModuleState {
@@ -89,11 +97,10 @@ export function PlanModulesProvider({ children }: { children: React.ReactNode })
       const token =
         localStorage.getItem("hrms_token") || localStorage.getItem("token");
       if (!token) return;
-      const res = await fetch("/organization/subscription/modules", {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      if (!res.ok) return;
-      const d = await res.json();
+      // v3.35.0 — via the shared axios instance (correct base URL + auth header)
+      const res = await api.get("/organization/subscription/modules");
+      const d = res.data;
+      if (!d) return;
       setState({
         loading: false,
         plan: d.plan ?? null,

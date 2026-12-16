@@ -1239,7 +1239,13 @@ export class AuthService {
           let assignedRole: any = 'EMPLOYEE';
           if (inv.role) {
             const upperRole = inv.role.toUpperCase().replace(/\s+/g, '_');
-            if (['HR_HEAD', 'MANAGER', 'EMPLOYEE'].includes(upperRole)) {
+            // v3.35.0 — ACCOUNTANT added as a first-class workspace system
+            // role (finance staff) alongside HR_HEAD / MANAGER / EMPLOYEE.
+            if (
+              ['HR_HEAD', 'MANAGER', 'EMPLOYEE', 'ACCOUNTANT'].includes(
+                upperRole,
+              )
+            ) {
               assignedRole = upperRole;
             }
           }
