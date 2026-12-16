@@ -1,3 +1,142 @@
+# GlobizHR — RELEASE v3.36.0 (2026-12-16)
+
+## v3.36.0 — settings second sidebar · field-punch locations · Maps-link branches · dashboard branch fix
+
+### 1. Settings: proper second sidebar
+The settings area now has a persistent **second navigation sidebar**
+(`settings/layout.tsx` + `settingsNav.ts`) replacing the in-page tile grid
+that was hard to use. Grouped into **Company / Organization / Payroll &
+Security / Plan**, it covers every in-page section (General, Branding,
+Email, Ticker, Insurance, Data Import, Org Structure, Attendance Rules,
+Shifts, Leaves, Payroll, Security) AND the dedicated pages (Branches,
+Departments, Designations, Holidays, User Access, Access Grants, Approval
+Hierarchy, Audit Logs, Billing) in one place. In-page sections switch via a
+`?tab=` query param so every section is linkable and back/forward work;
+the active item stays highlighted; sub-pages show a "← All settings" link.
+Role-gated items (Email / Ticker / Insurance / Data Import) keep their
+gating. On small screens the rail collapses to a horizontally scrollable
+chip bar.
+
+### 2. Field staff: HR/Admin see the exact punch location
+Field punches already capture GPS; the HR/Admin views now show it. The
+attendance **register** and the **live clock-in board** gained a Location
+column (`PunchLocation.tsx`) rendering the deputation point label (or
+distance from base), the exact coordinates, the captured address and a
+one-click **Google Maps** link. The register API response now carries
+`clockInLatitude / clockInLongitude / clockInAccuracy` alongside the
+existing address/deputation/distance fields. Wi-Fi/IP punches show "—".
+
+### 3. Branches: Google Maps link auto-fill
+Both branch forms (add + edit, Organization tab) gained a **"Google Maps
+link"** field (`MapsLinkField.tsx` + `lib/geo.ts`): paste any Google Maps
+link — share link, pin link (`@lat,lng`), place link (`!3d..!4d`), place
+name, or a raw `lat,lng` pair — hit **Fetch**, and Latitude/Longitude fill
+in and the address is reverse-geocoded via OpenStreetMap Nominatim (free,
+no key). Place-name-only links are forward-geocoded. Lookups are
+best-effort: on failure the manual fields stay untouched with a clear
+message.
+
+### 4. Dashboard: branch-scoped stats fixed
+The same one-sided `department: { branchId }` filter that emptied the org
+chart (v3.35.2) also affected the dashboard: 5 more occurrences in
+`attendance.service.ts` — admin today-stats (Total Employees etc.), the
+working-intensity/register query, the late-coming summary and late report.
+All now match employees assigned to the branch **directly OR via their
+department**. Verified: Total Employees — All 16, Bengaluru 10, Mumbai
+**3 (was 0)**.
+
+### Verification
+Backend rebuilt + restarted; frontend rebuilt. API: branch-scoped admin
+stats correct per branch; a GPS field clock-in round-trips into the
+register. Browser: dashboard with Mumbai selected shows the branch's
+people; attendance register + live board show the exact punch location
+(coords, address, Maps link); settings sidebar navigates all sections and
+sub-pages with correct active states; pasting
+`https://www.google.com/maps/@12.9716,77.5946,17z` into a branch form
+auto-filled lat 12.9716 / lng 77.5946 / reverse-geocoded address.
+
+**Patch:** `GLOBIZHR-v3.36.0-CHANGES.patch` (download bundle) —
+`patch -p1` from the project root, then rebuild both apps.
+
+---
+
+# GlobizHR — RELEASE v3.35.3 (2026-12-16)
+
+## v3.35.3 — user badges show the designation instead of the EMPLOYEE role tag
+
+**Problem (user screenshots):** wherever a badge showed the system role for a
+standard-employee user, it read "EMPLOYEE" even when the person already had a
+designation (e.g. Monowar Hussain Safi — "Advisor to CTO" — still carried an
+"EMPLOYEE" tag). Requested behavior: show the designation once one is set;
+"Employee" is only the fallback until then.
+
+**Fix (frontend, 4 surfaces):**
+
+1. **Navbar identity pill** (`Header.tsx`) — the pill under the user's name
+   now shows the designation for EMPLOYEE-role users when one is set
+   (via `usePermissions().designation`); "CEO / Admin" and "HR Manager"
+   labels for OWNER/SUPER_ADMIN/HR_HEAD are unchanged.
+2. **Sidebar brand-row pill** (`Sidebar.tsx`) — the pill next to the
+   collapse toggle shows the designation when set ("Employee" fallback);
+   the separate colored designation badge below no longer duplicates it
+   (it now only renders for Admin/HR/Manager users whose pill shows a
+   role label instead).
+3. **Org chart card badge** (`org-chart/page.tsx`) — the top-left pill
+   shows the node's designation for EMPLOYEE-role nodes; role styling is
+   kept and a truncate + title guard handles long titles.
+4. **Employees list table Role pill** (`employees/page.tsx`) —
+   designation-first for standard employees (the card grid already
+   preferred designation).
+
+**Verified end-to-end (test tenant):** created "QA Engineer" designation,
+assigned it to two employees. `GET /auth/me/permissions` returns
+`designation.name = "QA Engineer"`; logged in as the designated employee —
+navbar pill and sidebar pill both render "QA Engineer" (no stray
+"EMPLOYEE" tag, no duplicate badge); org-chart API nodes carry
+`designation: "QA Engineer"` so card badges render it. Employees WITHOUT a
+designation keep showing "Employee".
+
+**Simple fix file:** `USER-BADGE-FIX.patch` (download bundle, `patch -p1`
+from the project root, then rebuild the frontend).
+
+---
+
+# GlobizHR — RELEASE v3.35.2 (2026-12-16)
+
+## v3.35.2 hotfix — org hierarchy showed ZERO people/departments for a selected branch
+
+**Problem:** selecting a branch in the navbar emptied the org chart ("org
+hierarchy not working — zero departments"). The backend org-chart query
+scoped employees with a one-sided filter `where.department = { branchId }`,
+which only matches the department's branch. Employees whose branch is
+assigned DIRECTLY (e.g. branch = Mumbai Office, department = Engineering in
+Bengaluru HQ) were excluded — for Mumbai the chart returned no one at all,
+so the page showed 0 people and 0 departments. The same one-sided filter
+also scoped branch-filtered leave lists and the department-head member
+lookup in `leave.service.ts`.
+
+**Fix (backend, `employee.service.ts` + `leave.service.ts`):** all three
+queries now match **direct branch OR department branch** — the same
+OR-pattern already used by `reports.service.ts` and the canonical
+`branchScopeChunk` util:
+
+```ts
+where.OR = [{ branchId }, { department: { branchId } }];
+```
+
+**Verified (API):** org chart people/departments — All: 10/3,
+Bengaluru HQ: 8/3, Mumbai Office: **3/2 (was 0/0)**. The frontend org-chart
+page consumes this API as-is, so its Departments stat and department filter
+now populate for every branch. (Browser walkthrough on the test tenant is
+blocked by that tenant's plan gate for the Org Chart module — unrelated to
+this fix; the API response is the exact payload the page renders.)
+
+**Simple fix file:** `DEPARTMENT-FIX.patch` (download bundle) combines this
+backend fix with the v3.35.1 frontend dropdown fix in one `patch -p1`
+application from the project root.
+
+---
+
 # GlobizHR — RELEASE v3.35.1 (2026-12-16)
 
 ## v3.35.1 hotfix — department list empty in employee edit

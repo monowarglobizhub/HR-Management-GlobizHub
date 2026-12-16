@@ -1320,8 +1320,12 @@ function EmployeeDirectoryPageInner() {
                         </td>
 
                         <td className={td}>
-                          <span className="inline-flex items-center rounded-full border border-indigo-100 bg-indigo-50 px-2 py-0.5 text-[11px] font-semibold capitalize text-indigo-700">
-                            {(emp.role || '').replace('_', ' ').toLowerCase()}
+                          <span className="inline-flex items-center rounded-full border border-indigo-100 bg-indigo-50 px-2 py-0.5 text-[11px] font-semibold capitalize text-indigo-700" title={emp.role === "EMPLOYEE" && emp.designation?.name ? emp.designation.name : undefined}>
+                            {/* v3.35.3 — designation first for standard
+                                employees; role stays the fallback. */}
+                            {emp.role === "EMPLOYEE" && emp.designation?.name
+                              ? emp.designation.name
+                              : (emp.role || '').replace('_', ' ').toLowerCase()}
                           </span>
                         </td>
 

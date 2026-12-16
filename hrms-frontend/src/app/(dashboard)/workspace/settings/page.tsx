@@ -1,6 +1,7 @@
 "use client";
 
 import api, { resolveAssetUrl, settingsApi, organizationApi, employeesApi } from "@/lib/api";
+import { MapsLinkField } from "@/components/settings/MapsLinkField";
 
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
@@ -49,23 +50,15 @@ import StateCitySelect from "@/components/common/StateCitySelect";
 import { useViewMode } from "@/context/ViewModeContext";
 import { usePdfBranding } from "@/lib/use-pdf-branding";
 import * as XLSX from "xlsx";
+import { useRouter, useSearchParams } from "next/navigation";
+import { Suspense } from "react";
 
 const HOURS = Array.from({ length: 12 }, (_, i) => (i + 1).toString().padStart(2, "0"));
 const MINUTES = Array.from({ length: 60 }, (_, i) => i.toString().padStart(2, "0"));
 
-// ── v3.16.0 — Settings navigation tiles (uniform card grid) ─────────────────
-// Each tile: consistent icon tile + name + one-line description. The Billing
-// tile stays a plain Link (external page); behavior is unchanged.
-const NAV_TILE_TONES: Record<string, string> = {
-  indigo: "border-indigo-100 bg-indigo-50 text-indigo-600",
-  violet: "border-violet-100 bg-violet-50 text-violet-600",
-  sky: "border-sky-100 bg-sky-50 text-sky-600",
-  emerald: "border-emerald-100 bg-emerald-50 text-emerald-600",
-  amber: "border-amber-100 bg-amber-50 text-amber-600",
-  teal: "border-teal-100 bg-teal-50 text-teal-600",
-  blue: "border-blue-100 bg-blue-50 text-blue-600",
-  slate: "border-slate-200 bg-slate-100 text-slate-600",
-};
+// ── v3.36.0 — Settings navigation moved to the second sidebar
+// (settings/layout.tsx + components/settings/settingsNav.ts). The old
+// in-page tile grid (navTiles / NAV_TILE_TONES) is retired.
 
 const WORKING_DAYS = [
   { key: "MONDAY", label: "Monday" },
@@ -97,7 +90,25 @@ function format12hTo24h(hour: number, minute: number, period: string) {
 }
 
 export default function SettingsPage() {
+  // v3.36.0 — Suspense boundary: the inner page reads the ?tab= query
+  // param (useSearchParams) which requires one for static prerendering.
+  return (
+    <Suspense fallback={null}>
+      <SettingsPageInner />
+    </Suspense>
+  );
+}
+
+function SettingsPageInner() {
   const { user: viewUser } = useViewMode();
+  const router = useRouter();
+  // v3.36.0 — the second sidebar (settings/layout.tsx) drives the active
+  // section through the ?tab= query param, so every settings section
+  // stays linkable and the browser back/forward buttons work.
+  const searchParams = useSearchParams();
+  const activeTab = searchParams?.get("tab") ?? "general";
+  const setActiveTab = (v: string) =>
+    router.replace(`/workspace/settings?tab=${v}`, { scroll: false });
   const canManageEmail = ["SUPER_ADMIN", "OWNER", "HR_HEAD", "MANAGER"].includes(
     viewUser?.role || "",
   );
@@ -112,31 +123,6 @@ export default function SettingsPage() {
   const canManageInsurance = ["SUPER_ADMIN", "OWNER", "HR_HEAD"].includes(
     viewUser?.role || "",
   );
-
-  // v3.16.0 — Settings nav rendered as a uniform responsive tile grid
-  // (1 / 2 / 3 columns). Tab values and links are unchanged — pure UI polish.
-  const navTiles = [
-    { value: "general", icon: Building, tone: "indigo", label: "General", desc: "Company identity, contact & locale" },
-    { value: "branding", icon: Sparkles, tone: "violet", label: "Branding", desc: "Logo, theme & PDF footer" },
-    { value: "organization", icon: Network, tone: "sky", label: "Organization", desc: "Branches, departments & roles" },
-    { value: "attendance", icon: MapPin, tone: "emerald", label: "Attendance", desc: "Geofence, Wi-Fi & punch rules" },
-    { value: "shifts", icon: Clock, tone: "amber", label: "Shifts", desc: "Office hours & shift timings" },
-    { value: "leaves", icon: Wifi, tone: "teal", label: "Leaves", desc: "Quotas, holidays & policies" },
-    { value: "payroll", icon: Banknote, tone: "indigo", label: "Payroll", desc: "Templates, pay cycle & letterhead" },
-    { value: "security", icon: Shield, tone: "slate", label: "Security", desc: "Sessions, devices & audit" },
-    ...(canManageEmail
-      ? [{ value: "email", icon: Mail, tone: "blue", label: "Email", desc: "SMTP & notification sender" }]
-      : []),
-    ...(canManageDataImport
-      ? [{ value: "import", icon: Database, tone: "slate", label: "Data Import", desc: "Bulk balances & loans upload" }]
-      : []),
-    ...(canManageMarquee
-      ? [{ value: "ticker", icon: Megaphone, tone: "violet", label: "Ticker", desc: "Marquee / announcements ticker" }]
-      : []),
-    ...(canManageInsurance
-      ? [{ value: "insurance", icon: HeartPulse, tone: "emerald", label: "Insurance", desc: "Group schemes & enrollments" }]
-      : []),
-  ];
 
   const { data: branches } = useQuery({
     queryKey: ["branches"],
@@ -890,53 +876,10 @@ export default function SettingsPage() {
         </Button>
       </div>
 
-      <Tabs defaultValue="general" className="w-full">
-        {/* v3.16.0: navigation items restyled as a uniform responsive tile grid —
-            1 column at 375px, 2 from `sm`, 3 from `lg`. Every tile keeps the
-            same icon-tile + name + one-line-description anatomy, with a ring +
-            tint on the active section. Tab values, links and behavior unchanged. */}
-        <TabsList className="flex flex-row flex-wrap max-w-full w-full justify-start gap-3 rounded-none bg-transparent p-0 shadow-none">
-          {navTiles.map((t) => {
-            const Icon = t.icon;
-            return (
-              <TabsTrigger
-                key={t.value}
-                value={t.value}
-                className="flex-none h-auto w-full items-start justify-start gap-3 whitespace-normal rounded-xl border border-slate-200 bg-white p-3.5 shadow-xs hover:border-indigo-200 hover:bg-slate-50 sm:w-[calc(50%-6px)] lg:w-[calc(33.333%-4px)] data-active:border-indigo-300 data-active:bg-indigo-50/70 data-active:text-slate-900 data-active:ring-1 data-active:ring-indigo-200"
-              >
-                <span
-                  className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border ${NAV_TILE_TONES[t.tone]}`}
-                >
-                  <Icon className="h-4 w-4" />
-                </span>
-                <span className="min-w-0 flex-1 text-left">
-                  <span className="block text-sm font-semibold leading-tight text-slate-800">
-                    {t.label}
-                  </span>
-                  <span className="mt-0.5 block text-[11px] leading-snug text-slate-400">
-                    {t.desc}
-                  </span>
-                </span>
-              </TabsTrigger>
-            );
-          })}
-          <Link
-            href="/workspace/settings/billing"
-            className="flex w-full flex-none items-start gap-3 rounded-xl border border-slate-200 bg-white p-3.5 shadow-xs transition-colors hover:border-violet-200 hover:bg-violet-50/50 sm:w-[calc(50%-6px)] lg:w-[calc(33.333%-4px)]"
-          >
-            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-violet-100 bg-violet-50 text-violet-600">
-              <CreditCard className="h-4 w-4" />
-            </span>
-            <span className="min-w-0 flex-1 text-left">
-              <span className="block text-sm font-semibold leading-tight text-slate-800">
-                Billing
-              </span>
-              <span className="mt-0.5 block text-[11px] leading-snug text-slate-400">
-                Plan, quotas &amp; invoices
-              </span>
-            </span>
-          </Link>
-        </TabsList>
+      {/* v3.36.0 — navigation lives in the settings second sidebar
+          (settings/layout.tsx). This Tabs root is controlled by the ?tab=
+          query param so sections stay linkable and back/forward work. */}
+      <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
 
         {/* ... TAB 1: GENERAL ... */}
         <TabsContent value="general" className="mt-6 space-y-6">
@@ -1708,6 +1651,19 @@ export default function SettingsPage() {
                       onChange={(e) => setNewBranch((p: any) => ({ ...p, address: e.target.value }))}
                       className="h-8 text-sm"
                     />
+                    {/* v3.36.0 — paste a Google Maps link to auto-fill
+                        coordinates + address (share links, pin links,
+                        place links or raw "lat,lng"). */}
+                    <MapsLinkField
+                      onApply={({ lat, lng, address }) =>
+                        setNewBranch((p: any) => ({
+                          ...p,
+                          latitude: String(lat),
+                          longitude: String(lng),
+                          address: address || p.address,
+                        }))
+                      }
+                    />
                     <div className="grid grid-cols-3 gap-2">
                       <Input
                         placeholder="Latitude"
@@ -1906,6 +1862,18 @@ export default function SettingsPage() {
                             value={editingBranch.address}
                             onChange={(e) => setEditingBranch((p: any) => ({ ...p, address: e.target.value }))}
                             className="h-8 text-sm"
+                          />
+                          {/* v3.36.0 — Google Maps link auto-fill (same as
+                              the add form). */}
+                          <MapsLinkField
+                            onApply={({ lat, lng, address }) =>
+                              setEditingBranch((p: any) => ({
+                                ...p,
+                                latitude: String(lat),
+                                longitude: String(lng),
+                                address: address || p.address,
+                              }))
+                            }
                           />
                           <div className="grid grid-cols-3 gap-2">
                             <Input

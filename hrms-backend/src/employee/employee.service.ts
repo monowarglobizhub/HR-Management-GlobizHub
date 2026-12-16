@@ -1697,9 +1697,15 @@ export class EmployeeService {
     // v3.9.8: optional branch scoping — when a branch is selected in the
     // navbar, the chart shows ONLY that branch's people (roots become the
     // members whose reporting manager is outside the branch).
+    // v3.35.2 fix — match on the branch DIRECTLY assigned to the employee
+    // OR inherited via the department (same OR-pattern as reports.service
+    // and branchScopeChunk). The old one-sided `department: { branchId }`
+    // dropped employees without a department and emptied the chart
+    // ("zero departments") for branches where departments were assigned
+    // directly instead of via department.
     const where: any = { companyId, employmentStatus: 'ACTIVE' };
     if (branchId) {
-      where.department = { branchId };
+      where.OR = [{ branchId }, { department: { branchId } }];
     }
     const employees = await this.prisma.employee.findMany({
       where,

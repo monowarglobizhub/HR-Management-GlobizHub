@@ -1086,7 +1086,15 @@ export class LeaveService {
     let branchEmployeeIds: string[] = [];
     if (headBranchIds.length > 0) {
       const branchMembers = await this.prisma.employee.findMany({
-        where: { companyId, department: { branchId: { in: headBranchIds } } },
+        // v3.35.2 — include members assigned to the branch directly, not
+        // only via their department (same OR-pattern as branchScopeChunk).
+        where: {
+          companyId,
+          OR: [
+            { branchId: { in: headBranchIds } },
+            { department: { branchId: { in: headBranchIds } } },
+          ],
+        },
         select: { id: true },
       });
       branchEmployeeIds = branchMembers.map((e) => e.id);
@@ -1805,7 +1813,12 @@ export class LeaveService {
       where: {
         companyId,
         ...(isManager && !isAdminOrHR ? { reportingManagerId: user.sub } : {}),
-        ...(query.branchId ? { department: { branchId: query.branchId } } : {}),
+        // v3.35.2 — direct branch assignment OR department-inherited branch
+        // (one-sided `department: { branchId }` dropped employees whose
+        // branch is set directly and emptied branch-scoped lists).
+        ...(query.branchId
+          ? { OR: [{ branchId: query.branchId }, { department: { branchId: query.branchId } }] }
+          : {}),
       },
       select: {
         id: true,

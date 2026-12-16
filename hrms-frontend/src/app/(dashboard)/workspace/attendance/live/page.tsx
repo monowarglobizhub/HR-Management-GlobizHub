@@ -10,6 +10,7 @@ import api from "@/lib/api";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Users, Clock, UserCheck, UserX, Coffee, CalendarOff } from "lucide-react";
+import { PunchLocation } from "@/components/attendance/PunchLocation";
 
 const err = (e: any, fallback: string) => e?.response?.data?.message ?? e?.message ?? fallback;
 
@@ -151,13 +152,15 @@ export default function LiveAttendancePage() {
             <div className="p-6 text-sm text-label-tertiary">No records for this date.</div>
           ) : (
             <div className="overflow-x-auto">
-              <table className="w-full text-sm min-w-[720px]">
+              <table className="w-full text-sm min-w-[880px]">
                 <thead>
                   <tr className="text-left text-[11px] uppercase tracking-wide text-label-tertiary border-b border-border">
                     <th className="py-2 pr-3 font-medium">Employee</th>
                     <th className="py-2 pr-3 font-medium">Department</th>
                     <th className="py-2 pr-3 font-medium">Check-in</th>
                     <th className="py-2 pr-3 font-medium">Check-out</th>
+                    {/* v3.36.0 — exact punch location for field staff */}
+                    <th className="py-2 pr-3 font-medium">Location</th>
                     <th className="py-2 pr-3 font-medium">Hours</th>
                     <th className="py-2 pr-3 font-medium">Status</th>
                   </tr>
@@ -184,6 +187,10 @@ export default function LiveAttendancePage() {
                         <td className="py-2.5 pr-3 font-mono text-foreground">{fmtTime(r.checkInTime)}</td>
                         <td className="py-2.5 pr-3 font-mono text-label-secondary">
                           {r.checkOutTime ? fmtTime(r.checkOutTime) : live ? <span className="text-emerald-600 font-medium">In now</span> : "—"}
+                        </td>
+                        {/* v3.36.0 — exact punch location for field staff */}
+                        <td className="py-2.5 pr-3 min-w-[150px]">
+                          <PunchLocation record={r} />
                         </td>
                         <td className="py-2.5 pr-3 text-label-secondary">{r.workingHours ? Number(r.workingHours).toFixed(1) : "—"}</td>
                         <td className="py-2.5 pr-3">

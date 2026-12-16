@@ -50,6 +50,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { NotificationListSkeleton } from "@/components/skeletons";
 import { useViewMode } from "@/context/ViewModeContext";
 import { useTheme } from "@/context/ThemeContext";
+import { usePermissions } from "@/context/PermissionContext";
 
 export default function Header() {
   const router = useRouter();
@@ -68,6 +69,9 @@ export default function Header() {
 
   const { user, activeRole, isViewAsUser, setIsViewAsUser, isLoading } = useViewMode();
   const { theme, toggleTheme } = useTheme();
+  // v3.35.3 — the navbar identity pill shows the user's designation once one
+  // is set; "EMPLOYEE" (raw system role) remains the fallback until then.
+  const { designation } = usePermissions();
 
   const handleLogout = async () => {
     try {
@@ -414,11 +418,13 @@ export default function Header() {
                   <span className="text-sm font-semibold text-foreground">
                     {user?.firstName} {user?.lastName}
                   </span>
-                  <span className="mt-1 rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
+                  <span className="mt-1 max-w-[180px] truncate rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground" title={user?.role === "EMPLOYEE" && designation?.name ? designation.name : undefined}>
                     {user?.role === "OWNER" || user?.role === "SUPER_ADMIN"
                       ? "CEO / Admin"
                       : user?.role === "HR_HEAD"
                       ? "HR Manager"
+                      : user?.role === "EMPLOYEE" && designation?.name
+                      ? designation.name
                       : user?.role}
                   </span>
                 </div>

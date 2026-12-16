@@ -47,6 +47,7 @@ import {
 } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { PunchLocation } from "@/components/attendance/PunchLocation";
 import { Input } from "@/components/ui/input";
 import {
   Table,
@@ -1194,6 +1195,7 @@ export default function AttendanceHubPage() {
                           <TableHead>Status</TableHead>
                           <TableHead>Clock In</TableHead>
                           <TableHead>Clock Out</TableHead>
+                          <TableHead>Location</TableHead>
                           <TableHead>Work Hours</TableHead>
                           <TableHead>Overtime</TableHead>
                           <TableHead>Break</TableHead>
@@ -1313,8 +1315,15 @@ export default function AttendanceHubPage() {
                               ) : null}
                             </TableCell>
 
-                            {/* Punch Out */}                            <TableCell className="tabular-nums text-sm text-foreground">
+                            {/* Punch Out */}
+                            <TableCell className="tabular-nums text-sm text-foreground">
                               {formatTime(record.checkOutTime)}
+                            </TableCell>
+
+                            {/* v3.36.0 — exact punch location for field staff:
+                                GPS coords, address, deputation point + Maps link */}
+                            <TableCell>
+                              <PunchLocation record={record} />
                             </TableCell>
 
                             {/* Working Hours */}

@@ -875,8 +875,13 @@ export default function Sidebar({
                   </span>
                 )}
                 {!isAdminOrHR && !isManagerMode && !isSimulatedUser && (
-                  <span className="text-[10px] font-semibold bg-muted text-muted-foreground px-2 py-0.5 rounded-full border border-border">
-                    Employee
+                  <span
+                    className="text-[10px] font-semibold bg-muted text-muted-foreground px-2 py-0.5 rounded-full border border-border max-w-[120px] truncate"
+                    title={designation?.name || "Employee"}
+                  >
+                    {/* v3.35.3 — show the designation once set; "Employee" is
+                        only the fallback until a designation exists. */}
+                    {designation?.name || "Employee"}
                   </span>
                 )}
 
@@ -906,7 +911,11 @@ export default function Sidebar({
             </button>
           )}
 
-          {!collapsed && designation && !isSimulatedUser && (
+          {/* v3.35.3 — for plain employees the brand-row pill above already
+              carries the designation (or "Employee" until one is set), so the
+              colored designation badge only renders when the pill shows a
+              view-mode/admin label instead. */}
+          {!collapsed && designation && !isSimulatedUser && (isAdminOrHR || isManagerMode) && (
             <span
               className="mt-1 self-start text-[10px] font-medium px-2 py-0.5 rounded-full border border-hairline"
               style={{

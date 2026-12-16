@@ -1138,11 +1138,13 @@ export class AttendanceService {
       new Date(),
     );
 
-    // BRANCH-WISE DASHBOARD: when a branch is selected, count only employees
-    // whose department belongs to that branch (and their attendance).
+    // BRANCH-WISE DASHBOARD: when a branch is selected, count employees
+    // assigned to that branch DIRECTLY or via their department (both org
+    // layouts exist — the one-sided department-only filter emptied the
+    // dashboard for branches whose people are assigned directly, v3.36.0).
     const employeeWhere: any = { companyId };
     if (branchId) {
-      employeeWhere.department = { branchId };
+      employeeWhere.OR = [{ branchId }, { department: { branchId } }];
     }
 
     const totalEmployees = await this.prisma.employee.count({
@@ -1157,7 +1159,7 @@ export class AttendanceService {
           lte: endOfDay,
         },
         ...(branchId
-          ? { employee: { department: { branchId } } }
+          ? { employee: { OR: [{ branchId }, { department: { branchId } }] } }
           : {}),
       },
     });
@@ -1206,7 +1208,8 @@ export class AttendanceService {
     if (employeeId) {
       where.employeeId = employeeId;
     } else if (branchId) {
-      where.employee = { department: { branchId } };
+      // v3.36.0 — direct branch assignment OR department-inherited branch.
+      where.employee = { OR: [{ branchId }, { department: { branchId } }] };
     }
 
     const records = await this.prisma.attendance.findMany({
@@ -2806,6 +2809,13 @@ export class AttendanceService {
         isHalfDay: att?.isHalfDay ?? false,
         lateMinutes: att?.lateMinutes ?? null,
         verificationMethod: att?.verificationMethod || 'NONE',
+        // v3.36.0 — exact punch coordinates for HR/Admin (field staff).
+        // deputationPoint / distanceFromExpected / clockInAddress were
+        // already returned below; the raw GPS pair + accuracy complete the
+        // picture so the register & live views can show and map the spot.
+        clockInLatitude: att?.clockInLatitude ?? null,
+        clockInLongitude: att?.clockInLongitude ?? null,
+        clockInAccuracy: att?.clockInAccuracy ?? null,
         // Shift-aware register fields (additive). shiftName now reflects the
         // day's roster assignment (swap override → schedule → attendance
         // punch), preserving the previous 'Standard' fallback when no shift
@@ -3028,7 +3038,11 @@ export class AttendanceService {
         companyId,
         date: { gte: monthStart, lte: monthEnd },
         OR: [{ status: 'LATE' }, { isLate: true }],
-        ...(branchId ? { employee: { department: { branchId } } } : {}),
+        // v3.36.0 — match direct branch assignment too, not only the
+        // department's branch.
+        ...(branchId
+          ? { employee: { OR: [{ branchId }, { department: { branchId } }] } }
+          : {}),
       },
       include: {
         employee: {
@@ -3432,7 +3446,8 @@ export class AttendanceService {
       where: {
         companyId,
         employmentStatus: { not: 'TERMINATED' },
-        ...(branchId ? { department: { branchId } } : {}),
+        // v3.36.0 — direct branch assignment OR department-inherited branch.
+        ...(branchId ? { OR: [{ branchId }, { department: { branchId } }] } : {}),
       },
       select: {
         id: true,

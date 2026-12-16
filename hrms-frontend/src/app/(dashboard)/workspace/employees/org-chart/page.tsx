@@ -736,11 +736,16 @@ function TreeNodeComponent({
         <div className="flex items-center justify-between gap-1.5 mb-2.5">
           <Badge
             variant="outline"
-            className={`text-[9px] font-bold uppercase tracking-wider px-1.5 py-0.2 rounded-md ${getRoleStyle(
+            title={node.designation || node.role.replace("_", " ")}
+            className={`text-[9px] font-bold uppercase tracking-wider px-1.5 py-0.2 rounded-md max-w-[130px] truncate ${getRoleStyle(
               node.role
             )}`}
           >
-            {node.role.replace("_", " ")}
+            {/* v3.35.3 — show the designation once one is set; the generic
+                "EMPLOYEE" role tag is only the fallback until then. */}
+            {node.role === "EMPLOYEE" && node.designation
+              ? node.designation
+              : node.role.replace("_", " ")}
           </Badge>
 
           {node.employeeCode && (
