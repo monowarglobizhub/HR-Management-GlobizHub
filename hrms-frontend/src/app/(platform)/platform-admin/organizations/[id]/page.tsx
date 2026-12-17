@@ -94,7 +94,7 @@ export default function OrganizationDetailsPage({
         reason: seatsReason || undefined,
       });
       setIsSeatsModalOpen(false);
-      await fetchData();
+      await fetchDetails();
     } catch (e: any) {
       setError(
         e?.response?.data?.message || "Could not update the seat count"

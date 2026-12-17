@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { resolveAssetUrl } from "@/lib/api";
+import api, { resolveAssetUrl } from "@/lib/api";
 import { useRouter, usePathname } from "next/navigation";
 import {
   Search,

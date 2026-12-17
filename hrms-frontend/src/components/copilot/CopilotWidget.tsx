@@ -18,6 +18,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { useViewMode } from "@/context/ViewModeContext";
+import api from "@/lib/api";
 
 interface Message {
   id: string;
@@ -74,9 +75,25 @@ export function CopilotWidget() {
   }) => {
     if (copilotBackendFallback !== true) {
       try {
+        // Carry the session JWT exactly like lib/api.ts's request interceptor:
+        // when /api/* is proxied to the NestJS backend, the guarded /copilot
+        // route rejects tokenless fetches with 401 before the axios fallback
+        // could ever run.
+        const headers: Record<string, string> = {
+          "Content-Type": "application/json",
+        };
+        if (typeof window !== "undefined") {
+          const isPlatform = window.location.pathname.startsWith("/platform-admin");
+          const token = isPlatform
+            ? localStorage.getItem("platform_token") ||
+              localStorage.getItem("hrms_token") ||
+              localStorage.getItem("token")
+            : localStorage.getItem("hrms_token") || localStorage.getItem("token");
+          if (token) headers.Authorization = `Bearer ${token}`;
+        }
         const res = await fetch("/api/copilot", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers,
           body: JSON.stringify(payload),
         });
         if (res.ok) {

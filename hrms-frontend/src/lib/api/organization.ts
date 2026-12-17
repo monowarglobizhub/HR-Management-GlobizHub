@@ -67,6 +67,7 @@ export const organizationApi = {
   },
   createBranch: async (data: {
     name: string;
+    city?: string | null;
     address?: string;
     latitude?: number | null;
     longitude?: number | null;

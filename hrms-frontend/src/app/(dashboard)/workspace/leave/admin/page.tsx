@@ -43,11 +43,13 @@ import {
 import { BarChart, HBars } from "@/components/ui/charts";
 import { useViewMode } from "@/context/ViewModeContext";
 import { useBulkSelection, SelectAllCheckbox, BulkActionBar } from "@/components/ui/bulk-select";
+import { useToast } from "@/components/ToastProvider";
 
 const prettyLeaveType = (t?: string) =>
   (t || "—").replace(/_/g, " ").toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase());
 
 function AdminLeaveApprovalPageInner() {
+  const { toast } = useToast();
   const queryClient = useQueryClient();
   const router = useRouter();
 

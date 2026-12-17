@@ -182,7 +182,8 @@ export function EditEmployeeModal({ employee }: { employee: EmployeeForEdit }) {
   // v3.35.1 — picking a department from a different branch (options from all
   // branches are now visible) switches the branch back to "inherit from
   // department" so the saved pair is always consistent.
-  function handleDepartmentChange(deptId: string) {
+  function handleDepartmentChange(deptId: string | null) {
+    if (!deptId) return;
     form.setValue("departmentId", deptId);
     if (selectedBranchId && selectedBranchId !== BRANCH_AUTO) {
       const dept = departments.find((d) => d.id === deptId);

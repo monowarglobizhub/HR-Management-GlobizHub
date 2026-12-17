@@ -316,6 +316,8 @@ export default function WorkspaceBillingPage() {
     }
   };
 
+  const closeUpgradeModal = () => setUpgradeModalOpen(false);
+
   const openUpgradeModal = () => {
     setCheckout(null);
     setCheckoutDone(false);
