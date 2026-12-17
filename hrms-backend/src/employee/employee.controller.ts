@@ -25,6 +25,9 @@ import { CreateEmployeeDto } from './dto/create-employee.dto';
 import { UpdateEmployeeDto } from './dto/update-employee.dto';
 import { QueryEmployeesDto } from './dto/query-employees.dto';
 import { BulkImportEmployeesDto } from './dto/bulk-import-employee.dto';
+import { BulkAssignDepartmentDto } from './dto/bulk-assign-department.dto';
+// v3.39.0 — bulk deactivation from the employees directory multi-select
+import { BulkDeactivateEmployeesDto } from './dto/bulk-deactivate-employees.dto';
 // S-01: typed DTO that whitelists only self-editable profile fields
 import { UpdateMyProfileDto } from './dto/update-my-profile.dto';
 // v3.18: employee self-service income-tax regime choice (drives monthly TDS)
@@ -85,7 +88,43 @@ export class EmployeeController {
       req.user.companyId,
       dto.employees,
       req.user.sub,
-      { salaryBasis: dto.salaryBasis },
+      {
+        salaryBasis: dto.salaryBasis,
+        // v3.39.0 — salary-template mapping for the import
+        salaryTemplateId: dto.salaryTemplateId,
+      },
+    );
+  }
+
+  // v3.39.0 — bulk deactivation from the employees directory multi-select.
+  // Declared beside bulk-import so the literal path wins over the :id routes.
+  @Post('bulk-deactivate')
+  @RequirePermissions('employee.edit')
+  async bulkDeactivateEmployees(
+    @Request() req,
+    @Body() dto: BulkDeactivateEmployeesDto,
+  ) {
+    return this.employeeService.bulkDeactivateEmployees(
+      req.user.companyId,
+      dto.employeeIds,
+      req.user.sub,
+      req.user.effectiveRoles ?? req.user.role,
+    );
+  }
+
+  // v3.40.1 — bulk "assign a department" from the directory multi-select.
+  @Post('bulk-assign-department')
+  @RequirePermissions('employee.edit')
+  async bulkAssignDepartment(
+    @Request() req,
+    @Body() dto: BulkAssignDepartmentDto,
+  ) {
+    return this.employeeService.bulkAssignDepartment(
+      req.user.companyId,
+      dto.employeeIds,
+      dto.departmentId ?? null,
+      req.user.sub,
+      req.user.effectiveRoles ?? req.user.role,
     );
   }
 
@@ -355,7 +394,7 @@ export class EmployeeController {
       req.user.companyId,
       body,
       req.user.sub,
-      req.user.role,
+      req.user.effectiveRoles ?? req.user.role,
     );
   }
 
@@ -371,7 +410,7 @@ export class EmployeeController {
       req.user.companyId,
       body,
       req.user.sub,
-      req.user.role,
+      req.user.effectiveRoles ?? req.user.role,
     );
   }
 
@@ -397,7 +436,7 @@ export class EmployeeController {
       req.user.companyId,
       payload,
       req.user.sub,
-      req.user.role,
+      req.user.effectiveRoles ?? req.user.role,
     );
   }
 
@@ -411,7 +450,7 @@ export class EmployeeController {
       id,
       req.user.companyId,
       body,
-      req.user.role,
+      req.user.effectiveRoles ?? req.user.role,
     );
   }
 
@@ -435,7 +474,11 @@ export class EmployeeController {
   async exportEmployeeData(@Request() req, @Param('id') id: string) {
     if (
       req.user.sub !== id &&
-      !['SUPER_ADMIN', 'HR_HEAD', 'OWNER'].includes(req.user.role)
+      !['SUPER_ADMIN', 'HR_HEAD', 'OWNER'].includes(
+        ((req.user.effectiveRoles ?? [req.user.role]) as string[]).find((r) =>
+          ['SUPER_ADMIN', 'HR_HEAD', 'OWNER'].includes(r),
+        ) || '',
+      )
     ) {
       throw new ForbiddenException(
         'You only have permission to export your own personal data.',
@@ -470,7 +513,7 @@ export class EmployeeController {
       req.user.companyId,
       skillId,
       req.user.sub,
-      req.user.role,
+      req.user.effectiveRoles ?? req.user.role,
     );
   }
 
@@ -485,7 +528,7 @@ export class EmployeeController {
       req.user.companyId,
       contactId,
       req.user.sub,
-      req.user.role,
+      req.user.effectiveRoles ?? req.user.role,
     );
   }
 
@@ -500,7 +543,7 @@ export class EmployeeController {
       req.user.companyId,
       historyId,
       req.user.sub,
-      req.user.role,
+      req.user.effectiveRoles ?? req.user.role,
     );
   }
 

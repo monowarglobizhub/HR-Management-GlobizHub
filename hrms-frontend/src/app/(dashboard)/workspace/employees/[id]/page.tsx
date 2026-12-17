@@ -66,7 +66,7 @@ const employeeEditSchema = z.object({
   // Email is optional now — some staff (e.g. security guards) have no email
   // and log in with an admin-issued login username / employee code instead.
   email: z.union([z.string().email("Invalid email address"), z.literal("")]),
-  role: z.enum(["SUPER_ADMIN", "HR_HEAD", "OWNER", "MANAGER", "EMPLOYEE"]),
+  role: z.enum(["SUPER_ADMIN", "HR_HEAD", "OWNER", "MANAGER", "EMPLOYEE", "ACCOUNTANT"]),
   reportingManagerId: z.string().optional().nullable(),
   // "auto" means the branch is inherited from the department; an explicit
   // branch id assigns it directly (branch is the root org unit).
@@ -941,6 +941,16 @@ export default function EmployeeDetailsPage() {
               >
                 {designationName}
               </span>
+              {/* v3.40.0 — additional roles: one compact badge per extra role */}
+              {((employee as any).extraRoles || []).map((r: string) => (
+                <span
+                  key={r}
+                  className="px-2 py-0.5 rounded-full text-[10px] font-semibold border capitalize text-muted-foreground"
+                  title={`Additional role: ${r}`}
+                >
+                  + {r.replace("_", " ").toLowerCase()}
+                </span>
+              ))}
               {employee.employmentStatus && (
                 <Badge variant="outline" className="text-[11px] font-mono tracking-wider uppercase">
                   {employee.employmentStatus}
@@ -982,11 +992,24 @@ export default function EmployeeDetailsPage() {
                   </span>
                 </div>
               )}
-              {employee.reportingManager && (
+              {(employee.reportingManager || (employee as any).reportingManagerLinks?.length) && (
                 <div className="flex items-center gap-1.5">
                   <User className="h-4 w-4 text-muted-foreground/70 shrink-0" />
                   <span>
-                    Manager: <strong className="text-foreground">{employee.reportingManager.firstName} {employee.reportingManager.lastName}</strong>
+                    Manager:{" "}
+                    <strong className="text-foreground">
+                      {employee.reportingManager
+                        ? `${employee.reportingManager.firstName} ${employee.reportingManager.lastName}`
+                        : "None"}
+                    </strong>
+                    {/* v3.40.0 — additional reporting managers (join table) */}
+                    {((employee as any).reportingManagerLinks || [])
+                      .filter((l: any) => !l.isPrimary)
+                      .map((l: any) => (
+                        <span key={l.id} className="text-muted-foreground">
+                          , {l.manager?.firstName} {l.manager?.lastName}
+                        </span>
+                      ))}
                   </span>
                 </div>
               )}
@@ -1410,14 +1433,43 @@ export default function EmployeeDetailsPage() {
                   </div>
                 </CardHeader>
                 <CardContent className="pt-6 space-y-6">
-                  {/* Money summary — live from payroll / loans / expenses */}
+                  {/* Money summary — live from payroll / loans / expenses.
+                      v3.40.1 — prefers the salary-structure-derived summary
+                      (CTC / gross / net incl. ESIC & loan deductions). */}
+                  {(employee as any)?.salarySummary?.monthlyGross != null && (
+                    <div className="flex flex-wrap items-center gap-x-6 gap-y-1 p-3 rounded-xl bg-slate-50 border border-slate-100">
+                      <span className="text-xs">
+                        <span className="text-muted-foreground">Annual CTC: </span>
+                        <strong className="font-mono text-foreground">
+                          ₹{Number((employee as any).salarySummary.annualCtc).toLocaleString("en-IN")}
+                        </strong>
+                      </span>
+                      <span className="text-xs">
+                        <span className="text-muted-foreground">Monthly gross: </span>
+                        <strong className="font-mono text-foreground">
+                          ₹{Number((employee as any).salarySummary.monthlyGross).toLocaleString("en-IN")}
+                        </strong>
+                      </span>
+                      <span className="text-xs">
+                        <span className="text-muted-foreground">Monthly deductions: </span>
+                        <strong className="font-mono text-foreground">
+                          ₹{Number((employee as any).salarySummary.monthlyDeductions).toLocaleString("en-IN")}
+                        </strong>
+                      </span>
+                      <span className="text-[10px] text-muted-foreground/70">
+                        From the active salary structure (gross → PF/ESIC/PT/TDS/loan → net)
+                      </span>
+                    </div>
+                  )}
                   <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
                     <div className="p-3 rounded-xl bg-emerald-50/60 border border-emerald-100">
                       <p className="text-[11px] font-semibold text-emerald-700 uppercase tracking-wide">Gross Salary</p>
                       <p className="text-lg font-bold text-emerald-950 mt-1 font-mono">
-                        {(employee as any)?.employmentProfile?.grossSalary != null
-                          ? `₹${Number((employee as any).employmentProfile.grossSalary).toLocaleString("en-IN")}`
-                          : "—"}
+                        {(employee as any)?.salarySummary?.monthlyGross != null
+                          ? `₹${Number((employee as any).salarySummary.monthlyGross).toLocaleString("en-IN")}`
+                          : (employee as any)?.employmentProfile?.grossSalary != null
+                            ? `₹${Number((employee as any).employmentProfile.grossSalary).toLocaleString("en-IN")}`
+                            : "—"}
                       </p>
                       <p className="text-[10px] text-emerald-600/80 mt-0.5">
                         {(employee as any)?.employmentProfile?.salaryPeriod
@@ -1428,9 +1480,11 @@ export default function EmployeeDetailsPage() {
                     <div className="p-3 rounded-xl bg-blue-50/60 border border-blue-100">
                       <p className="text-[11px] font-semibold text-blue-700 uppercase tracking-wide">Net Salary</p>
                       <p className="text-lg font-bold text-blue-950 mt-1 font-mono">
-                        {(employee as any)?.employmentProfile?.netSalary != null
-                          ? `₹${Number((employee as any).employmentProfile.netSalary).toLocaleString("en-IN")}`
-                          : "—"}
+                        {(employee as any)?.salarySummary?.monthlyNet != null
+                          ? `₹${Number((employee as any).salarySummary.monthlyNet).toLocaleString("en-IN")}`
+                          : (employee as any)?.employmentProfile?.netSalary != null
+                            ? `₹${Number((employee as any).employmentProfile.netSalary).toLocaleString("en-IN")}`
+                            : "—"}
                       </p>
                       <p className="text-[10px] text-blue-600/80 mt-0.5">After all deductions</p>
                     </div>

@@ -21,9 +21,11 @@ import { UpdateDesignationPermissionsDto } from './dto/update-designation-permis
 export class OrganizationController {
   constructor(private readonly organizationService: OrganizationService) {}
 
-  // Helper to ensure only Admins/HR can modify the organization structure
-  private checkAdminAccess(role: string) {
-    if (role !== 'SUPER_ADMIN' && role !== 'HR_HEAD' && role !== 'OWNER') {
+  // Helper to ensure only Admins/HR can modify the organization structure.
+  // v3.40.1 — accepts the effectiveRoles union (multiple roles per user).
+  private checkAdminAccess(role: string | string[]) {
+    const roles = Array.isArray(role) ? role : [role];
+    if (!roles.some((r) => ['SUPER_ADMIN', 'HR_HEAD', 'OWNER'].includes(r || ''))) {
       throw new ForbiddenException(
         'Only Admins or HR can modify organizational structure.',
       );
@@ -71,7 +73,7 @@ export class OrganizationController {
       employeeIdDigits?: number | null;
     },
   ) {
-    this.checkAdminAccess(req.user.role);
+    this.checkAdminAccess(req.user.effectiveRoles ?? req.user.role);
     return this.organizationService.createBranch(req.user.companyId, body);
   }
 
@@ -105,13 +107,13 @@ export class OrganizationController {
       employeeIdDigits?: number | null;
     },
   ) {
-    this.checkAdminAccess(req.user.role);
+    this.checkAdminAccess(req.user.effectiveRoles ?? req.user.role);
     return this.organizationService.updateBranch(req.user.companyId, id, body);
   }
 
   @Delete('branches/:id')
   async deleteBranch(@Request() req, @Param('id') id: string) {
-    this.checkAdminAccess(req.user.role);
+    this.checkAdminAccess(req.user.effectiveRoles ?? req.user.role);
     return this.organizationService.deleteBranch(req.user.companyId, id);
   }
 
@@ -124,19 +126,73 @@ export class OrganizationController {
   @Post('departments')
   async createDepartment(
     @Request() req,
-    @Body() body: { name: string; branchId?: string },
+    @Body() body: { name: string; branchId?: string; headId?: string },
   ) {
-    this.checkAdminAccess(req.user.role);
+    this.checkAdminAccess(req.user.effectiveRoles ?? req.user.role);
     return this.organizationService.createDepartment(
       req.user.companyId,
       body.name,
       body.branchId,
+      body.headId,
+    );
+  }
+
+  // v3.40.1 — rename a department / set its head (the department's default
+  // reporting manager) after creation.
+  @Patch('departments/:id')
+  async updateDepartment(
+    @Request() req,
+    @Param('id') id: string,
+    @Body() body: { name?: string; branchId?: string | null; headId?: string | null },
+  ) {
+    this.checkAdminAccess(req.user.effectiveRoles ?? req.user.role);
+    return this.organizationService.updateDepartment(
+      req.user.companyId,
+      id,
+      body,
+    );
+  }
+
+  // v3.40.1 — department-wise roster: everyone currently in the department.
+  @Get('departments/:id/employees')
+  async getDepartmentMembers(@Request() req, @Param('id') id: string) {
+    return this.organizationService.getDepartmentMembers(req.user.companyId, id);
+  }
+
+  // v3.40.1 — add employees to a department (bulk; also reassigns between
+  // departments — an employee already in another department moves here).
+  @Post('departments/:id/employees')
+  async addDepartmentMembers(
+    @Request() req,
+    @Param('id') id: string,
+    @Body() body: { employeeIds: string[] },
+  ) {
+    this.checkAdminAccess(req.user.effectiveRoles ?? req.user.role);
+    return this.organizationService.addDepartmentMembers(
+      req.user.companyId,
+      id,
+      body.employeeIds || [],
+    );
+  }
+
+  // v3.40.1 — remove one employee from the department (clears the link).
+  @Delete('departments/:id/employees/:employeeId')
+  async removeDepartmentMember(
+    @Request() req,
+    @Param('id') id: string,
+    @Param('employeeId') employeeId: string,
+  ) {
+    this.checkAdminAccess(req.user.effectiveRoles ?? req.user.role);
+    return this.organizationService.removeDepartmentMember(
+      req.user.companyId,
+      id,
+      employeeId,
     );
   }
 
   @Delete('departments/:id')
   async deleteDepartment(@Request() req, @Param('id') id: string) {
-    this.checkAdminAccess(req.user.role);
+    this.checkAdminAccess(req.user.effectiveRoles ?? req.user.role);
     return this.organizationService.deleteDepartment(req.user.companyId, id);
   }
 
@@ -151,7 +207,7 @@ export class OrganizationController {
     @Request() req,
     @Body() body: { name: string; departmentId?: string },
   ) {
-    this.checkAdminAccess(req.user.role);
+    this.checkAdminAccess(req.user.effectiveRoles ?? req.user.role);
     return this.organizationService.createRole(
       req.user.companyId,
       body.name,
@@ -161,7 +217,7 @@ export class OrganizationController {
 
   @Delete('roles/:id')
   async deleteRole(@Request() req, @Param('id') id: string) {
-    this.checkAdminAccess(req.user.role);
+    this.checkAdminAccess(req.user.effectiveRoles ?? req.user.role);
     return this.organizationService.deleteRole(req.user.companyId, id);
   }
 
@@ -178,7 +234,7 @@ export class OrganizationController {
 
   @Post('designations')
   async createDesignation(@Request() req, @Body() body: CreateDesignationDto) {
-    this.checkAdminAccess(req.user.role);
+    this.checkAdminAccess(req.user.effectiveRoles ?? req.user.role);
     return this.organizationService.createDesignation(req.user.companyId, body);
   }
 
@@ -188,7 +244,7 @@ export class OrganizationController {
     @Param('id') id: string,
     @Body() body: UpdateDesignationDto,
   ) {
-    this.checkAdminAccess(req.user.role);
+    this.checkAdminAccess(req.user.effectiveRoles ?? req.user.role);
     return this.organizationService.updateDesignation(
       req.user.companyId,
       id,
@@ -202,7 +258,7 @@ export class OrganizationController {
     @Param('id') id: string,
     @Body() body: UpdateDesignationPermissionsDto,
   ) {
-    this.checkAdminAccess(req.user.role);
+    this.checkAdminAccess(req.user.effectiveRoles ?? req.user.role);
     return this.organizationService.updateDesignationPermissions(
       req.user.companyId,
       id,
@@ -212,7 +268,7 @@ export class OrganizationController {
 
   @Delete('designations/:id')
   async deleteDesignation(@Request() req, @Param('id') id: string) {
-    this.checkAdminAccess(req.user.role);
+    this.checkAdminAccess(req.user.effectiveRoles ?? req.user.role);
     return this.organizationService.deleteDesignation(req.user.companyId, id);
   }
 

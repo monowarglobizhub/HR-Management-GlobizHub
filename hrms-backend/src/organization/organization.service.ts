@@ -124,6 +124,8 @@ export class OrganizationService {
       latitude?: number | null;
       longitude?: number | null;
       allowedRadiusMeters?: number | null;
+      // v3.38.1 — clock-out policy (radius-enforced vs any location)
+      clockOutRadiusEnforced?: boolean | null;
       isHeadquarters?: boolean;
       headEmployeeId?: string | null;
       // v3.9.9: per-branch attendance network policy
@@ -163,6 +165,7 @@ export class OrganizationService {
         latitude: data.latitude ?? null,
         longitude: data.longitude ?? null,
         allowedRadiusMeters: data.allowedRadiusMeters ?? null,
+        clockOutRadiusEnforced: data.clockOutRadiusEnforced ?? true,
         isHeadquarters: data.isHeadquarters ?? false,
         headEmployeeId,
         wifiSsids: data.wifiSsids ?? [],
@@ -196,6 +199,8 @@ export class OrganizationService {
       latitude?: number | null;
       longitude?: number | null;
       allowedRadiusMeters?: number | null;
+      // v3.38.1 — clock-out policy (radius-enforced vs any location)
+      clockOutRadiusEnforced?: boolean | null;
       isHeadquarters?: boolean;
       headEmployeeId?: string | null;
       // v3.9.9: per-branch attendance network policy
@@ -244,6 +249,7 @@ export class OrganizationService {
         latitude: data.latitude,
         longitude: data.longitude,
         allowedRadiusMeters: data.allowedRadiusMeters,
+        clockOutRadiusEnforced: data.clockOutRadiusEnforced ?? undefined,
         isHeadquarters: data.isHeadquarters,
         // v3.9.9: per-branch attendance network policy (null wifi → clear list)
         wifiSsids: data.wifiSsids === null ? { set: [] } : data.wifiSsids,
@@ -292,19 +298,169 @@ export class OrganizationService {
   async getDepartments(companyId: string) {
     return this.prisma.department.findMany({
       where: { companyId },
-      include: { branch: true }, // Include branch details if assigned
+      // v3.40.1 — head + live member count travel with every department row
+      // so the UI can show "who leads this department" and its roster size.
+      include: {
+        branch: true,
+        head: {
+          select: {
+            id: true,
+            firstName: true,
+            lastName: true,
+            email: true,
+            role: true,
+            profilePhoto: true,
+          },
+        },
+        _count: { select: { employees: true } },
+      },
       orderBy: { createdAt: 'asc' },
     });
   }
 
-  async createDepartment(companyId: string, name: string, branchId?: string) {
+  private async validateDepartmentHead(companyId: string, headId?: string | null) {
+    if (!headId) return null;
+    const head = await this.prisma.employee.findFirst({
+      where: { id: headId, companyId },
+      select: { id: true },
+    });
+    if (!head) {
+      throw new NotFoundException('Selected department head does not exist in your organisation.');
+    }
+    return headId;
+  }
+
+  async createDepartment(
+    companyId: string,
+    name: string,
+    branchId?: string,
+    headId?: string,
+  ) {
+    // v3.40.1 — assign the department head directly on creation.
+    const validatedHead = await this.validateDepartmentHead(companyId, headId);
     return this.prisma.department.create({
       data: {
         companyId,
         name,
         branchId,
+        headId: validatedHead,
       },
+      include: { head: { select: { id: true, firstName: true, lastName: true, role: true } } },
     });
+  }
+
+  // v3.40.1 — rename / re-branch / set the head of an existing department.
+  async updateDepartment(
+    companyId: string,
+    departmentId: string,
+    data: { name?: string; branchId?: string | null; headId?: string | null },
+  ) {
+    const dept = await this.prisma.department.findFirst({
+      where: { id: departmentId, companyId },
+      select: { id: true },
+    });
+    if (!dept) throw new NotFoundException('Department not found');
+
+    const update: any = {};
+    if (data.name !== undefined) {
+      const name = (data.name || '').trim();
+      if (!name) throw new BadRequestException('Department name cannot be empty.');
+      update.name = name;
+    }
+    if (data.branchId !== undefined) update.branchId = data.branchId || null;
+    if (data.headId !== undefined) {
+      update.headId = await this.validateDepartmentHead(companyId, data.headId);
+    }
+    return this.prisma.department.update({
+      where: { id: departmentId },
+      data: update,
+      include: { head: { select: { id: true, firstName: true, lastName: true, role: true } } },
+    });
+  }
+
+  // v3.40.1 — department-wise roster.
+  async getDepartmentMembers(companyId: string, departmentId: string) {
+    const dept = await this.prisma.department.findFirst({
+      where: { id: departmentId, companyId },
+      select: { id: true, name: true, headId: true },
+    });
+    if (!dept) throw new NotFoundException('Department not found');
+    return this.prisma.employee.findMany({
+      where: { departmentId, companyId },
+      select: {
+        id: true,
+        firstName: true,
+        lastName: true,
+        email: true,
+        role: true,
+        employeeCode: true,
+        profilePhoto: true,
+        isActive: true,
+        employmentStatus: true,
+        reportingManagerId: true,
+        designation: { select: { name: true, color: true } },
+      },
+      orderBy: { firstName: 'asc' },
+    });
+  }
+
+  // v3.40.1 — add employees to a department (bulk). Employees already in
+  // another department are MOVED here (reassignment), matching the
+  // "assign a department" bulk action in the directory.
+  async addDepartmentMembers(
+    companyId: string,
+    departmentId: string,
+    employeeIds: string[],
+  ) {
+    const dept = await this.prisma.department.findFirst({
+      where: { id: departmentId, companyId },
+      select: { id: true, name: true },
+    });
+    if (!dept) throw new NotFoundException('Department not found');
+    const ids = [...new Set((employeeIds || []).filter(Boolean))];
+    if (ids.length === 0) {
+      throw new BadRequestException('No employees selected.');
+    }
+    const members = await this.prisma.employee.findMany({
+      where: { id: { in: ids }, companyId },
+      select: { id: true },
+    });
+    if (members.length !== ids.length) {
+      throw new BadRequestException(
+        'One or more selected employees do not exist in your organisation.',
+      );
+    }
+    await this.prisma.employee.updateMany({
+      where: { id: { in: ids }, companyId },
+      data: { departmentId },
+    });
+    return { departmentId, assigned: ids.length, department: dept.name };
+  }
+
+  // v3.40.1 — remove one employee from the department (unassign only when
+  // the employee actually belongs to this department).
+  async removeDepartmentMember(
+    companyId: string,
+    departmentId: string,
+    employeeId: string,
+  ) {
+    const dept = await this.prisma.department.findFirst({
+      where: { id: departmentId, companyId },
+      select: { id: true },
+    });
+    if (!dept) throw new NotFoundException('Department not found');
+    const member = await this.prisma.employee.findFirst({
+      where: { id: employeeId, companyId, departmentId },
+      select: { id: true },
+    });
+    if (!member) {
+      throw new NotFoundException('Employee is not in this department.');
+    }
+    await this.prisma.employee.update({
+      where: { id: employeeId },
+      data: { departmentId: null },
+    });
+    return { departmentId, removed: employeeId };
   }
 
   async deleteDepartment(companyId: string, departmentId: string) {

@@ -43,7 +43,11 @@ const employeeSchema = z.object({
   // admin-issued login username / employee code instead.
   email: z.union([z.string().email("Invalid email address"), z.literal("")]),
   role: z.enum(["SUPER_ADMIN", "HR_HEAD", "OWNER", "MANAGER", "EMPLOYEE"]),
+  // v3.40.0 — multiple roles: additional system roles on top of the primary
+  extraRoles: z.array(z.string()).optional(),
   reportingManagerId: z.string().optional().nullable(),
+  // v3.40.0 — multiple reporting managers: ids beyond the primary manager
+  additionalManagerIds: z.array(z.string()).optional(),
   // "auto" (the sentinel value in the select) means the branch comes from the
   // department; an explicit branch id assigns the branch directly.
   branchId: z.string().optional().nullable(),
@@ -131,6 +135,8 @@ export function EditEmployeeModal({ employee }: { employee: EmployeeForEdit }) {
         lastName: employee.lastName || "",
         email: employee.email || "",
         role: employee.role,
+        // v3.40.0 — multiple roles (primary stays in `role`)
+        extraRoles: ((employee as any).extraRoles || []) as string[],
         reportingManagerId: (employee as any).reportingManagerId || ((employee as any).reportingManager?.id) || "",
         branchId: (employee as any).branchId || BRANCH_AUTO,
         departmentId: (employee as any).departmentId || ((employee as any).department?.id) || "",
@@ -200,6 +206,22 @@ export function EditEmployeeModal({ employee }: { employee: EmployeeForEdit }) {
     enabled: open,
   });
 
+  // v3.40.0 — multiple reporting managers: the directory-list employee prop
+  // carries only the primary manager; once the full record (with the
+  // reportingManagerLinks join rows) arrives, prefill the additional set.
+  useEffect(() => {
+    if (open && fullEmployee) {
+      const links = ((fullEmployee as any).reportingManagerLinks || []) as any[];
+      const primary = links.find((l) => l.isPrimary);
+      form.setValue(
+        "additionalManagerIds",
+        links.filter((l) => !l.isPrimary).map((l) => l.managerId),
+      );
+      if (primary) form.setValue("reportingManagerId", primary.managerId);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, fullEmployee]);
+
   // Mutation: Save standard details
   async function onSubmit(values: z.infer<typeof employeeSchema>) {
     setIsSubmitting(true);
@@ -215,6 +237,20 @@ export function EditEmployeeModal({ employee }: { employee: EmployeeForEdit }) {
         branchId: !values.branchId || values.branchId === BRANCH_AUTO ? "" : values.branchId,
         departmentId: values.departmentId === "none" || !values.departmentId ? null : values.departmentId,
         reportingManagerId: values.reportingManagerId === "none" || !values.reportingManagerId ? null : values.reportingManagerId,
+        // v3.40.0 — multiple roles + multiple reporting managers. The
+        // reporting-manager SET is sent ordered: primary first, then the
+        // additional lines; the backend mirrors the first id into
+        // reportingManagerId. extraRoles travels through the same
+        // owner-only gate as the primary role on the backend.
+        extraRoles: values.extraRoles ?? [],
+        reportingManagerIds: [
+          ...(values.reportingManagerId && values.reportingManagerId !== "none"
+            ? [values.reportingManagerId]
+            : []),
+          ...((values.additionalManagerIds ?? []).filter(
+            (id) => id && id !== values.reportingManagerId,
+          ) as string[]),
+        ],
         designationId: values.designationId === "none" || !values.designationId ? null : values.designationId,
         // Employment profile: blank dates clear the stored value (null)
         dateOfBirth: values.dateOfBirth || null,
@@ -510,7 +546,7 @@ export function EditEmployeeModal({ employee }: { employee: EmployeeForEdit }) {
 
                     <FormField control={form.control} name="reportingManagerId" render={({ field }) => (
                       <FormItem>
-                        <FormLabel className="text-xs font-semibold text-slate-600">Reporting Manager</FormLabel>
+                        <FormLabel className="text-xs font-semibold text-slate-600">Reporting Manager (primary)</FormLabel>
                         <Select key={managers.length} value={field.value || "none"} onValueChange={field.onChange}>
                           <FormControl>
                             <SelectTrigger className="h-9 text-sm border-slate-200 focus:ring-emerald-500 rounded-lg bg-white">
@@ -535,6 +571,94 @@ export function EditEmployeeModal({ employee }: { employee: EmployeeForEdit }) {
                         <FormMessage />
                       </FormItem>
                     )} />
+
+                    {/* v3.40.0 — multiple roles: grant additional system roles
+                        on top of the primary. OWNER / SUPER_ADMIN can never be
+                        extras and assignment follows the same owner-only rule
+                        as the primary role (enforced by the backend). */}
+                    <div className="col-span-2">
+                      <FormLabel className="text-xs font-semibold text-slate-600">
+                        Additional Roles <span className="font-normal text-slate-400">— multiple roles per user</span>
+                      </FormLabel>
+                      <div className="flex flex-wrap gap-2 mt-1.5">
+                        {(["HR_HEAD", "MANAGER", "EMPLOYEE"] as const)
+                          .filter((r) => r !== form.watch("role"))
+                          .map((r) => {
+                            const checked = (form.watch("extraRoles") ?? []).includes(r);
+                            return (
+                              <button
+                                key={r}
+                                type="button"
+                                onClick={() => {
+                                  const cur = form.getValues("extraRoles") ?? [];
+                                  form.setValue(
+                                    "extraRoles",
+                                    checked ? cur.filter((x) => x !== r) : [...cur, r],
+                                  );
+                                }}
+                                className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-full border text-xs font-medium transition-colors cursor-pointer ${
+                                  checked
+                                    ? "border-emerald-500 bg-emerald-50 text-emerald-700"
+                                    : "border-slate-200 bg-white text-slate-600 hover:border-emerald-300"
+                                }`}
+                              >
+                                <input type="checkbox" readOnly checked={checked} className="accent-emerald-600 pointer-events-none" />
+                                {r === "HR_HEAD" ? "HR Admin" : r === "MANAGER" ? "Manager" : "Standard Employee"}
+                              </button>
+                            );
+                          })}
+                      </div>
+                      <p className="text-[11px] text-slate-400 mt-1">
+                        Effective permissions = primary role + additional roles (applies without re-login). Owner-only setting.
+                      </p>
+                    </div>
+
+                    {/* v3.40.0 — multiple reporting managers: the select above
+                        stays the PRIMARY manager (approvals, org chart); tick
+                        extra reporting lines here. */}
+                    <div className="col-span-2">
+                      <FormLabel className="text-xs font-semibold text-slate-600">
+                        Additional Reporting Managers <span className="font-normal text-slate-400">— optional extra reporting lines</span>
+                      </FormLabel>
+                      {managers.filter((mgr) => mgr.id !== employee?.id).length === 0 ? (
+                        <p className="text-[11px] text-slate-400 mt-1.5">No other employees available.</p>
+                      ) : (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 mt-1.5 max-h-36 overflow-y-auto pr-1">
+                          {managers
+                            .filter((mgr) => mgr.id !== employee?.id && mgr.id !== form.watch("reportingManagerId"))
+                            .map((mgr) => {
+                              const checked = (form.watch("additionalManagerIds") ?? []).includes(mgr.id);
+                              return (
+                                <label
+                                  key={mgr.id}
+                                  className={`flex items-center gap-2 h-8 px-2.5 rounded-lg border text-xs cursor-pointer ${
+                                    checked
+                                      ? "border-emerald-500 bg-emerald-50 text-emerald-700"
+                                      : "border-slate-200 bg-white text-slate-600 hover:border-emerald-300"
+                                  }`}
+                                >
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    onChange={() => {
+                                      const cur = form.getValues("additionalManagerIds") ?? [];
+                                      form.setValue(
+                                        "additionalManagerIds",
+                                        checked ? cur.filter((x) => x !== mgr.id) : [...cur, mgr.id],
+                                      );
+                                    }}
+                                    className="accent-emerald-600"
+                                  />
+                                  <span className="truncate">
+                                    {mgr.firstName} {mgr.lastName}
+                                    <span className="text-slate-400"> · {mgr.role.replace('_', ' ').toLowerCase()}</span>
+                                  </span>
+                                </label>
+                              );
+                            })}
+                        </div>
+                      )}
+                    </div>
                   </div>
                 </div>
 

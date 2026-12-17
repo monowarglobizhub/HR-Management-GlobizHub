@@ -24,6 +24,10 @@ enum EmployeeRole {
   OWNER
   MANAGER
   EMPLOYEE
+  // v3.40.1 - finance staff as a first-class system role. v3.35.0 whitelisted
+  // ACCOUNTANT in the assignable-role checks but the enum itself never had
+  // it, so every assignment failed at the database level.
+  ACCOUNTANT
 }
 
 // Unified identity scope for the cross-platform User hub
@@ -264,6 +268,8 @@ model Employee {
   bonusAwards      BonusAward[]
   // Branches where this employee is the Branch Head (approves leaves etc.)
   managedBranches Branch[] @relation("BranchHead")
+  // v3.40.1 - departments this employee heads (default reporting manager)
+  headedDepartments Department[] @relation("DepartmentHead")
   // Outsource placements: client companies this employee is deployed to
   outsourcePlacements OutsourcePlacement[] @relation("OutsourcePlacementEmployee")
   createdAt   DateTime     @default(now())
@@ -380,6 +386,17 @@ model Employee {
   reportingManager   Employee?  @relation("ReportingManager", fields: [reportingManagerId], references: [id], onDelete: SetNull)
   directReports      Employee[] @relation("ReportingManager")
 
+  // v3.40.0 — multiple roles per user: `role` stays the PRIMARY role (JWT +
+  // legacy role checks); `extraRoles` are additional system roles granted on
+  // top (EMPLOYEE / MANAGER / HR_HEAD only). effectiveRoles = role + extraRoles.
+  extraRoles String[] @default([])
+
+  // v3.40.0 — multiple reporting managers: the full manager set lives in the
+  // join table; reportingManagerId above stays the PRIMARY manager so every
+  // existing approval path keeps working unchanged.
+  reportingManagerLinks EmployeeReportingManager[] @relation("EmployeeAsReportee")
+  managerLinks          EmployeeReportingManager[] @relation("EmployeeAsManager")
+
   sentShiftSwaps      ShiftSwapRequest[] @relation("ShiftSwapRequester")
   receivedShiftSwaps  ShiftSwapRequest[] @relation("ShiftSwapTarget")
   managedShiftSwaps   ShiftSwapRequest[] @relation("ShiftSwapManager")
@@ -468,7 +485,11 @@ model Department {
   id        String  @id @default(uuid())
   companyId String
   name      String
-  headId    String?
+  // v3.40.1 - department head, assignable at creation and editable later.
+  // The head is the department's default reporting manager: members without
+  // an explicit manager report to them, and they anchor the org chart.
+  headId String?
+  head   Employee? @relation("DepartmentHead", fields: [headId], references: [id], onDelete: SetNull)
 
   branchId String?
   branch   Branch? @relation(fields: [branchId], references: [id])
@@ -494,6 +515,23 @@ model Department {
 }
 
 // 5. Custom Roles & Designations
+// v3.40.0 — multiple reporting managers per employee. Exactly one link per
+// employee carries isPrimary = true and is mirrored into
+// Employee.reportingManagerId (single-manager legacy field).
+model EmployeeReportingManager {
+  id         String   @id @default(uuid())
+  employeeId String
+  employee   Employee @relation("EmployeeAsReportee", fields: [employeeId], references: [id], onDelete: Cascade)
+  managerId  String
+  manager    Employee @relation("EmployeeAsManager", fields: [managerId], references: [id], onDelete: Cascade)
+  isPrimary  Boolean  @default(false)
+  createdAt  DateTime @default(now())
+
+  @@unique([employeeId, managerId])
+  @@index([employeeId])
+  @@index([managerId])
+}
+
 model Role {
   id        String @id @default(uuid())
   companyId String
@@ -582,6 +620,9 @@ model CompanySettings {
   // Field-staff exemption: when true, employees flagged isFieldStaff may
   // clock in from anywhere (the geofence radius check is bypassed for them).
   fieldStaffUnrestricted Boolean @default(true)
+  // v3.38.1 — clock-out geofence enforcement when the attendance row has no
+  // branch (single-office tenants). Branch value wins when one is set.
+  clockOutRadiusEnforced Boolean @default(true)
   officeWifiSsids      String[] // Array of allowed Wi-Fi network names
   enableGps            Boolean  @default(true)
   enableWifi           Boolean  @default(false)
@@ -723,6 +764,9 @@ model Attendance {
   checkInLongitude  Float?
   checkOutLatitude  Float?
   checkOutLongitude Float?
+  checkOutDistanceMeters Float? // v3.38.1 — meters from branch/office reference at clock-out (null when no reference point)
+  isEarlyLeave      Boolean @default(false) // v3.38.1 — clocked out before shift end (beyond grace period)
+  earlyLeaveMinutes Int? // v3.38.1 — minutes before shift end at clock-out
 
   // --- FIELD / DEPUTATION ATTENDANCE (v3.10.0) ---
   // When a field-staff employee (isFieldStaff) or an employee on an active
@@ -977,6 +1021,10 @@ model Branch {
   latitude            Float?
   longitude           Float?
   allowedRadiusMeters Int?
+  // v3.38.1 — clock-out policy for this branch: true = clock-out must stay
+  // inside the geofence radius; false = clock-out allowed from any location
+  // (coordinates are still recorded for audit either way).
+  clockOutRadiusEnforced Boolean @default(true)
   // v3.9.9: branch-level attendance network policy. WiFi SSIDs / office IP /
   // IP restriction override the company-wide settings for punches at THIS
   // branch; null/empty values fall back to the company configuration.
@@ -1261,6 +1309,12 @@ model SalaryStructure {
 
   // Deductions
   pfContribution Float @default(0) // Provident Fund / Retirement
+  // v3.40.1 - statutory lines carried by the bulk import (ZNS branch-wise
+  // workbook) and shown in the salary summary (gross -> net).
+  employeePf    Float @default(0) // Employee PF share deducted from net
+  esicEmployee  Float @default(0) // Employee ESIC share (monthly)
+  esicEmployer  Float @default(0) // Employer ESIC share (monthly, CTC component)
+  loanDeduction Float @default(0) // Monthly loan instalment deduction
   taxDeduction   Float @default(0) // Standard Tax / TDS
   professionalTax     Float    @default(0) // NEW
 

@@ -102,6 +102,80 @@ export class BulkImportEmployeeRowDto {
   @IsOptional()
   @IsString()
   confirmationDate?: string;
+
+  // ── v3.39.0 — salary-template component columns (advanced import) ─────────
+  // When a salaryTemplateId is sent at the request level, these explicit
+  // monthly values (parsed from mapped file columns) override the template's
+  // computed percentages component-by-component; unmapped components keep
+  // the template math. Without a template they still enrich the default
+  // Register-of-Wages split. All values are monthly INR amounts except
+  // ctcAnnual, which is the yearly CTC figure.
+  /** Annual CTC — full template mapping source (yearly amount). */
+  @IsOptional()
+  @IsString()
+  ctcAnnual?: string;
+
+  @IsOptional()
+  @IsString()
+  monthlyBasic?: string;
+
+  @IsOptional()
+  @IsString()
+  monthlyHra?: string;
+
+  /** Monthly dearness allowance (DA). */
+  @IsOptional()
+  @IsString()
+  monthlyDa?: string;
+
+  @IsOptional()
+  @IsString()
+  monthlyConveyance?: string;
+
+  @IsOptional()
+  @IsString()
+  monthlyMedical?: string;
+
+  @IsOptional()
+  @IsString()
+  monthlySpecial?: string;
+
+  /** Employer PF contribution (monthly) — pfContribution on the structure. */
+  @IsOptional()
+  @IsString()
+  pfEmployerMonthly?: string;
+
+  /** Professional tax (monthly) — usually fixed per state slab. */
+  @IsOptional()
+  @IsString()
+  professionalTaxMonthly?: string;
+
+  /** TDS / income-tax deduction (monthly). */
+  @IsOptional()
+  @IsString()
+  tdsMonthly?: string;
+
+  // v3.40.1 — statutory + deduction lines from the branch-wise payroll
+  // workbook (Employee PF / Employee & Employer ESIC / Loan instalment).
+  /** Employee PF share deducted from net (monthly). */
+  @IsOptional()
+  @IsString()
+  pfEmployeeMonthly?: string;
+
+  /** Employee ESIC share (monthly). */
+  @IsOptional()
+  @IsString()
+  esicEmployeeMonthly?: string;
+
+  /** Employer ESIC share (monthly, CTC component). */
+  @IsOptional()
+  @IsString()
+  esicEmployerMonthly?: string;
+
+  /** Loan instalment deduction (monthly). */
+  @IsOptional()
+  @IsString()
+  loanDeductionMonthly?: string;
 }
 
 export class BulkImportEmployeesDto {
@@ -116,4 +190,12 @@ export class BulkImportEmployeesDto {
   @IsOptional()
   @IsIn(['GROSS', 'BASIC', 'CTC_ANNUAL', 'NONE'])
   salaryBasis?: string;
+
+  /** v3.39.0 — optional SalaryTemplate of this company. When set, every
+   *  imported salary is mapped through the template (Basic/HRA/DA % of CTC,
+   *  employer PF % of Basic, fixed allowances); explicit component columns
+   *  in the file override the computed values per component. */
+  @IsOptional()
+  @IsString()
+  salaryTemplateId?: string;
 }

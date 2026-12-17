@@ -60,7 +60,9 @@ export class AuthGuard implements CanActivate {
         const employee = await this.prisma.employee
           .findUnique({
             where: { id: payload.sub },
-            select: { employmentStatus: true },
+            // v3.40.0 — multiple roles: also load the DB role + extraRoles
+            // so the union below always reflects the latest grants.
+            select: { employmentStatus: true, role: true, extraRoles: true },
           })
           .catch(() => null);
         if (
@@ -70,6 +72,17 @@ export class AuthGuard implements CanActivate {
           throw new UnauthorizedException(
             'Your account has been offboarded and deactivated.',
           );
+        }
+        // v3.40.0 — multiple roles per user: effectiveRoles = primary JWT
+        // role + extra DB roles, deduped. Services and guards read this
+        // union, so a newly granted extra role applies WITHOUT re-login.
+        if (employee && employee.role) {
+          payload.effectiveRoles = [
+            ...new Set([
+              payload.role,
+              ...((employee.extraRoles ?? []) as string[]),
+            ]),
+          ].filter(Boolean);
         }
       }
 

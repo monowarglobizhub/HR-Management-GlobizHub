@@ -919,6 +919,16 @@ export class AttendanceService {
           orderBy: { sessionIndex: 'desc' },
           take: 1,
         },
+        branch: {
+          select: {
+            id: true,
+            name: true,
+            latitude: true,
+            longitude: true,
+            allowedRadiusMeters: true,
+            clockOutRadiusEnforced: true,
+          },
+        },
       },
       orderBy: { createdAt: 'desc' },
     });
@@ -944,6 +954,69 @@ export class AttendanceService {
         where: { id: openBreak.id },
         data: { endedAt: now, minutes: breakMinutes, endedBy: 'SYSTEM' },
       });
+    }
+
+    // ── v3.38.1 Clock-out geofence (branch-wise policy) ───────────────────
+    // Clock-in has always verified the branch/company geofence; clock-out
+    // only stored coordinates. Companies now choose per branch (with a
+    // company-wide fallback) whether clock-out must stay inside the radius
+    // or is allowed from any location. Coordinates are stored either way.
+    const settings = await this.prisma.companySettings.findUnique({
+      where: { companyId },
+    });
+
+    const employeeRecord = await this.prisma.employee.findUnique({
+      where: { id: employeeId },
+      select: { isFieldStaff: true },
+    });
+    const fieldStaffExempt =
+      settings?.fieldStaffUnrestricted === true &&
+      employeeRecord?.isFieldStaff === true;
+
+    // Branch geofence (per-branch lat/lng/radius) wins over the company-wide
+    // office coordinates — same precedence as clock-in.
+    const outRefLat = record.branch?.latitude ?? settings?.officeLatitude ?? null;
+    const outRefLng = record.branch?.longitude ?? settings?.officeLongitude ?? null;
+    const outRadius =
+      record.branch?.allowedRadiusMeters ?? settings?.allowedRadiusMeters ?? null;
+    const enforceOutRadius =
+      !fieldStaffExempt &&
+      (record.branch?.clockOutRadiusEnforced ??
+        settings?.clockOutRadiusEnforced ??
+        true);
+
+    let checkOutDistanceMeters: number | null = null;
+    if (
+      dto?.latitude != null &&
+      dto?.longitude != null &&
+      outRefLat != null &&
+      outRefLng != null
+    ) {
+      checkOutDistanceMeters = Math.round(
+        this.calculateDistance(outRefLat, outRefLng, dto.latitude, dto.longitude),
+      );
+    }
+
+    if (
+      enforceOutRadius &&
+      outRefLat != null &&
+      outRefLng != null &&
+      outRadius
+    ) {
+      if (dto?.latitude == null || dto?.longitude == null) {
+        throw new BadRequestException(
+          `Clock-out location is required${
+            record.branch ? ` at ${record.branch.name}` : ''
+          } — enable location services and try again, or ask HR to clock you out.`,
+        );
+      }
+      if (checkOutDistanceMeters! > outRadius) {
+        throw new BadRequestException(
+          `Clock-out rejected: you are ${checkOutDistanceMeters} m from ${
+            record.branch?.name ?? 'the office'
+          } (allowed radius ${outRadius} m). Clock-out outside the geofence is disabled for this branch.`,
+        );
+      }
     }
 
     let sessionHours = 0;
@@ -1018,9 +1091,6 @@ export class AttendanceService {
     }
 
     // 4. Half-day and minimum hours evaluation
-    const settings = await this.prisma.companySettings.findUnique({
-      where: { companyId },
-    });
     const minFullDay = settings?.minimumHoursForFullDay ?? 8.0;
     let isHalfDay = false;
     let finalStatus = record.status;
@@ -1043,6 +1113,49 @@ export class AttendanceService {
       }
     }
 
+    // ── v3.38.1 Early-leave detection ─────────────────────────────────────
+    // Clocking out before the assigned shift end is flagged (minutes early)
+    // so HR sees WHY a short day happened — the hours-based HALF_DAY rule
+    // above still decides the final status. The late-marking grace period
+    // is reused symmetrically so a 1-2 min early punch is not flagged.
+    let earlyLeaveMinutes: number | null = null;
+    let isEarlyLeave = false;
+    if (record.shift && record.checkInTime) {
+      const [startH, startM] = record.shift.startTime.split(':').map(Number);
+      const [endH, endM] = record.shift.endTime.split(':').map(Number);
+      const startMinutes = startH * 60 + startM;
+      let endMinutes = endH * 60 + endM;
+      const crossesMidnight =
+        record.shift.isNightShift || endMinutes <= startMinutes;
+      if (crossesMidnight) endMinutes += 24 * 60;
+
+      // Rebuild the shift-end instant on the clock-in's tenant-local calendar
+      // day (night shifts end the next day), using the same local-date parts
+      // helper as the cron's late marking.
+      const tz = settings?.timeZone || 'UTC';
+      const parts = this.getTenantDateParts(record.checkInTime, tz);
+      const offsetMs = this.getTenantUtcOffsetMs(record.checkInTime, tz);
+      const shiftEndInstant = new Date(
+        Date.UTC(
+          parts.year,
+          parts.month - 1,
+          parts.day,
+          Math.floor(endMinutes / 60),
+          endMinutes % 60,
+          0,
+        ) - offsetMs,
+      );
+
+      if (now.getTime() < shiftEndInstant.getTime()) {
+        const minutes = Math.round(
+          (shiftEndInstant.getTime() - now.getTime()) / 60000,
+        );
+        const grace = settings?.gracePeriodMinutes ?? 15;
+        if (minutes > 0) earlyLeaveMinutes = minutes;
+        isEarlyLeave = minutes > grace;
+      }
+    }
+
     const updated = await this.prisma.attendance.update({
       where: { id: record.id },
       data: {
@@ -1054,6 +1167,9 @@ export class AttendanceService {
         isHalfDay,
         checkOutLatitude: dto?.latitude ?? null,
         checkOutLongitude: dto?.longitude ?? null,
+        checkOutDistanceMeters,
+        isEarlyLeave,
+        earlyLeaveMinutes,
       },
       include: {
         branch: { select: { id: true, name: true } },
@@ -1064,9 +1180,13 @@ export class AttendanceService {
     });
 
     return {
-      message: isFieldApprovalGated
-        ? 'Successfully clocked out! Field attendance is pending HR/Dept Head approval.'
-        : 'Successfully clocked out!',
+      message:
+        (isFieldApprovalGated
+          ? 'Successfully clocked out! Field attendance is pending HR/Dept Head approval.'
+          : 'Successfully clocked out!') +
+        (isEarlyLeave && earlyLeaveMinutes
+          ? ` Early leave: ${earlyLeaveMinutes} min before shift end.`
+          : ''),
       data: updated,
       sessionHours,
       totalWorkingHours,
@@ -1094,6 +1214,25 @@ export class AttendanceService {
       day: Number(get('day')),
       weekdayIndex: wdIndex < 0 ? 0 : wdIndex,
     };
+  }
+
+  /** v3.38.1 — UTC offset (ms) of a tenant timezone at the given instant. */
+  private getTenantUtcOffsetMs(date: Date, timeZone: string): number {
+    try {
+      const fmt = new Intl.DateTimeFormat('en-US', {
+        timeZone,
+        timeZoneName: 'longOffset',
+      });
+      const value =
+        fmt.formatToParts(date).find((p) => p.type === 'timeZoneName')?.value ||
+        'GMT+00:00';
+      const match = value.match(/GMT([+-])(\d{2}):(\d{2})/);
+      if (!match) return 0;
+      const sign = match[1] === '-' ? -1 : 1;
+      return sign * (Number(match[2]) * 60 + Number(match[3])) * 60000;
+    } catch {
+      return 0;
+    }
   }
 
   /** Break policy for one employee — employee override ?? company default. */

@@ -134,6 +134,16 @@ function SettingsPageInner() {
     queryFn: () => organizationApi.getDepartments(),
   });
 
+  // v3.40.1 — directory list for the department-head picker and the
+  // add/remove roster. Only ACTIVE, assigned staff are useful here.
+  const { data: directoryEmployees } = useQuery({
+    queryKey: ["settings-employee-directory"],
+    queryFn: async () => {
+      const res = await api.get("/employees");
+      return (res.data || []) as any[];
+    },
+  });
+
   const { data: roles } = useQuery({
     queryKey: ["roles"],
     queryFn: () => organizationApi.getRoles(),
@@ -204,6 +214,12 @@ function SettingsPageInner() {
 
   const [isAddingDept, setIsAddingDept] = useState(false);
   const [newDeptName, setNewDeptName] = useState("");
+  // v3.40.1 — department head on creation + department-wise roster management
+  const [newDeptHeadId, setNewDeptHeadId] = useState("");
+  const [newDeptBranchId, setNewDeptBranchId] = useState("");
+  const [expandedDeptId, setExpandedDeptId] = useState<string | null>(null);
+  const [addingMemberDept, setAddingMemberDept] = useState<string | null>(null);
+  const [memberPick, setMemberPick] = useState<string>("");
 
   const [isAddingRole, setIsAddingRole] = useState(false);
   const [newRoleName, setNewRoleName] = useState("");
@@ -300,14 +316,60 @@ function SettingsPageInner() {
 
   // Departments mutations
   const addDeptMutation = useMutation({
-    mutationFn: (name: string) => organizationApi.createDepartment({ name }),
+    // v3.40.1 — create with the branch and the department head (the
+    // department's default reporting manager) in one go.
+    mutationFn: (data: { name: string; branchId?: string; headId?: string }) =>
+      organizationApi.createDepartment({
+        name: data.name,
+        branchId: data.branchId || undefined,
+        headId: data.headId || undefined,
+      }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["departments"] });
       setIsAddingDept(false);
       setNewDeptName("");
+      setNewDeptHeadId("");
+      setNewDeptBranchId("");
     },
     onError: (err: any) => {
       alert(err.response?.data?.message || "Failed to add department");
+    },
+  });
+
+  // v3.40.1 — set / change the department head after creation.
+  const setDeptHeadMutation = useMutation({
+    mutationFn: ({ id, headId }: { id: string; headId: string | null }) =>
+      organizationApi.updateDepartment(id, { headId }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["departments"] });
+    },
+    onError: (err: any) => {
+      alert(err.response?.data?.message || "Failed to set the department head");
+    },
+  });
+
+  // v3.40.1 — department roster add / remove.
+  const addMembersMutation = useMutation({
+    mutationFn: ({ deptId, employeeIds }: { deptId: string; employeeIds: string[] }) =>
+      organizationApi.addDepartmentMembers(deptId, employeeIds),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["departments"] });
+      queryClient.invalidateQueries({ queryKey: ["settings-employee-directory"] });
+    },
+    onError: (err: any) => {
+      alert(err.response?.data?.message || "Failed to add members");
+    },
+  });
+
+  const removeMemberMutation = useMutation({
+    mutationFn: ({ deptId, employeeId }: { deptId: string; employeeId: string }) =>
+      organizationApi.removeDepartmentMember(deptId, employeeId),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["departments"] });
+      queryClient.invalidateQueries({ queryKey: ["settings-employee-directory"] });
+    },
+    onError: (err: any) => {
+      alert(err.response?.data?.message || "Failed to remove member");
     },
   });
 
@@ -2069,32 +2131,59 @@ function SettingsPageInner() {
               </CardHeader>
               <CardContent>
                 {isAddingDept && (
-                  <div className="flex gap-2 items-center mb-4 mt-2 p-2 border rounded-lg bg-slate-50">
+                  <div className="mb-4 mt-2 p-2 border rounded-lg bg-slate-50 space-y-2">
                     <Input 
                       placeholder="Department Name" 
                       value={newDeptName} 
                       onChange={(e) => setNewDeptName(e.target.value)} 
                       className="h-8 text-sm"
                     />
-                    <Button 
-                      size="sm" 
-                      onClick={() => addDeptMutation.mutate(newDeptName)} 
-                      disabled={addDeptMutation.isPending}
-                      className="h-8"
+                    {/* v3.40.1 — branch + department head assigned on creation */}
+                    <select
+                      value={newDeptBranchId}
+                      onChange={(e) => setNewDeptBranchId(e.target.value)}
+                      className="h-8 w-full text-sm rounded-md border border-input bg-white px-2"
                     >
-                      Save
-                    </Button>
-                    <Button 
-                      size="sm" 
-                      variant="ghost" 
-                      onClick={() => {
-                        setIsAddingDept(false);
-                        setNewDeptName("");
-                      }}
-                      className="h-8 px-2"
+                      <option value="">Branch (optional)</option>
+                      {(branches || []).map((b: any) => (
+                        <option key={b.id} value={b.id}>{b.name}</option>
+                      ))}
+                    </select>
+                    <select
+                      value={newDeptHeadId}
+                      onChange={(e) => setNewDeptHeadId(e.target.value)}
+                      className="h-8 w-full text-sm rounded-md border border-input bg-white px-2"
                     >
-                      <X className="w-4 h-4" />
-                    </Button>
+                      <option value="">Department Head (optional — becomes the default reporting manager)</option>
+                      {(directoryEmployees || []).map((e: any) => (
+                        <option key={e.id} value={e.id}>
+                          {e.firstName} {e.lastName} ({String(e.role || "").replace("_", " ").toLowerCase()})
+                        </option>
+                      ))}
+                    </select>
+                    <div className="flex gap-2">
+                      <Button 
+                        size="sm" 
+                        onClick={() => addDeptMutation.mutate({ name: newDeptName, branchId: newDeptBranchId, headId: newDeptHeadId })} 
+                        disabled={addDeptMutation.isPending || !newDeptName.trim()}
+                        className="h-8"
+                      >
+                        Save
+                      </Button>
+                      <Button 
+                        size="sm" 
+                        variant="ghost" 
+                        onClick={() => {
+                          setIsAddingDept(false);
+                          setNewDeptName("");
+                          setNewDeptHeadId("");
+                          setNewDeptBranchId("");
+                        }}
+                        className="h-8 px-2"
+                      >
+                        <X className="w-4 h-4" />
+                      </Button>
+                    </div>
                   </div>
                 )}
                 <div className="space-y-3 mt-4">
@@ -2106,24 +2195,61 @@ function SettingsPageInner() {
                   {departments?.map((dept: any) => (
                     <div
                       key={dept.id}
-                      className="flex items-center justify-between gap-2 p-3 border rounded-lg bg-slate-50"
+                      className="border rounded-lg bg-slate-50 overflow-hidden"
                     >
-                      <span className="min-w-0 truncate text-sm font-medium">
-                        {dept.name}
-                      </span>
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        className="h-6 w-6 text-rose-500 hover:text-rose-700 hover:bg-rose-50"
-                        onClick={() => {
-                          if (confirm(`Are you sure you want to delete department "${dept.name}"?`)) {
-                            deleteDeptMutation.mutate(dept.id);
-                          }
-                        }}
-                        disabled={deleteDeptMutation.isPending}
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </Button>
+                      <div className="flex items-center justify-between gap-2 p-3">
+                        <div className="min-w-0 flex-1">
+                          <span className="text-sm font-medium">{dept.name}</span>
+                          {/* v3.40.1 — department head + live member count */}
+                          <span className="text-[11px] text-slate-500 block truncate">
+                            {dept.head
+                              ? `Head: ${dept.head.firstName} ${dept.head.lastName}`
+                              : "No head assigned"}
+                            {" · "}
+                            {dept._count?.employees ?? 0} member(s)
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            className="h-7 text-xs"
+                            onClick={() =>
+                              setExpandedDeptId(expandedDeptId === dept.id ? null : dept.id)
+                            }
+                          >
+                            {expandedDeptId === dept.id ? "Hide staff" : "View staff"}
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            className="h-6 w-6 text-rose-500 hover:text-rose-700 hover:bg-rose-50"
+                            onClick={() => {
+                              if (confirm(`Are you sure you want to delete department "${dept.name}"?`)) {
+                                deleteDeptMutation.mutate(dept.id);
+                              }
+                            }}
+                            disabled={deleteDeptMutation.isPending}
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </Button>
+                        </div>
+                      </div>
+                      {expandedDeptId === dept.id && (
+                        <DeptRosterPanel
+                          deptId={dept.id}
+                          deptName={dept.name}
+                          headId={dept.head?.id || null}
+                          directoryEmployees={directoryEmployees || []}
+                          addMembersMutation={addMembersMutation}
+                          removeMemberMutation={removeMemberMutation}
+                          setDeptHeadMutation={setDeptHeadMutation}
+                          addingMemberDept={addingMemberDept}
+                          setAddingMemberDept={setAddingMemberDept}
+                          memberPick={memberPick}
+                          setMemberPick={setMemberPick}
+                        />
+                      )}
                     </div>
                   ))}
                 </div>
@@ -3239,6 +3365,188 @@ function SettingsPageInner() {
           </TabsContent>
         )}
       </Tabs>
+    </div>
+  );
+}
+
+
+// v3.40.1 — department-wise roster: see the current employees of a
+// department and add / remove them; the department head (the default
+// reporting manager for the department) can be changed inline.
+function DeptRosterPanel({
+  deptId,
+  deptName,
+  headId,
+  directoryEmployees,
+  addMembersMutation,
+  removeMemberMutation,
+  setDeptHeadMutation,
+  addingMemberDept,
+  setAddingMemberDept,
+  memberPick,
+  setMemberPick,
+}: {
+  deptId: string;
+  deptName: string;
+  headId: string | null;
+  directoryEmployees: any[];
+  addMembersMutation: any;
+  removeMemberMutation: any;
+  setDeptHeadMutation: any;
+  addingMemberDept: string | null;
+  setAddingMemberDept: (v: string | null) => void;
+  memberPick: string;
+  setMemberPick: (v: string) => void;
+}) {
+  const { data: members, isLoading } = useQuery({
+    queryKey: ["dept-members", deptId],
+    queryFn: () => organizationApi.getDepartmentMembers(deptId),
+  });
+
+  const memberIds = new Set((members || []).map((m: any) => m.id));
+  const candidates = (directoryEmployees || []).filter(
+    (e: any) => !memberIds.has(e.id),
+  );
+
+  return (
+    <div className="border-t border-slate-200 bg-white p-3 space-y-3">
+      {/* Department head (default reporting manager) */}
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-xs font-semibold text-slate-600">
+          Department Head (reports here by default):
+        </span>
+        <select
+          value={headId || ""}
+          onChange={(e) =>
+            setDeptHeadMutation.mutate({
+              id: deptId,
+              headId: e.target.value || null,
+            })
+          }
+          className="h-7 text-xs rounded-md border border-input bg-white px-2 max-w-[260px]"
+        >
+          <option value="">None</option>
+          {(members || []).map((m: any) => (
+            <option key={m.id} value={m.id}>
+              {m.firstName} {m.lastName}
+            </option>
+          ))}
+        </select>
+        <span className="text-[10px] text-slate-400">
+          Members without their own reporting manager report to this person; leave approvals follow the same line.
+        </span>
+      </div>
+
+      {/* Current members */}
+      <div>
+        <p className="text-xs font-semibold text-slate-600 mb-1.5">
+          Current employees {(members || []).length > 0 ? `(${(members || []).length})` : ""}
+        </p>
+        {isLoading ? (
+          <p className="text-xs text-slate-400">Loading…</p>
+        ) : (members || []).length === 0 ? (
+          <p className="text-xs text-slate-400">No employees in this department yet.</p>
+        ) : (
+          <div className="space-y-1 max-h-48 overflow-y-auto pr-1">
+            {(members || []).map((m: any) => (
+              <div
+                key={m.id}
+                className="flex items-center justify-between gap-2 px-2 py-1.5 rounded-md border border-slate-100 bg-slate-50"
+              >
+                <span className="min-w-0 truncate text-xs">
+                  <span className="font-medium">
+                    {m.firstName} {m.lastName}
+                  </span>
+                  <span className="text-slate-400">
+                    {" · "}
+                    {m.designation?.name ||
+                      String(m.role || "").replace("_", " ").toLowerCase()}
+                    {m.employeeCode ? ` · ${m.employeeCode}` : ""}
+                  </span>
+                </span>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="h-6 px-2 text-[11px] text-rose-500 hover:text-rose-700 hover:bg-rose-50 shrink-0"
+                  onClick={() =>
+                    removeMemberMutation.mutate({
+                      deptId,
+                      employeeId: m.id,
+                    })
+                  }
+                  disabled={removeMemberMutation.isPending}
+                >
+                  Remove
+                </Button>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Add members */}
+      {addingMemberDept === deptId ? (
+        <div className="flex flex-wrap gap-2 items-center">
+          <select
+            value={memberPick}
+            onChange={(e) => setMemberPick(e.target.value)}
+            className="h-8 text-sm rounded-md border border-input bg-white px-2 max-w-[320px]"
+          >
+            <option value="">Select an employee…</option>
+            {candidates.map((e: any) => (
+              <option key={e.id} value={e.id}>
+                {e.firstName} {e.lastName}
+                {e.department?.name ? ` (now: ${e.department.name})` : ""}
+              </option>
+            ))}
+          </select>
+          <Button
+            size="sm"
+            className="h-8"
+            disabled={!memberPick || addMembersMutation.isPending}
+            onClick={() => {
+              addMembersMutation.mutate(
+                { deptId, employeeIds: [memberPick] },
+                {
+                  onSuccess: () => {
+                    setMemberPick("");
+                    setAddingMemberDept(null);
+                  },
+                },
+              );
+            }}
+          >
+            Add
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            className="h-8 px-2"
+            onClick={() => setAddingMemberDept(null)}
+          >
+            <X className="w-4 h-4" />
+          </Button>
+        </div>
+      ) : (
+        <Button
+          variant="outline"
+          size="sm"
+          className="h-7 text-xs"
+          onClick={() => {
+            setMemberPick("");
+            setAddingMemberDept(deptId);
+          }}
+          disabled={candidates.length === 0}
+        >
+          + Add employee
+        </Button>
+      )}
+      {candidates.length === 0 && addingMemberDept !== deptId && (
+        <p className="text-[10px] text-slate-400">
+          Everyone in the directory is already assigned — employees not in this department will be moved here.
+        </p>
+      )}
+      <p className="text-[10px] text-slate-400">{deptName}: adding an employee moves them from their current department into this one.</p>
     </div>
   );
 }

@@ -109,11 +109,25 @@ export function BulkImportEmployeesModal({
       .then((r) => setBranchOptions(r.data ?? []))
       .catch(() => {});
   }, []);
+  // v3.39.0 — salary templates for the import mapping selector
+  useEffect(() => {
+    api
+      .get("/payroll/templates")
+      .then((r) => setSalaryTemplates(Array.isArray(r.data) ? r.data : []))
+      .catch(() => {});
+  }, []);
   const [mapping, setMapping] = useState<ColumnMapping | null>(null);
   const [removedEmails, setRemovedEmails] = useState<Set<string>>(new Set());
   const [searchFilter, setSearchFilter] = useState("");
   const [statusFilter, setStatusFilter] = useState<"ALL" | "VALID" | "INVALID">("ALL");
   const [salaryBasis, setSalaryBasis] = useState<SalaryBasisOption>("GROSS");
+  // v3.39.0 — salary-template mapping: pick a company SalaryTemplate and the
+  // imported salaries are split per the template (Basic/HRA/DA % of CTC,
+  // employer PF % of Basic, fixed allowances). Component columns mapped in
+  // the mapping step (Monthly Basic/HRA/DA/..., PF Employer, Prof. Tax,
+  // TDS) override the computed values per component.
+  const [salaryTemplates, setSalaryTemplates] = useState<Array<{ id: string; name: string }>>([]);
+  const [salaryTemplateId, setSalaryTemplateId] = useState("");
 
   // v3.28.0 — smarter import controls
   // Which row holds the headers (some exports carry title/meta rows above).
@@ -153,6 +167,7 @@ export function BulkImportEmployeesModal({
     setSearchFilter("");
     setStatusFilter("ALL");
     setSalaryBasis("GROSS");
+    setSalaryTemplateId("");
     setUploadedFile(null);
     setHeaderRowIndex(0);
     setDefaultBranchId("");
@@ -180,7 +195,15 @@ export function BulkImportEmployeesModal({
       setUploadedFile(file);
       setHeaderRowIndex(headerRow);
       setPreviewData(result);
-      setPreviewRows(result.rows);
+      // v3.40.1 — import EVERY sheet: the top-level rows only ever held
+      // the FIRST sheet, so extra sheets showed in the picker but never
+      // reached the import payload. Merge all sheets (branch-wise
+      // workbooks route each sheet via the sheet → branch assignment).
+      const allRows =
+        result.sheets && result.sheets.length
+          ? result.sheets.flatMap((sh) => sh.rows)
+          : result.rows;
+      setPreviewRows(allRows);
 
       // v3.24.0 — auto-suggest sheet → branch by name overlap
       // ("AMBUR-L" → branch "Ambur"); the user can override each one.
@@ -258,9 +281,13 @@ export function BulkImportEmployeesModal({
     const nextMapping: ColumnMapping = { ...mapping, [key]: column };
     setMapping(nextMapping);
     const remapped = applyColumnMapping(previewData, nextMapping);
-    setPreviewRows(
-      remapped.rows.filter((r) => !removedEmails.has(r.email))
-    );
+    // v3.40.1 — keep ALL sheets after a re-map (first sheet re-mapped with
+    // the user's columns, the rest rebuilt with their own auto-mapping).
+    const allRows =
+      remapped.sheets && remapped.sheets.length
+        ? remapped.sheets.flatMap((sh) => sh.rows)
+        : remapped.rows;
+    setPreviewRows(allRows.filter((r) => !removedEmails.has(r.email)));
   };
 
   const validRows = previewRows.filter(
@@ -395,6 +422,23 @@ export function BulkImportEmployeesModal({
         // Journey & salary columns parsed from the file (all optional)
         salary: r.salary?.trim() || undefined,
         salaryBasis: r.salaryBasis?.trim() || undefined,
+        // v3.39.0 — salary-template component columns (monthly INR amounts;
+        // ctcAnnual yearly). Empty cells fall back to the template math.
+        ctcAnnual: r.ctcAnnual?.trim() || undefined,
+        monthlyBasic: r.monthlyBasic?.trim() || undefined,
+        monthlyHra: r.monthlyHra?.trim() || undefined,
+        monthlyDa: r.monthlyDa?.trim() || undefined,
+        monthlyConveyance: r.monthlyConveyance?.trim() || undefined,
+        monthlyMedical: r.monthlyMedical?.trim() || undefined,
+        monthlySpecial: r.monthlySpecial?.trim() || undefined,
+        pfEmployerMonthly: r.pfEmployerMonthly?.trim() || undefined,
+        professionalTaxMonthly: r.professionalTaxMonthly?.trim() || undefined,
+        tdsMonthly: r.tdsMonthly?.trim() || undefined,
+        // v3.40.1 — ESIC / employee PF / loan instalment lines
+        pfEmployeeMonthly: r.pfEmployeeMonthly?.trim() || undefined,
+        esicEmployeeMonthly: r.esicEmployeeMonthly?.trim() || undefined,
+        esicEmployerMonthly: r.esicEmployerMonthly?.trim() || undefined,
+        loanDeductionMonthly: r.loanDeductionMonthly?.trim() || undefined,
         probationMonths: r.probationMonths?.trim() || undefined,
         uanNumber: r.uanNumber?.trim() || undefined,
         pfAccountNumber: r.pfAccountNumber?.trim() || undefined,
@@ -405,6 +449,8 @@ export function BulkImportEmployeesModal({
       // rows carrying a Salary Basis column override it on the backend.
       const res = await api.post("/employees/bulk-import", {
         salaryBasis,
+        // v3.39.0 — optional salary template drives the component math
+        ...(salaryTemplateId ? { salaryTemplateId } : {}),
         employees: payload,
       });
       setImportSummary(res.data);
@@ -690,6 +736,34 @@ export function BulkImportEmployeesModal({
               </div>
             )}
 
+            {/* v3.40.1 — import summary: every sheet's rows are counted in,
+                not just the first sheet's */}
+            {previewData?.sheets && previewData.sheets.length > 1 && (
+              <div className="flex flex-wrap gap-1.5 text-[11px]">
+                {previewData.sheets.map((sh) => {
+                  const skipped = !!skipSheets[sh.sheetName];
+                  const branchId = sheetBranch[sh.sheetName];
+                  const branchName = branchId
+                    ? branchOptions.find((b) => b.id === branchId)?.name
+                    : null;
+                  return (
+                    <span
+                      key={sh.sheetName}
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border ${
+                        skipped
+                          ? "border-border/50 bg-muted/40 text-muted-foreground line-through"
+                          : "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300"
+                      }`}
+                    >
+                      <FileSpreadsheet className="h-3 w-3" />
+                      {sh.sheetName}: {sh.validCount} valid
+                      {branchName ? ` → ${branchName}` : ""}
+                    </span>
+                  );
+                })}
+              </div>
+            )}
+
             {/* Live 5-row mapped preview */}
             <div className="flex-1 min-h-0 overflow-y-auto border border-border rounded-xl">
               <Table>
@@ -697,6 +771,9 @@ export function BulkImportEmployeesModal({
                   <TableRow>
                     <TableHead className="text-[11px]">Name</TableHead>
                     <TableHead className="text-[11px]">Email</TableHead>
+                    {(previewData?.sheets?.length ?? 0) > 1 && (
+                      <TableHead className="text-[11px]">Sheet</TableHead>
+                    )}
                     <TableHead className="text-[11px]">Branch</TableHead>
                     <TableHead className="text-[11px]">Employee ID</TableHead>
                     <TableHead className="text-[11px]">Date of Joining</TableHead>
@@ -713,6 +790,11 @@ export function BulkImportEmployeesModal({
                         <TableCell className="font-mono text-[11px] text-muted-foreground whitespace-nowrap">
                           {row.email || "—"}
                         </TableCell>
+                        {(previewData?.sheets?.length ?? 0) > 1 && (
+                          <TableCell className="text-[11px] text-muted-foreground whitespace-nowrap max-w-[110px] truncate" title={row.sheetName}>
+                            {row.sheetName || "—"}
+                          </TableCell>
+                        )}
                         <TableCell className="text-xs text-muted-foreground whitespace-nowrap">
                           {row.branch?.trim() || fallbackBranchName || "—"}
                         </TableCell>
@@ -732,7 +814,7 @@ export function BulkImportEmployeesModal({
                     const warnings = rowPreviewWarnings(row);
                     return warnings.length > 0 ? (
                       <TableRow key={`${row.id}-warnings`} className="hover:bg-transparent">
-                        <TableCell colSpan={6} className="py-1.5 border-0">
+                        <TableCell colSpan={(previewData?.sheets?.length ?? 0) > 1 ? 7 : 6} className="py-1.5 border-0">
                           <div className="space-y-0.5">
                             {warnings.map((warning, wi) => (
                               <p
@@ -1027,6 +1109,42 @@ export function BulkImportEmployeesModal({
                 <option value="NONE">Skip salary</option>
               </select>
             </div>
+
+            {/* v3.39.0 — Salary-template mapping: optional template whose
+                component percentages (CTC → Basic/HRA/DA, Basic → employer
+                PF, fixed allowances) are applied to every imported salary;
+                the component columns mapped in the next step override the
+                computed values per component. */}
+            {salaryTemplates.length > 0 && (
+              <div className="bg-muted/30 border border-border rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="size-9 rounded-lg bg-violet-500/10 flex items-center justify-center text-violet-600 shrink-0">
+                    <Layers className="h-5 w-5" />
+                  </div>
+                  <div className="min-w-0">
+                    <label htmlFor="bulk-import-salary-template" className="text-xs font-semibold text-foreground">
+                      Apply a salary template (optional)
+                    </label>
+                    <p className="text-[11px] text-muted-foreground mt-0.5">
+                      Map every imported salary through the template — Basic / HRA / DA % of CTC, employer PF % of Basic and fixed allowances. Component columns you map (Monthly HRA, PF Employer, …) override the computed values.
+                    </p>
+                  </div>
+                </div>
+                <select
+                  id="bulk-import-salary-template"
+                  value={salaryTemplateId}
+                  onChange={(e) => setSalaryTemplateId(e.target.value)}
+                  className="h-9 px-3 rounded-lg border border-border bg-card text-xs cursor-pointer focus:outline-none focus:ring-1 focus:ring-primary shrink-0 w-full sm:w-56"
+                >
+                  <option value="">No template — default split</option>
+                  {salaryTemplates.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
 
             {/* Template Download Card */}
             <div className="bg-muted/30 border border-border rounded-xl p-3.5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">

@@ -71,3 +71,99 @@ export function deriveSalaryComponents(
     professionalTax: professionalTaxForMonthlyGross(gross),
   };
 }
+
+// ---------------------------------------------------------------
+// Salary-template mapping (v3.39.0)
+// ---------------------------------------------------------------
+
+export interface TemplateDerivedSalary {
+  basicSalary: number;
+  dearnessAllowance: number;
+  hra: number;
+  conveyanceAllowance: number;
+  medicalAllowance: number;
+  specialAllowance: number;
+  pfContribution: number;
+  taxDeduction: number;
+  professionalTax: number;
+  customComponents: any[];
+}
+
+/**
+ * v3.39.0 — derives a full SalaryStructure from a SalaryTemplate and an
+ * annual CTC. Single source of truth shared by the payroll bulk-assign flow
+ * and the employee bulk-import template mapping:
+ *   basic  = monthly CTC × basicPercentOfCtc
+ *   hra    = monthly CTC × hraPercentOfCtc
+ *   DA     = monthly CTC × dearnessPercentOfCtc
+ *   PF     = basic × pfPercentOfBasic (employer contribution)
+ *   conveyance / medical / prof tax = fixed amount, or % of CTC when the
+ *                                     template flags isXxxPercent
+ *   custom components resolve PERCENT_OF_CTC / PERCENT_OF_BASIC / FIXED
+ *   special allowance absorbs the remainder so the components sum to CTC.
+ */
+export function buildStructureFromSalaryTemplate(
+  template: any,
+  annualCtc: number,
+): TemplateDerivedSalary {
+  const monthlyCtc = annualCtc / 12;
+
+  const basic = monthlyCtc * ((Number(template.basicPercentOfCtc) || 0) / 100);
+  const hra = monthlyCtc * ((Number(template.hraPercentOfCtc) || 0) / 100);
+  const pf = basic * ((Number(template.pfPercentOfBasic) || 0) / 100);
+
+  const conveyance = template.isConveyancePercent
+    ? monthlyCtc * ((Number(template.conveyanceFixed) || 0) / 100)
+    : Number(template.conveyanceFixed) || 0;
+
+  const medical = template.isMedicalPercent
+    ? monthlyCtc * ((Number(template.medicalFixed) || 0) / 100)
+    : Number(template.medicalFixed) || 0;
+
+  const profTax = template.isProfTaxPercent
+    ? monthlyCtc * ((Number(template.profTaxFixed) || 0) / 100)
+    : Number(template.profTaxFixed) || 0;
+
+  const daPercent = Number(template.dearnessPercentOfCtc) || 0;
+  const dearnessAllowance = daPercent > 0 ? monthlyCtc * (daPercent / 100) : 0;
+
+  let customEarningsTotal = 0;
+  const calculatedCustom = (
+    Array.isArray(template.customComponents) ? template.customComponents : []
+  ).map((comp: any) => {
+    let calculatedValue = Number(comp.value) || 0;
+    if (comp.calculationType === 'PERCENT_OF_CTC') {
+      calculatedValue = monthlyCtc * (Number(comp.value) / 100);
+    } else if (comp.calculationType === 'PERCENT_OF_BASIC') {
+      calculatedValue = basic * (Number(comp.value) / 100);
+    }
+    calculatedValue = Math.round(calculatedValue);
+    if (comp.type === 'EARNING') {
+      customEarningsTotal += calculatedValue;
+    }
+    return { ...comp, value: calculatedValue };
+  });
+
+  const fixedComponents =
+    basic +
+    hra +
+    dearnessAllowance +
+    conveyance +
+    medical +
+    pf +
+    customEarningsTotal;
+  const special = monthlyCtc - fixedComponents;
+
+  return {
+    basicSalary: Math.round(basic),
+    dearnessAllowance: Math.round(dearnessAllowance),
+    hra: Math.round(hra),
+    conveyanceAllowance: Math.round(conveyance),
+    medicalAllowance: Math.round(medical),
+    specialAllowance: Math.round(special > 0 ? special : 0),
+    pfContribution: Math.round(pf),
+    taxDeduction: 0, // Defaults to 0, same as the single-assign flow
+    professionalTax: Math.round(profTax),
+    customComponents: calculatedCustom,
+  };
+}

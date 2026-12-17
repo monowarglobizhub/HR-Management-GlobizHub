@@ -27,6 +27,24 @@ export interface ParsedEmployeeRow {
   // decides how it is expanded into the full structure.
   salary?: string;
   salaryBasis?: string; // per-row override: GROSS | BASIC | CTC_ANNUAL | NONE
+  // v3.39.0 — salary-template component values as written in the file
+  // (monthly INR amounts, ctcAnnual yearly); the backend maps them through
+  // the selected salary template with per-component overrides.
+  ctcAnnual?: string;
+  monthlyBasic?: string;
+  monthlyHra?: string;
+  monthlyDa?: string;
+  monthlyConveyance?: string;
+  monthlyMedical?: string;
+  monthlySpecial?: string;
+  pfEmployerMonthly?: string;
+  professionalTaxMonthly?: string;
+  tdsMonthly?: string;
+  // v3.40.1 - statutory + deduction lines from the branch-wise workbook
+  pfEmployeeMonthly?: string;
+  esicEmployeeMonthly?: string;
+  esicEmployerMonthly?: string;
+  loanDeductionMonthly?: string;
   probationMonths?: string;
   uanNumber?: string;
   pfAccountNumber?: string;
@@ -80,6 +98,24 @@ export interface ColumnMapping {
   employmentType: string;
   salary: string;
   salaryBasis: string;
+  // v3.39.0 — salary-template component columns. Each maps to a file column
+  // holding a monthly INR amount (ctcAnnual is yearly); values override the
+  // selected salary template's computed percentages per component.
+  ctcAnnual: string;
+  monthlyBasic: string;
+  monthlyHra: string;
+  monthlyDa: string;
+  monthlyConveyance: string;
+  monthlyMedical: string;
+  monthlySpecial: string;
+  pfEmployerMonthly: string;
+  professionalTaxMonthly: string;
+  tdsMonthly: string;
+  // v3.40.1 - statutory + deduction lines (branch-wise workbook)
+  pfEmployeeMonthly: string;
+  esicEmployeeMonthly: string;
+  esicEmployerMonthly: string;
+  loanDeductionMonthly: string;
   probationMonths: string;
   uanNumber: string;
   pfAccountNumber: string;
@@ -106,8 +142,25 @@ export const SYSTEM_FIELDS: SystemFieldDef[] = [
   { key: "employeeCode", label: "Employee ID", required: false, aliases: ["employeeid", "employeecode", "empid", "empcode", "code"] },
   { key: "joiningDate", label: "Date of Joining", required: false, aliases: ["dateofjoining", "doj", "joiningdate", "joining"] },
   { key: "employmentType", label: "Employment Type", required: false, aliases: ["employmenttype", "employeetype", "workertype", "type"] },
-  { key: "salary", label: "Salary", required: false, aliases: ["monthlysalary", "salary", "grosssalary", "monthlygross", "grossamount", "gross", "ctc", "annualctc"] },
+  { key: "salary", label: "Salary", required: false, aliases: ["monthlysalary", "salary", "grosssalary", "monthlygross", "grossamount", "gross"] },
   { key: "salaryBasis", label: "Salary Basis", required: false, aliases: ["salarybasis", "basis"] },
+  // v3.39.0 — salary-template component columns (monthly INR amounts;
+  // ctcAnnual is the yearly CTC). Values override the selected template.
+  { key: "ctcAnnual", label: "Annual CTC", required: false, aliases: ["annualctc", "ctcannual", "ctc", "annualcosttocompany"] },
+  { key: "monthlyBasic", label: "Monthly Basic", required: false, aliases: ["monthlybasic", "basic", "basicpay", "basicsalary", "basicmonthly", "fixedbasic", "basicwage", "basicwages"] },
+  { key: "monthlyHra", label: "Monthly HRA", required: false, aliases: ["monthlyhra", "hra", "hramonthly", "houserentallowance"] },
+  { key: "monthlyDa", label: "Monthly DA", required: false, aliases: ["monthlyda", "da", "dearnessallowance", "dearness"] },
+  { key: "monthlyConveyance", label: "Monthly Conveyance", required: false, aliases: ["monthlyconveyance", "conveyance", "conveyanceallowance", "transportallowance"] },
+  { key: "monthlyMedical", label: "Monthly Medical", required: false, aliases: ["monthlymedical", "medical", "medicalallowance"] },
+  { key: "monthlySpecial", label: "Monthly Special Allowance", required: false, aliases: ["monthlyspecial", "specialallowance", "special", "otherspecialallowance", "bonus", "monthlybonus", "attendancebonus"] },
+  { key: "pfEmployerMonthly", label: "PF Employer (Monthly)", required: false, aliases: ["pfemployermonthly", "pfemployer", "employerpf", "pfemployercontribution", "epfemployer"] },
+  { key: "professionalTaxMonthly", label: "Professional Tax (Monthly)", required: false, aliases: ["professionaltaxmonthly", "professionaltax", "ptmonthly", "ptax"] },
+  { key: "tdsMonthly", label: "TDS (Monthly)", required: false, aliases: ["tdsmonthly", "tds", "monthlytds", "incometaxdeduction"] },
+  // v3.40.1 - statutory + deduction lines (branch-wise payroll workbook)
+  { key: "pfEmployeeMonthly", label: "PF Employee (Monthly)", required: false, aliases: ["pfemployeemonthly", "pfemployee", "employeepf", "pfemployeecontribution", "epfemployee", "employeepfdeduction"] },
+  { key: "esicEmployeeMonthly", label: "ESIC Employee (Monthly)", required: false, aliases: ["esicemployeemonthly", "esicemployee", "employeeesic", "esicemployeededuction"] },
+  { key: "esicEmployerMonthly", label: "ESIC Employer (Monthly)", required: false, aliases: ["esicemployermonthly", "esicemployer", "employeresic", "esicemployercontribution"] },
+  { key: "loanDeductionMonthly", label: "Loan Deduction (Monthly)", required: false, aliases: ["loandeductionmonthly", "loandeduction", "loan", "loanemi", "monthlyloandeduction"] },
   { key: "probationMonths", label: "Probation Months", required: false, aliases: ["probationmonths", "probation"] },
   { key: "uanNumber", label: "UAN Number", required: false, aliases: ["uan", "uannumber", "uanno"] },
   { key: "pfAccountNumber", label: "PF Account Number", required: false, aliases: ["pfnumber", "pfaccount", "pfaccountnumber"] },
@@ -356,6 +409,22 @@ function buildRow(
   const employmentType = mapCell(displayRow, mapping.employmentType);
   const salary = mapCell(displayRow, mapping.salary);
   const salaryBasis = mapCell(displayRow, mapping.salaryBasis);
+  // v3.39.0 — salary-template component columns
+  const ctcAnnual = mapCell(displayRow, mapping.ctcAnnual);
+  const monthlyBasic = mapCell(displayRow, mapping.monthlyBasic);
+  const monthlyHra = mapCell(displayRow, mapping.monthlyHra);
+  const monthlyDa = mapCell(displayRow, mapping.monthlyDa);
+  const monthlyConveyance = mapCell(displayRow, mapping.monthlyConveyance);
+  const monthlyMedical = mapCell(displayRow, mapping.monthlyMedical);
+  const monthlySpecial = mapCell(displayRow, mapping.monthlySpecial);
+  const pfEmployerMonthly = mapCell(displayRow, mapping.pfEmployerMonthly);
+  const professionalTaxMonthly = mapCell(displayRow, mapping.professionalTaxMonthly);
+  const tdsMonthly = mapCell(displayRow, mapping.tdsMonthly);
+  // v3.40.1 - statutory + deduction lines (branch-wise workbook)
+  const pfEmployeeMonthly = mapCell(displayRow, mapping.pfEmployeeMonthly);
+  const esicEmployeeMonthly = mapCell(displayRow, mapping.esicEmployeeMonthly);
+  const esicEmployerMonthly = mapCell(displayRow, mapping.esicEmployerMonthly);
+  const loanDeductionMonthly = mapCell(displayRow, mapping.loanDeductionMonthly);
   const probationMonths = mapCell(displayRow, mapping.probationMonths);
   const uanNumber = mapCell(displayRow, mapping.uanNumber);
   const pfAccountNumber = mapCell(displayRow, mapping.pfAccountNumber);
@@ -423,6 +492,20 @@ function buildRow(
     employmentType,
     salary,
     salaryBasis,
+    ctcAnnual,
+    monthlyBasic,
+    monthlyHra,
+    monthlyDa,
+    monthlyConveyance,
+    monthlyMedical,
+    monthlySpecial,
+    pfEmployerMonthly,
+    professionalTaxMonthly,
+    tdsMonthly,
+    pfEmployeeMonthly,
+    esicEmployeeMonthly,
+    esicEmployerMonthly,
+    loanDeductionMonthly,
     probationMonths,
     uanNumber,
     pfAccountNumber,
@@ -464,17 +547,41 @@ export function applyColumnMapping(
   mapping: ColumnMapping,
 ): ParseResult {
   if (!result.rawRows) return result;
-  const { rows, validCount, invalidCount } = buildRows(
+  const first = buildRows(
     result.rawRows,
     result.rawCellValues ?? [],
     mapping,
   );
+  // v3.40.1 — rebuild EVERY sheet: the mapping UI edits the first sheet;
+  // the other sheets keep their own auto-mapping so a re-map no longer
+  // wipes the remaining sheets from the import.
+  const sheets = result.sheets?.map((sh, idx) => {
+    if (idx === 0) {
+      const rebuilt = buildRows(sh.rawRows, sh.rawCellValues ?? [], mapping);
+      rebuilt.rows.forEach((r) => {
+        r.sheetName = sh.sheetName;
+      });
+      return { ...sh, ...rebuilt, autoMapping: mapping };
+    }
+    const rebuilt = buildRows(sh.rawRows, sh.rawCellValues ?? [], sh.autoMapping);
+    rebuilt.rows.forEach((r) => {
+      r.sheetName = sh.sheetName;
+    });
+    return { ...sh, ...rebuilt };
+  });
+  const validCount = sheets
+    ? sheets.reduce((s, sh) => s + sh.validCount, 0)
+    : first.validCount;
+  const invalidCount = sheets
+    ? sheets.reduce((s, sh) => s + sh.invalidCount, 0)
+    : first.invalidCount;
   return {
     ...result,
-    rows,
+    rows: first.rows,
     validCount,
     invalidCount,
     autoMapping: mapping,
+    ...(sheets ? { sheets } : {}),
   };
 }
 
@@ -666,6 +773,16 @@ const SAMPLE_HEADERS = [
   "Date of Joining",
   "Employment Type",
   "Gender",
+  "Annual CTC",
+  "Monthly Basic",
+  "Monthly HRA",
+  "Monthly DA",
+  "Monthly Conveyance",
+  "Monthly Medical",
+  "Monthly Special Allowance",
+  "PF Employer (Monthly)",
+  "Professional Tax (Monthly)",
+  "TDS (Monthly)",
 ];
 
 // Row 2 demonstrates a DD-MM-YYYY date, row 3 an ambiguous slash date (read
@@ -684,6 +801,16 @@ const SAMPLE_ROWS: string[][] = [
     "2026-01-15",
     "PERMANENT",
     "MALE",
+    "600000",
+    "20000",
+    "10000",
+    "10000",
+    "1600",
+    "1250",
+    "",
+    "2400",
+    "208",
+    "0",
   ],
   [
     "EMP-002",
@@ -698,6 +825,16 @@ const SAMPLE_ROWS: string[][] = [
     "15-02-2026",
     "CONTRACT",
     "FEMALE",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
   ],
   [
     "EMP-003",
@@ -712,6 +849,16 @@ const SAMPLE_ROWS: string[][] = [
     "03/03/2026",
     "PERMANENT",
     "MALE",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
   ],
   [
     "EMP-004",
@@ -726,6 +873,16 @@ const SAMPLE_ROWS: string[][] = [
     "",
     "",
     "FEMALE",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
   ],
   [
     "EMP-005",
@@ -740,6 +897,16 @@ const SAMPLE_ROWS: string[][] = [
     "2025-11-10",
     "INTERN",
     "MALE",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
   ],
 ];
 

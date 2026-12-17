@@ -25,7 +25,10 @@ import { SubscriptionLimitsService } from '../platform/subscriptions/subscriptio
 import { PlatformSettingsService } from '../platform/settings/platform-settings.service';
 import { branchScopeChunk, loadViewer } from '../common/branch-access.util';
 import { journeyOf } from '../common/employee-journey.util';
-import { deriveSalaryComponents } from '../common/salary-components.util';
+import {
+  deriveSalaryComponents,
+  buildStructureFromSalaryTemplate,
+} from '../common/salary-components.util';
 import { profilePhotoPublicUrl } from './profile-photo.util';
 
 const SENSITIVE_FIELDS = [
@@ -176,6 +179,7 @@ export class EmployeeService {
         profilePhoto: true, // ✅ Fetch profile photo for card/list view
         employeeCode: true, // ✅ Ensure the code is fetched for the frontend list
         gender: true, // ✅ Fetch gender for stats
+        extraRoles: true, // ✅ v3.40.0 — multiple roles per user
         createdAt: true, // ✅ Fetch createdAt for stats
         joiningDate: true, // ✅ DOJ for the directory list / CSV export
         // v3.23.0 — journey + statutory columns
@@ -835,10 +839,37 @@ export class EmployeeService {
     for (let depth = 0; depth < 30; depth++) {
       const row = await this.prisma.employee.findUnique({
         where: { id: cursor },
-        select: { reportingManagerId: true, companyId: true },
+        select: {
+          reportingManagerId: true,
+          companyId: true,
+          departmentId: true,
+          branchId: true,
+        },
       });
       if (!row || row.companyId !== companyId) return false;
-      const mgr = row.reportingManagerId;
+      // v3.40.1 — walk the EFFECTIVE reporting chain: explicit manager,
+      // else the department head, else the branch head — the same line the
+      // org chart and leave approvals follow.
+      let mgr: string | null | undefined = row.reportingManagerId;
+      if (!mgr && row.departmentId) {
+        const dept = await this.prisma.department.findUnique({
+          where: { id: row.departmentId },
+          select: { headId: true },
+        });
+        if (dept?.headId && dept.headId !== cursor) mgr = dept.headId;
+      }
+      if (!mgr && row.branchId) {
+        const branch = await this.prisma.branch.findUnique({
+          where: { id: row.branchId },
+          select: { headEmployeeId: true },
+        });
+        if (
+          branch?.headEmployeeId &&
+          branch.headEmployeeId !== cursor
+        ) {
+          mgr = branch.headEmployeeId;
+        }
+      }
       if (!mgr) return false;
       if (mgr === managerId) return true;
       cursor = mgr;
@@ -930,7 +961,21 @@ export class EmployeeService {
     // admin) may change someone's role, never on their own record. The DTO
     // previously accepted `role` from ANY employee.edit holder, letting an
     // HR user promote themselves to OWNER.
-    if (dto.role !== undefined && dto.role !== employee.role) {
+    // v3.40.0 — the SAME privilege model now also guards extraRoles (the
+    // multiple-roles feature): owner-only, never on the own record.
+    // extraRoles counts as a role change ONLY when the set actually differs —
+    // otherwise every routine save from an HR user (who passes the current
+    // extras through) would be rejected by the owner-only gate.
+    const extraRolesChanged =
+      dto.extraRoles !== undefined &&
+      JSON.stringify(
+        [...(Array.isArray(dto.extraRoles) ? dto.extraRoles : [])].sort(),
+      ) !==
+        JSON.stringify([...((employee.extraRoles as string[]) || [])].sort());
+    const wantsRoleChange =
+      (dto.role !== undefined && dto.role !== employee.role) ||
+      extraRolesChanged;
+    if (wantsRoleChange) {
       const actor = actorId
         ? await this.prisma.employee.findUnique({
             where: { id: actorId },
@@ -944,6 +989,26 @@ export class EmployeeService {
           'Only the workspace owner can change employee roles.',
         );
       }
+    }
+    // v3.40.0 — multiple roles: sanitize extraRoles to the grantable set
+    // (EMPLOYEE / MANAGER / HR_HEAD), dedupe, and never allow the primary
+    // role or OWNER / SUPER_ADMIN as extras. Stored on the Employee row.
+    if (dto.extraRoles !== undefined) {
+      const GRANTABLE = ['EMPLOYEE', 'MANAGER', 'HR_HEAD'];
+      const cleaned = [
+        ...new Set(
+          (Array.isArray(dto.extraRoles) ? dto.extraRoles : []).filter(
+            (r) => GRANTABLE.includes(r) && r !== employee.role,
+          ),
+        ),
+      ];
+      (restDto as any).extraRoles = cleaned;
+      // keep the DTO value from leaking into the payload unvalidated
+      delete (dto as any).extraRoles;
+    }
+    if (dto.reportingManagerIds !== undefined) {
+      // removed from restDto — written through the join table below
+      delete (dto as any).reportingManagerIds;
     }
     // v3.38.0 SECURITY — relation references must belong to this company:
     // a crafted departmentId/manager/designation previously pointed at
@@ -965,6 +1030,37 @@ export class EmployeeService {
       if (!mgr) {
         throw new BadRequestException('Selected reporting manager does not exist in your organisation.');
       }
+    }
+    // v3.40.0 — multiple reporting managers: validate the whole set in this
+    // company, forbid self-reporting, and mirror the PRIMARY (first) manager
+    // into the legacy reportingManagerId column.
+    let managerIdsToSync: string[] | undefined;
+    if ((dto as any).reportingManagerIds !== undefined) {
+      const ids = [
+        ...new Set(
+          ((dto as any).reportingManagerIds as string[]).filter(
+            (v) => typeof v === 'string' && v.trim(),
+          ),
+        ),
+      ];
+      if (ids.includes(employeeId)) {
+        throw new BadRequestException(
+          'An employee cannot report to themselves.',
+        );
+      }
+      if (ids.length > 0) {
+        const valid = await this.prisma.employee.findMany({
+          where: { id: { in: ids }, companyId },
+          select: { id: true },
+        });
+        if (valid.length !== ids.length) {
+          throw new BadRequestException(
+            'One or more selected reporting managers do not exist in your organisation.',
+          );
+        }
+      }
+      managerIdsToSync = ids;
+      (restDto as any).reportingManagerId = ids[0] ?? null;
     }
     if ((dto as any).designationId) {
       const desig = await this.prisma.designation.findFirst({
@@ -1033,8 +1129,41 @@ export class EmployeeService {
         uanNumber: true,
         departmentId: true,
         isFieldStaff: true,
+        // v3.40.0 — multiple roles
+        extraRoles: true,
       },
     });
+
+    // v3.40.0 — write the reporting-manager SET (replace-all): the first id
+    // is primary (mirrored into reportingManagerId). A legacy single
+    // reportingManagerId update keeps the join table in sync instead.
+    if (managerIdsToSync !== undefined) {
+      await this.prisma.employeeReportingManager.deleteMany({
+        where: { employeeId },
+      });
+      if (managerIdsToSync.length > 0) {
+        await this.prisma.employeeReportingManager.createMany({
+          data: managerIdsToSync.map((mgrId, i) => ({
+            employeeId,
+            managerId: mgrId,
+            isPrimary: i === 0,
+          })),
+        });
+      }
+    } else if (dto.reportingManagerId !== undefined) {
+      await this.prisma.employeeReportingManager.deleteMany({
+        where: { employeeId },
+      });
+      if (dto.reportingManagerId) {
+        await this.prisma.employeeReportingManager.create({
+          data: {
+            employeeId,
+            managerId: dto.reportingManagerId,
+            isPrimary: true,
+          },
+        });
+      }
+    }
 
     // v3.25.0 — audit trail for DOJ changes (statutory field)
     if (
@@ -1150,6 +1279,19 @@ export class EmployeeService {
       },
     );
 
+    // v3.40.0 — echo the full manager set (with names) when it was changed
+    if (managerIdsToSync !== undefined || dto.reportingManagerId !== undefined) {
+      const links = await this.prisma.employeeReportingManager.findMany({
+        where: { employeeId },
+        orderBy: { createdAt: 'asc' },
+        include: {
+          manager: {
+            select: { id: true, firstName: true, lastName: true, role: true },
+          },
+        },
+      });
+      return { ...updated, reportingManagerLinks: links };
+    }
     return updated;
   }
 
@@ -1555,14 +1697,14 @@ export class EmployeeService {
   private assertCanManageEmployee(
     employeeId: string,
     actorId?: string,
-    actorRole?: string,
+    actorRole?: string | string[],
   ) {
     if (actorId === employeeId) return; // self-service
-    const privileged =
-      actorRole === 'SUPER_ADMIN' ||
-      actorRole === 'OWNER' ||
-      actorRole === 'HR_HEAD' ||
-      actorRole === 'MANAGER';
+    // v3.40.0 — actorRole may be the effectiveRoles union (multiple roles)
+    const roles = Array.isArray(actorRole) ? actorRole : [actorRole];
+    const privileged = roles.some((r) =>
+      ['SUPER_ADMIN', 'OWNER', 'HR_HEAD', 'MANAGER'].includes(r || ''),
+    );
     if (!privileged) {
       throw new ForbiddenException(
         'You can only manage your own profile sections.',
@@ -1652,13 +1794,15 @@ export class EmployeeService {
     employeeId: string,
     companyId: string,
     data: { exitDate: Date; reason: string; notes?: string },
-    actorRole?: string,
+    actorRole?: string | string[],
   ) {
     await this.assertEmployeeInCompany(employeeId, companyId);
     // v3.38.0 — terminating an employee is HR/Admin-only and never
     // self-service; previously ANY authenticated user of ANY tenant could
     // force-mark a foreign employee RESIGNED and disable their login.
-    if (!['SUPER_ADMIN', 'OWNER', 'HR_HEAD'].includes(actorRole || '')) {
+    // v3.40.0 — accepts the effectiveRoles union (multiple roles).
+    const actorRoles = Array.isArray(actorRole) ? actorRole : [actorRole];
+    if (!actorRoles.some((r) => ['SUPER_ADMIN', 'OWNER', 'HR_HEAD'].includes(r || ''))) {
       throw new ForbiddenException(
         'Only HR/Admins can process an employee exit.',
       );
@@ -1704,6 +1848,15 @@ export class EmployeeService {
         designation: true,
         department: true,
         reportingManager: true,
+        // v3.40.0 — multiple roles + the full reporting-manager set
+        reportingManagerLinks: {
+          orderBy: { createdAt: 'asc' },
+          include: {
+            manager: {
+              select: { id: true, firstName: true, lastName: true, role: true },
+            },
+          },
+        },
         statutoryProfiles: {
           include: {
             establishment: true,
@@ -1791,9 +1944,44 @@ export class EmployeeService {
       ),
     };
 
+    // v3.40.1 — salary summary (CTC / gross / net) computed straight off
+    // the active salary structure so the UI never re-derives it.
+    const s = (decrypted as any).salaryStructure as any;
+    let salarySummary: {
+      monthlyGross: number;
+      monthlyDeductions: number;
+      monthlyNet: number;
+      annualCtc: number;
+    } | null = null;
+    if (s) {
+      const gross =
+        (Number(s.basicSalary) || 0) +
+        (Number(s.dearnessAllowance) || 0) +
+        (Number(s.hra) || 0) +
+        (Number(s.otherAllowances) || 0) +
+        (Number(s.conveyanceAllowance) || 0) +
+        (Number(s.medicalAllowance) || 0) +
+        (Number(s.specialAllowance) || 0);
+      const deductions =
+        (Number(s.employeePf) || Number(s.pfContribution) || 0) +
+        (Number(s.esicEmployee) || 0) +
+        (Number(s.professionalTax) || 0) +
+        (Number(s.taxDeduction) || 0) +
+        (Number(s.loanDeduction) || 0);
+      salarySummary = {
+        monthlyGross: gross,
+        monthlyDeductions: deductions,
+        monthlyNet: gross - deductions,
+        // employer PF/ESIC are employer COSTS on top of gross (same
+        // convention as payroll's impliedAnnualCtc)
+        annualCtc: (gross + (Number(s.pfContribution) || 0) + (Number(s.esicEmployer) || 0)) * 12,
+      };
+    }
+
     return {
       ...decrypted,
       employmentProfile,
+      ...(salarySummary ? { salarySummary } : {}),
       uanNumber: decrypted.uanNumber || activeStat?.epfoUan || null,
       esicIpNumber: activeStat?.esicIpNumber || null,
       establishmentId: activeStat?.establishmentId || null,
@@ -1951,14 +2139,33 @@ export class EmployeeService {
         email: true,
         phone: true,
         role: true,
+        extraRoles: true,
         profilePhoto: true,
         employeeCode: true,
         reportingManagerId: true,
-        department: { select: { id: true, name: true } },
+        departmentId: true,
+        branchId: true,
+        department: { select: { id: true, name: true, headId: true } },
         designation: { select: { id: true, name: true, color: true } },
+        // v3.40.1 — the FULL reporting-manager set (primary + additional)
+        reportingManagerLinks: {
+          orderBy: { createdAt: 'asc' },
+          select: { managerId: true, isPrimary: true },
+        },
       },
       orderBy: { createdAt: 'asc' },
     });
+
+    // v3.40.1 — branch heads power the branch-wise reporting fallback.
+    const branches = await this.prisma.branch.findMany({
+      where: { companyId, headEmployeeId: { not: null } },
+      select: { id: true, headEmployeeId: true },
+    });
+    const branchHeadByBranch = new Map(
+      branches
+        .filter((b) => b.headEmployeeId)
+        .map((b) => [b.id, b.headEmployeeId as string]),
+    );
 
     const empMap = new Map<string, any>();
     const childrenMap = new Map<string, string[]>();
@@ -1968,11 +2175,52 @@ export class EmployeeService {
       childrenMap.set(emp.id, []);
     });
 
+    // v3.40.1 — additional (secondary) reporting managers per employee.
+    const additionalManagersByEmp = new Map<string, any[]>();
+    employees.forEach((emp) => {
+      const links = (emp.reportingManagerLinks || []) as any[];
+      const extras = links
+        .filter((l) => !l.isPrimary && empMap.has(l.managerId) && l.managerId !== emp.id)
+        .map((l) => {
+          const m = empMap.get(l.managerId);
+          return {
+            id: m.id,
+            name: (m.firstName + ' ' + m.lastName).trim(),
+            photo: m.profilePhoto,
+          };
+        });
+      if (extras.length > 0) additionalManagersByEmp.set(emp.id, extras);
+    });
+
+    // v3.40.1 — effective parent: explicit primary manager → department
+    // head (default reporting manager for the department) → branch head.
+    // Department/branch heads anchor the hierarchy so every member appears
+    // under a real supervisor instead of floating as a root.
+    const effectiveParentOf = (emp: any): string | null => {
+      if (emp.reportingManagerId && empMap.has(emp.reportingManagerId) && emp.reportingManagerId !== emp.id) {
+        return emp.reportingManagerId;
+      }
+      if (emp.department?.headId && empMap.has(emp.department.headId) && emp.department.headId !== emp.id) {
+        return emp.department.headId;
+      }
+      const bh = emp.branchId ? branchHeadByBranch.get(emp.branchId) : null;
+      if (bh && empMap.has(bh) && bh !== emp.id) return bh;
+      return null;
+    };
+
+    const deptHeadByDept = new Map<string, string>();
+    employees.forEach((emp) => {
+      if (emp.department?.headId) deptHeadByDept.set(emp.department.id, emp.department.headId);
+    });
+    const branchesHeadByBranch = new Map<string, string>();
+    branchHeadByBranch.forEach((head, bid) => branchesHeadByBranch.set(bid, head));
+
     const rootIds: string[] = [];
 
     employees.forEach((emp) => {
-      if (emp.reportingManagerId && empMap.has(emp.reportingManagerId)) {
-        childrenMap.get(emp.reportingManagerId)!.push(emp.id);
+      const parent = effectiveParentOf(emp);
+      if (parent) {
+        childrenMap.get(parent)!.push(emp.id);
       } else {
         rootIds.push(emp.id);
       }
@@ -1993,6 +2241,16 @@ export class EmployeeService {
         name: (emp.firstName + ' ' + emp.lastName).trim(),
         email: emp.email,
         role: emp.role,
+        // v3.40.1 — multiple roles + hierarchy badges
+        extraRoles: emp.extraRoles || [],
+        isDepartmentHead: !!(
+          emp.department?.headId && emp.department.headId === emp.id
+        ),
+        isBranchHead: !!(
+          emp.branchId &&
+          branchesHeadByBranch.get(emp.branchId) === emp.id
+        ),
+        additionalManagers: additionalManagersByEmp.get(emp.id) || [],
         profilePhoto: emp.profilePhoto,
         department: emp.department?.name || null,
         designation: emp.designation?.name || null,
@@ -2170,7 +2428,7 @@ export class EmployeeService {
     companyId: string,
     employees: BulkImportEmployeeRowDto[],
     actorId?: string,
-    options?: { salaryBasis?: string },
+    options?: { salaryBasis?: string; salaryTemplateId?: string },
   ) {
     if (!employees || employees.length === 0) {
       return {
@@ -2190,6 +2448,21 @@ export class EmployeeService {
     for (const row of employees) {
       if (row.email?.trim()) {
         await this.limits.assertEmailAllowedForOrg(companyId, row.email.trim());
+      }
+    }
+
+    // v3.39.0 — optional salary-template mapping: resolve the template ONCE
+    // (request-level salaryTemplateId) so every row's salary is mapped
+    // through it; a bad id fails the whole import with a clear message.
+    let salaryTemplate: any = null;
+    if (options?.salaryTemplateId?.trim()) {
+      salaryTemplate = await this.prisma.salaryTemplate.findFirst({
+        where: { id: options.salaryTemplateId.trim(), companyId },
+      });
+      if (!salaryTemplate) {
+        throw new BadRequestException(
+          'Salary template not found in this company.',
+        );
       }
     }
 
@@ -2563,38 +2836,185 @@ export class EmployeeService {
           }
         }
 
-        // v3.23.0 — salary import: the quoted figure becomes a full
-        // SalaryStructure using the Register-of-Wages component split
-        // (Basic 50% · DA 20% · HRA 10% · Other remainder · PF/PT statutory).
+        // v3.39.0 — salary import with optional salary-template mapping.
+        //  • A request-level salaryTemplateId maps each row's CTC through the
+        //    template: Basic/HRA/DA % of CTC, employer PF % of Basic, fixed
+        //    (or % of CTC) conveyance / medical / professional tax, and the
+        //    template's custom components; special allowance absorbs the
+        //    remainder so the components sum to the CTC.
+        //  • Explicit component columns in the file (Monthly Basic/HRA/DA/
+        //    Conveyance/Medical/Special, PF Employer, Prof. Tax, TDS)
+        //    override the computed values component-by-component.
+        //  • Without a template the quoted figure keeps the v3.23
+        //    Register-of-Wages split (Basic 50% · DA 20% · HRA 10% ·
+        //    Other remainder · PF/PT statutory), still honoring overrides.
         const importBasis = (
           row.salaryBasis?.trim()?.toUpperCase() ||
           options?.salaryBasis?.toUpperCase() ||
           'GROSS'
         ) as 'GROSS' | 'BASIC' | 'CTC_ANNUAL' | 'NONE';
         const rawSalary = row.salary?.trim();
-        if (rawSalary && importBasis !== 'NONE') {
-          const amount = Number(rawSalary.replace(/[₹,\s]/g, ''));
-          if (!isNaN(amount) && amount > 0) {
-            try {
-              const components = deriveSalaryComponents(amount, importBasis);
+        const parseAmount = (v?: string | null): number => {
+          if (!v || !v.trim()) return 0;
+          const n = Number(v.replace(/[₹,\s]/g, ''));
+          return isNaN(n) || n <= 0 ? 0 : n;
+        };
+        const colCtc = parseAmount(row.ctcAnnual);
+        const colBasic = parseAmount(row.monthlyBasic);
+        const colHra = parseAmount(row.monthlyHra);
+        const colDa = parseAmount(row.monthlyDa);
+        const colConveyance = parseAmount(row.monthlyConveyance);
+        const colMedical = parseAmount(row.monthlyMedical);
+        const colSpecial = parseAmount(row.monthlySpecial);
+        const colPfEmployer = parseAmount(row.pfEmployerMonthly);
+        const colProfTax = parseAmount(row.professionalTaxMonthly);
+        const colTds = parseAmount(row.tdsMonthly);
+        // v3.40.1 — statutory + deduction lines (branch-wise workbook)
+        const colPfEmployee = parseAmount(row.pfEmployeeMonthly);
+        const colEsicEmployee = parseAmount(row.esicEmployeeMonthly);
+        const colEsicEmployer = parseAmount(row.esicEmployerMonthly);
+        const colLoan = parseAmount(row.loanDeductionMonthly);
+        const hasComponentCols =
+          colBasic > 0 ||
+          colHra > 0 ||
+          colDa > 0 ||
+          colConveyance > 0 ||
+          colMedical > 0 ||
+          colSpecial > 0 ||
+          colPfEmployer > 0 ||
+          colProfTax > 0 ||
+          colTds > 0 ||
+          colPfEmployee > 0 ||
+          colEsicEmployee > 0 ||
+          colEsicEmployer > 0 ||
+          colLoan > 0;
+        if (
+          importBasis !== 'NONE' &&
+          (rawSalary || colCtc > 0 || hasComponentCols)
+        ) {
+          try {
+            let components: any = null;
+            let salaryNote = '';
+            const quoted = parseAmount(rawSalary);
+            if (salaryTemplate) {
+              // Annual CTC source: the CTC column wins, else the quoted
+              // figure annualized (a monthly GROSS/BASIC quote is treated
+              // as the monthly CTC for template math).
+              const annualCtc =
+                colCtc > 0
+                  ? colCtc
+                  : quoted > 0
+                    ? (importBasis === 'CTC_ANNUAL' ? quoted : quoted * 12)
+                    : 0;
+              if (annualCtc > 0) {
+                components = buildStructureFromSalaryTemplate(
+                  salaryTemplate,
+                  annualCtc,
+                );
+                salaryNote = `template "${salaryTemplate.name}"`;
+              } else if (hasComponentCols) {
+                // No CTC in the row — build the structure from the explicit
+                // monthly components only; employer PF falls back to the
+                // template's PF % of the provided basic when not mapped.
+                components = {
+                  basicSalary: Math.round(colBasic),
+                  dearnessAllowance: Math.round(colDa),
+                  hra: Math.round(colHra),
+                  otherAllowances: 0,
+                  conveyanceAllowance: Math.round(colConveyance),
+                  medicalAllowance: Math.round(colMedical),
+                  specialAllowance: Math.round(colSpecial),
+                  pfContribution: Math.round(
+                    colPfEmployer > 0
+                      ? colPfEmployer
+                      : colBasic > 0
+                        ? colBasic *
+                          ((Number(salaryTemplate.pfPercentOfBasic) || 0) /
+                            100)
+                        : 0,
+                  ),
+                  taxDeduction: Math.round(colTds),
+                  professionalTax: Math.round(colProfTax),
+                  customComponents: null,
+                };
+                salaryNote = `template "${salaryTemplate.name}" (component columns, no CTC)`;
+              }
+            } else if (quoted > 0) {
+              components = deriveSalaryComponents(quoted, importBasis);
+            }
+            if (components) {
+              // Explicit component columns override the computed values
+              if (colBasic > 0) components.basicSalary = Math.round(colBasic);
+              if (colHra > 0) components.hra = Math.round(colHra);
+              if (colDa > 0)
+                components.dearnessAllowance = Math.round(colDa);
+              if (colConveyance > 0)
+                components.conveyanceAllowance = Math.round(colConveyance);
+              if (colMedical > 0)
+                components.medicalAllowance = Math.round(colMedical);
+              if (colSpecial > 0)
+                components.specialAllowance = Math.round(colSpecial);
+              if (colPfEmployer > 0)
+                components.pfContribution = Math.round(colPfEmployer);
+              if (colProfTax > 0)
+                components.professionalTax = Math.round(colProfTax);
+              if (colTds > 0) components.taxDeduction = Math.round(colTds);
+              // v3.40.1 — ESIC / employee PF / loan travel onto the
+              // structure so gross → net matches the source workbook.
+              components.employeePf =
+                colPfEmployee > 0
+                  ? Math.round(colPfEmployee)
+                  : components.employeePf || 0;
+              components.esicEmployee =
+                colEsicEmployee > 0
+                  ? Math.round(colEsicEmployee)
+                  : components.esicEmployee || 0;
+              components.esicEmployer =
+                colEsicEmployer > 0
+                  ? Math.round(colEsicEmployer)
+                  : components.esicEmployer || 0;
+              components.loanDeduction =
+                colLoan > 0
+                  ? Math.round(colLoan)
+                  : components.loanDeduction || 0;
               await this.prisma.salaryStructure.create({
                 data: {
                   employeeId: createdEmp.id,
                   effectiveDate: joiningDate ?? new Date(),
-                  ...components,
+                  basicSalary: components.basicSalary ?? 0,
+                  dearnessAllowance: components.dearnessAllowance ?? 0,
+                  hra: components.hra ?? 0,
+                  otherAllowances: components.otherAllowances ?? 0,
+                  conveyanceAllowance: components.conveyanceAllowance ?? 0,
+                  medicalAllowance: components.medicalAllowance ?? 0,
+                  specialAllowance: components.specialAllowance ?? 0,
+                  pfContribution: components.pfContribution ?? 0,
+                  // v3.40.1 — statutory + loan deduction lines
+                  employeePf: components.employeePf ?? 0,
+                  esicEmployee: components.esicEmployee ?? 0,
+                  esicEmployer: components.esicEmployer ?? 0,
+                  loanDeduction: components.loanDeduction ?? 0,
+                  taxDeduction: components.taxDeduction ?? 0,
+                  professionalTax: components.professionalTax ?? 0,
+                  ...(components.customComponents
+                    ? {
+                        customComponents:
+                          components.customComponents as any,
+                      }
+                    : {}),
                 },
               });
               rowWarnings.push(
-                `Salary ₹${amount.toLocaleString('en-IN')} imported as ${importBasis} → Basic ₹${components.basicSalary.toLocaleString('en-IN')} · DA ₹${components.dearnessAllowance.toLocaleString('en-IN')} · HRA ₹${components.hra.toLocaleString('en-IN')} · PF ₹${components.pfContribution.toLocaleString('en-IN')}/mo`,
+                `Salary mapped${salaryNote ? ` via ${salaryNote}` : ` as ${importBasis}`} → Basic ₹${Number(components.basicSalary || 0).toLocaleString('en-IN')} · DA ₹${Number(components.dearnessAllowance || 0).toLocaleString('en-IN')} · HRA ₹${Number(components.hra || 0).toLocaleString('en-IN')} · PF (employer) ₹${Number(components.pfContribution || 0).toLocaleString('en-IN')}/mo`,
               );
-            } catch (salErr: any) {
-              console.error('Salary structure creation failed on import:', salErr);
-              rowWarnings.push(
-                'Salary could not be saved as a structure — assign one from the employees page',
-              );
+            } else if (rawSalary) {
+              rowWarnings.push(`Salary '${rawSalary}' not recognised — skipped`);
             }
-          } else {
-            rowWarnings.push(`Salary '${rawSalary}' not recognised — skipped`);
+          } catch (salErr: any) {
+            console.error('Salary structure creation failed on import:', salErr);
+            rowWarnings.push(
+              'Salary could not be saved as a structure — assign one from the employees page',
+            );
           }
         }
 
@@ -2695,6 +3115,193 @@ export class EmployeeService {
       importedCount: imported.length,
       skippedCount: skipped.length,
       imported,
+      skipped,
+    };
+  }
+
+  // v3.39.0 — bulk deactivation from the employees directory multi-select.
+  // Mirrors the single-exit protections: HR/Admin only, never self-service,
+  // and the company Owner can only be deactivated by an Owner or Super
+  // Admin. Deactivation is REVERSIBLE (isActive = false on the Employee and
+  // the unified login User) — employment history, salary structures and
+  // payroll records are kept, and every decision lands in the audit log.
+  // v3.40.1 — bulk "assign a department" from the directory multi-select.
+  // Employees are MOVED into the department (reassignment), owners are
+  // protected, and every decision lands in the audit log. An empty
+  // departmentId clears the assignment.
+  async bulkAssignDepartment(
+    companyId: string,
+    employeeIds: string[],
+    departmentId: string | null,
+    actorId?: string,
+    actorRole?: string | string[],
+  ) {
+    if (!Array.isArray(employeeIds) || employeeIds.length === 0) {
+      throw new BadRequestException('No employees selected.');
+    }
+    const actorRoles = Array.isArray(actorRole) ? actorRole : [actorRole];
+    if (!actorRoles.some((r) => ['SUPER_ADMIN', 'OWNER', 'HR_HEAD'].includes(r || ''))) {
+      throw new ForbiddenException(
+        'Only HR/Admins can reassign departments.',
+      );
+    }
+
+    let departmentName: string | null = null;
+    if (departmentId) {
+      const dept = await this.prisma.department.findFirst({
+        where: { id: departmentId, companyId },
+        select: { id: true, name: true },
+      });
+      if (!dept) {
+        throw new BadRequestException(
+          'Selected department does not exist in your organisation.',
+        );
+      }
+      departmentName = dept.name;
+    }
+
+    const uniqueIds = [...new Set(employeeIds.filter(Boolean))];
+    const targets = await this.prisma.employee.findMany({
+      where: { id: { in: uniqueIds }, companyId },
+      select: { id: true, firstName: true, lastName: true, role: true },
+    });
+    const byId = new Map(targets.map((e) => [e.id, e]));
+
+    const skipped: { id: string; name: string; reason: string }[] = [];
+    const assignable: string[] = [];
+    for (const id of uniqueIds) {
+      const emp = byId.get(id);
+      if (!emp) {
+        skipped.push({ id, name: '', reason: 'Not found in this company' });
+        continue;
+      }
+      const name = `${emp.firstName} ${emp.lastName}`.trim();
+      if (emp.role === 'OWNER' && !actorRoles.some((r) => ['SUPER_ADMIN', 'OWNER'].includes(r || ''))) {
+        skipped.push({
+          id,
+          name,
+          reason: 'The workspace Owner can only be reassigned by an Owner or Super Admin',
+        });
+        continue;
+      }
+      assignable.push(id);
+    }
+
+    if (assignable.length > 0) {
+      await this.prisma.employee.updateMany({
+        where: { id: { in: assignable }, companyId },
+        data: { departmentId: departmentId || null },
+      });
+      await this.auditService.logAction(
+        companyId,
+        actorId || null,
+        'UPDATE',
+        'Employee',
+        'bulk',
+        { bulkAssignDepartment: { count: assignable.length, from: null } },
+        {
+          bulkAssignDepartment: {
+            count: assignable.length,
+            departmentId: departmentId || null,
+            departmentName,
+          },
+        },
+      );
+    }
+
+    return {
+      requestedCount: uniqueIds.length,
+      assignedCount: assignable.length,
+      departmentId: departmentId || null,
+      departmentName,
+      skipped,
+    };
+  }
+
+  async bulkDeactivateEmployees(
+    companyId: string,
+    employeeIds: string[],
+    actorId?: string,
+    actorRole?: string | string[],
+  ) {
+    if (!Array.isArray(employeeIds) || employeeIds.length === 0) {
+      throw new BadRequestException('No employees selected.');
+    }
+    // v3.40.0 — accepts the effectiveRoles union (multiple roles).
+    const actorRoles = Array.isArray(actorRole) ? actorRole : [actorRole];
+    if (!actorRoles.some((r) => ['SUPER_ADMIN', 'OWNER', 'HR_HEAD'].includes(r || ''))) {
+      throw new ForbiddenException(
+        'Only HR/Admins can deactivate employees.',
+      );
+    }
+
+    const targets = await this.prisma.employee.findMany({
+      where: { id: { in: employeeIds }, companyId },
+      select: { id: true, firstName: true, lastName: true, role: true, isActive: true },
+    });
+    const byId = new Map(targets.map((t) => [t.id, t]));
+
+    const toDeactivate: string[] = [];
+    const skipped: Array<{ id: string; name: string; reason: string }> = [];
+    for (const id of employeeIds) {
+      const emp = byId.get(id);
+      if (!emp) {
+        skipped.push({ id, name: '', reason: 'Not found in this company' });
+        continue;
+      }
+      const name = `${emp.firstName} ${emp.lastName}`.trim();
+      if (actorId && id === actorId) {
+        skipped.push({ id, name, reason: 'You cannot deactivate your own account' });
+        continue;
+      }
+      if (
+        emp.role === 'OWNER' &&
+        !actorRoles.some((r) => ['SUPER_ADMIN', 'OWNER'].includes(r || ''))
+      ) {
+        skipped.push({
+          id,
+          name,
+          reason: 'Only an Owner or Super Admin can deactivate the company Owner',
+        });
+        continue;
+      }
+      if (!emp.isActive) {
+        skipped.push({ id, name, reason: 'Already deactivated' });
+        continue;
+      }
+      toDeactivate.push(id);
+    }
+
+    let deactivatedCount = 0;
+    for (const id of toDeactivate) {
+      const emp = byId.get(id)!;
+      const name = `${emp.firstName} ${emp.lastName}`.trim();
+      await this.prisma.$transaction([
+        this.prisma.employee.update({
+          where: { id },
+          data: { isActive: false },
+        }),
+        this.prisma.user.updateMany({
+          where: { employeeId: id },
+          data: { isActive: false },
+        }),
+      ]);
+      await this.auditService.logAction(
+        companyId,
+        actorId || null,
+        'UPDATE',
+        'Employee',
+        id,
+        null,
+        { action: 'BULK_DEACTIVATE', employeeName: name },
+      );
+      deactivatedCount += 1;
+    }
+
+    return {
+      success: true,
+      requestedCount: employeeIds.length,
+      deactivatedCount,
       skipped,
     };
   }

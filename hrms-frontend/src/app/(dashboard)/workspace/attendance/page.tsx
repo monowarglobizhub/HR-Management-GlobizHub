@@ -1318,6 +1318,14 @@ export default function AttendanceHubPage() {
                             {/* Punch Out */}
                             <TableCell className="tabular-nums text-sm text-foreground">
                               {formatTime(record.checkOutTime)}
+                              {record.isEarlyLeave && record.earlyLeaveMinutes ? (
+                                <span
+                                  className="ml-1.5 whitespace-nowrap text-[10px] font-semibold text-rose-600"
+                                  title={`Clocked out ${record.earlyLeaveMinutes} min before shift end`}
+                                >
+                                  (-{record.earlyLeaveMinutes}m early)
+                                </span>
+                              ) : null}
                             </TableCell>
 
                             {/* v3.36.0 — exact punch location for field staff:

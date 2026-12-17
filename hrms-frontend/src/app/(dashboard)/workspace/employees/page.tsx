@@ -6,6 +6,7 @@ import { useBranchStore } from "@/store/useBranchStore";
 import { AddEmployeeModal } from "@/components/employees/AddEmployeeModal";
 import { BulkImportEmployeesModal } from "@/components/employees/BulkImportEmployeesModal";
 import { BulkAssignTemplateDialog } from "@/components/payroll/BulkAssignTemplateDialog";
+import { BulkAssignDepartmentDialog } from "@/components/employees/BulkAssignDepartmentDialog";
 import { useEffect, useState, useCallback, useMemo } from "react";
 import { useSearchParams } from "next/navigation";
 import { useQuery } from "@tanstack/react-query";
@@ -34,6 +35,7 @@ import {
   Network,
   Briefcase,
   Download,
+  UserX,
   X
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -125,6 +127,10 @@ function EmployeeDirectoryPageInner() {
   // Bulk actions (CEO req, Dec 2026): row multi-select + bulk bar
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [isBulkAssignOpen, setIsBulkAssignOpen] = useState(false);
+  // v3.40.1 — bulk "assign a department" dialog
+  const [isBulkDeptOpen, setIsBulkDeptOpen] = useState(false);
+  // v3.39.0 — bulk deactivation in flight (POST /employees/bulk-deactivate)
+  const [isBulkDeactivating, setIsBulkDeactivating] = useState(false);
   // v3.22: company-wide Excel/CSV/PDF export in flight (shared by the export buttons)
   const [isExportingExcel, setIsExportingExcel] = useState(false);
 
@@ -445,6 +451,45 @@ function EmployeeDirectoryPageInner() {
       return next;
     });
   };
+
+  // --- Bulk deactivation (v3.39.0): POST /employees/bulk-deactivate ---
+  // Disables the selected employees' logins (Employee + unified User),
+  // keeping employment history, salary structures and payroll records — a
+  // reversible alternative to the exit flow. The backend refuses self-
+  // deactivation and Owner targets with a per-item reason; the summary is
+  // surfaced after the call and the directory refreshes.
+  async function handleBulkDeactivate() {
+    const count = selectedIds.size;
+    const confirmed = window.confirm(
+      `Deactivate ${count} selected employee${count === 1 ? "" : "s"}?\n\n` +
+        "Their login access is disabled immediately. Employment history, salary structures and payroll records are kept, and every decision is recorded in the audit log.",
+    );
+    if (!confirmed) return;
+    setIsBulkDeactivating(true);
+    try {
+      const result = await employeesApi.bulkDeactivate([...selectedIds]);
+      fetchEmployees();
+      setSelectedIds(new Set());
+      const skipped: Array<{ id: string; name: string; reason: string }> =
+        result?.skipped ?? [];
+      const skippedMsg = skipped.length
+        ? `\n\nSkipped:\n${skipped
+            .map((s) => `• ${s.name || s.id}: ${s.reason}`)
+            .join("\n")}`
+        : "";
+      alert(
+        `${result?.deactivatedCount ?? 0} employee${(result?.deactivatedCount ?? 0) === 1 ? "" : "s"} deactivated.${skippedMsg}`,
+      );
+    } catch (error: any) {
+      console.error("Bulk deactivation failed:", error);
+      alert(
+        error?.response?.data?.message ||
+          "Failed to deactivate the selected employees",
+      );
+    } finally {
+      setIsBulkDeactivating(false);
+    }
+  }
 
   // --- Export Selected (CSV): name / code / dept / DOJ / salary fields ---
   // Exports every selected employee (in directory order), even if a filter
@@ -939,10 +984,31 @@ function EmployeeDirectoryPageInner() {
             </button>
           </div>
           <div className="flex flex-wrap items-center gap-2 sm:ml-auto">
+            {canManageEmployees && (
+              <button
+                className={`${btn.outline} text-destructive hover:bg-destructive/10`}
+                onClick={handleBulkDeactivate}
+                disabled={isBulkDeactivating}
+                title="Disable login access for every selected employee (reversible; keeps history, salary structures and payroll records)"
+              >
+                {isBulkDeactivating ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <UserX className="h-4 w-4" />
+                )}
+                {isBulkDeactivating ? "Deactivating..." : "Deactivate Selected"}
+              </button>
+            )}
             {canPayrollManage && (
               <button className={btn.primary} onClick={() => setIsBulkAssignOpen(true)}>
                 <Briefcase className="h-4 w-4" />
                 Assign Salary Template
+              </button>
+            )}
+            {canManageEmployees && (
+              <button className={btn.outline} onClick={() => setIsBulkDeptOpen(true)} title="Move every selected employee into one department">
+                <Building className="h-4 w-4" />
+                Assign Department
               </button>
             )}
             {canManageEmployees && (
@@ -1436,6 +1502,19 @@ function EmployeeDirectoryPageInner() {
       <BulkAssignTemplateDialog
         open={isBulkAssignOpen}
         onOpenChange={setIsBulkAssignOpen}
+        preselectedEmployeeIds={Array.from(selectedIds)}
+        onAssigned={(result) => {
+          if (result.assigned > 0) {
+            setSelectedIds(new Set());
+            fetchEmployees();
+          }
+        }}
+      />
+
+      {/* v3.40.1 — bulk "assign a department" dialog (multi-select moves) */}
+      <BulkAssignDepartmentDialog
+        open={isBulkDeptOpen}
+        onOpenChange={setIsBulkDeptOpen}
         preselectedEmployeeIds={Array.from(selectedIds)}
         onAssigned={(result) => {
           if (result.assigned > 0) {

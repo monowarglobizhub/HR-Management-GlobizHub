@@ -11,6 +11,7 @@ export interface Branch {
   latitude?: number | null;
   longitude?: number | null;
   allowedRadiusMeters?: number | null;
+  clockOutRadiusEnforced?: boolean | null;
   isHeadquarters?: boolean;
   headEmployeeId?: string | null;
   headEmployee?: { id: string; firstName: string; lastName: string; email: string } | null;
@@ -72,6 +73,7 @@ export const organizationApi = {
     latitude?: number | null;
     longitude?: number | null;
     allowedRadiusMeters?: number | null;
+    clockOutRadiusEnforced?: boolean | null;
     isHeadquarters?: boolean;
     headEmployeeId?: string | null;
     // v3.9.9: per-branch attendance network policy
@@ -97,6 +99,7 @@ export const organizationApi = {
       latitude?: number | null;
       longitude?: number | null;
       allowedRadiusMeters?: number | null;
+      clockOutRadiusEnforced?: boolean | null;
       isHeadquarters?: boolean;
       headEmployeeId?: string | null;
       wifiSsids?: string[];
@@ -127,8 +130,41 @@ export const organizationApi = {
   createDepartment: async (data: {
     name: string;
     branchId?: string;
+    // v3.40.1 - department head assigned directly on creation
+    headId?: string;
   }): Promise<Department> => {
     const res = await api.post("/organization/departments", data);
+    return res.data;
+  },
+  // v3.40.1 - rename / re-branch / set the department head after creation
+  updateDepartment: async (
+    id: string,
+    data: { name?: string; branchId?: string | null; headId?: string | null },
+  ): Promise<Department> => {
+    const res = await api.patch(`/organization/departments/${id}`, data);
+    return res.data;
+  },
+  // v3.40.1 - department-wise roster + add/remove
+  getDepartmentMembers: async (id: string): Promise<any[]> => {
+    const res = await api.get(`/organization/departments/${id}/employees`);
+    return res.data;
+  },
+  addDepartmentMembers: async (
+    id: string,
+    employeeIds: string[],
+  ): Promise<any> => {
+    const res = await api.post(`/organization/departments/${id}/employees`, {
+      employeeIds,
+    });
+    return res.data;
+  },
+  removeDepartmentMember: async (
+    id: string,
+    employeeId: string,
+  ): Promise<any> => {
+    const res = await api.delete(
+      `/organization/departments/${id}/employees/${employeeId}`,
+    );
     return res.data;
   },
   deleteDepartment: async (id: string): Promise<any> => {

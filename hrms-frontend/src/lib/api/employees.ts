@@ -38,6 +38,14 @@ export const employeesApi = {
     return res.data;
   },
 
+  // v3.39.0 — bulk deactivation from the directory multi-select. Disables
+  // the Employee + unified User login (reversible); the backend skips
+  // self-deactivation and Owner targets with a per-item reason.
+  bulkDeactivate: async (employeeIds: string[]) => {
+    const res = await api.post("/employees/bulk-deactivate", { employeeIds });
+    return res.data;
+  },
+
   invite: async (data: any) => {
     const res = await api.post("/employees/invite", data);
     return res.data;
@@ -147,6 +155,17 @@ export const employeesApi = {
     return res;
   },
 
+  // v3.40.1 - bulk "assign a department" from the directory multi-select
+  bulkAssignDepartment: async (
+    employeeIds: string[],
+    departmentId: string | null,
+  ) => {
+    const res = await api.post(`/employees/bulk-assign-department`, {
+      employeeIds,
+      departmentId,
+    });
+    return res.data;
+  },
   resendInvite: async (employeeId: string) => {
     const res = await api.post(`/employees/${employeeId}/resend-invite`);
     return res.data;

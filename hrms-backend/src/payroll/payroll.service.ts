@@ -28,6 +28,7 @@ import {
 } from './statutory-compliance/common/statutory-wage.engine';
 import { BonusType, Prisma } from '../../generated/prisma/client';
 import { calculateTds } from './tax/tds-calculator.util';
+import { buildStructureFromSalaryTemplate } from '../common/salary-components.util';
 import { Form16GeneratorService } from './tax/form16-generator.service';
 import { PayrollJvService } from './journal/payroll-jv.service';
 import { StatutoryCalculatorService } from './statutory-compliance/common/statutory-calculator.service';
@@ -2018,69 +2019,6 @@ export class PayrollService {
    * template record carries that percent (optional template field) and then
    * joins the fixed components, reducing the Special Allowance balance.
    */
-  private buildStructureFromSalaryTemplate(template: any, annualCtc: number) {
-    const monthlyCtc = annualCtc / 12;
-
-    const basic = monthlyCtc * ((Number(template.basicPercentOfCtc) || 0) / 100);
-    const hra = monthlyCtc * ((Number(template.hraPercentOfCtc) || 0) / 100);
-    const pf = basic * ((Number(template.pfPercentOfBasic) || 0) / 100);
-
-    const conveyance = template.isConveyancePercent
-      ? monthlyCtc * ((Number(template.conveyanceFixed) || 0) / 100)
-      : Number(template.conveyanceFixed) || 0;
-
-    const medical = template.isMedicalPercent
-      ? monthlyCtc * ((Number(template.medicalFixed) || 0) / 100)
-      : Number(template.medicalFixed) || 0;
-
-    const profTax = template.isProfTaxPercent
-      ? monthlyCtc * ((Number(template.profTaxFixed) || 0) / 100)
-      : Number(template.profTaxFixed) || 0;
-
-    const daPercent = Number((template as any).dearnessPercentOfCtc) || 0;
-    const dearnessAllowance = daPercent > 0 ? monthlyCtc * (daPercent / 100) : 0;
-
-    let customEarningsTotal = 0;
-    const calculatedCustom = (
-      Array.isArray(template.customComponents) ? template.customComponents : []
-    ).map((comp: any) => {
-      let calculatedValue = Number(comp.value) || 0;
-      if (comp.calculationType === 'PERCENT_OF_CTC') {
-        calculatedValue = monthlyCtc * (Number(comp.value) / 100);
-      } else if (comp.calculationType === 'PERCENT_OF_BASIC') {
-        calculatedValue = basic * (Number(comp.value) / 100);
-      }
-      calculatedValue = Math.round(calculatedValue);
-      if (comp.type === 'EARNING') {
-        customEarningsTotal += calculatedValue;
-      }
-      return { ...comp, value: calculatedValue };
-    });
-
-    const fixedComponents =
-      basic +
-      hra +
-      dearnessAllowance +
-      conveyance +
-      medical +
-      pf +
-      customEarningsTotal;
-    const special = monthlyCtc - fixedComponents;
-
-    return {
-      basicSalary: Math.round(basic),
-      dearnessAllowance: Math.round(dearnessAllowance),
-      hra: Math.round(hra),
-      conveyanceAllowance: Math.round(conveyance),
-      medicalAllowance: Math.round(medical),
-      specialAllowance: Math.round(special > 0 ? special : 0),
-      pfContribution: Math.round(pf),
-      taxDeduction: 0, // Defaults to 0, same as the single-assign flow
-      professionalTax: Math.round(profTax),
-      customComponents: calculatedCustom,
-    };
-  }
-
   async bulkAssignSalaryTemplate(
     companyId: string,
     dto: BulkAssignTemplateDto,
@@ -2180,7 +2118,7 @@ export class PayrollService {
     const assignments = validEmployees.map((e) => ({
       employeeId: e.id,
       annualCtc: ctcByEmployee.get(e.id)!,
-      components: this.buildStructureFromSalaryTemplate(
+      components: buildStructureFromSalaryTemplate(
         template,
         ctcByEmployee.get(e.id)!,
       ),
@@ -2291,7 +2229,7 @@ export class PayrollService {
         const impliedAnnualCtc = (gross + s.pfContribution) * 12;
         const close = (a: number, b: number) => Math.abs(a - b) <= 1;
         const matches = templates.filter((t: any) => {
-          const expected = this.buildStructureFromSalaryTemplate(
+          const expected = buildStructureFromSalaryTemplate(
             t,
             impliedAnnualCtc,
           );

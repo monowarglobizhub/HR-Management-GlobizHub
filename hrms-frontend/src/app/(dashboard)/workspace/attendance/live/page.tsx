@@ -197,6 +197,7 @@ export default function LiveAttendancePage() {
                           <span className={`inline-block rounded-full border px-2 py-0.5 text-[11px] font-semibold ${style}`}>
                             {STATUS_LABELS[r.status] || r.status}
                             {r.isLate && r.status !== "LATE" ? " · late" : ""}
+                            {r.isEarlyLeave ? " · early leave" : ""}
                           </span>
                         </td>
                       </tr>

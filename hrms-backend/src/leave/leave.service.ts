@@ -30,6 +30,70 @@ import { assertNotSelfApproval, requireRejectionReason } from '../common/approva
 
 @Injectable()
 export class LeaveService {
+
+  // v3.40.1 — hierarchy-aware manager scope. An employee sits "in this
+  // manager's line" when ANY of these hold:
+  //   a) the manager is their explicit reporting manager (primary or one of
+  //      the additional managers in EmployeeReportingManager),
+  //   b) the manager heads their department (default reporting manager for
+  //      members without an explicit one),
+  //   c) the manager heads their branch (top of the branch hierarchy).
+  // Every day-to-day manager-scoped leave view/approval uses this set.
+  private async managerScopeIds(
+    companyId: string,
+    managerId: string,
+  ): Promise<string[]> {
+    const members = await this.prisma.employee.findMany({
+      where: {
+        companyId,
+        OR: [
+          { reportingManagerId: managerId },
+          { reportingManagerLinks: { some: { managerId } } },
+          { department: { headId: managerId } },
+          { branch: { headEmployeeId: managerId } },
+        ],
+      },
+      select: { id: true },
+    });
+    return members.map((e) => e.id);
+  }
+
+  // v3.40.1 — approver resolution: explicit (primary) manager → additional
+  // managers → department head → branch head. Keeps leave requests flowing
+  // to a real human even when no explicit manager is assigned.
+  private async resolveLeaveApprover(applicant: {
+    id: string;
+    reportingManagerId?: string | null;
+    departmentId?: string | null;
+    branchId?: string | null;
+    department?: { branchId?: string | null } | null;
+  }): Promise<string | null> {
+    if (applicant.reportingManagerId) return applicant.reportingManagerId;
+    const additional = await this.prisma.employeeReportingManager.findFirst({
+      where: { employeeId: applicant.id },
+      orderBy: { createdAt: 'asc' },
+      select: { managerId: true },
+    });
+    if (additional?.managerId) return additional.managerId;
+    if (applicant.departmentId) {
+      const dept = await this.prisma.department.findUnique({
+        where: { id: applicant.departmentId },
+        select: { headId: true },
+      });
+      if (dept?.headId && dept.headId !== applicant.id) return dept.headId;
+    }
+    const branchId = applicant.branchId || applicant.department?.branchId;
+    if (branchId) {
+      const branch = await this.prisma.branch.findUnique({
+        where: { id: branchId },
+        select: { headEmployeeId: true },
+      });
+      if (branch?.headEmployeeId && branch.headEmployeeId !== applicant.id) {
+        return branch.headEmployeeId;
+      }
+    }
+    return null;
+  }
   constructor(
     private readonly prisma: PrismaService,
     private readonly auditService: AuditService,
@@ -579,14 +643,10 @@ export class LeaveService {
         department: { select: { branchId: true } },
       },
     });
-    if (applicant?.reportingManagerId) {
-      approverId = applicant.reportingManagerId;
-    } else if (applicant?.department?.branchId) {
-      const branch = await this.prisma.branch.findUnique({
-        where: { id: applicant.department.branchId },
-        select: { headEmployeeId: true },
-      });
-      approverId = branch?.headEmployeeId || null;
+    if (applicant) {
+      // v3.40.1 — full fallback chain (manager → additional managers →
+      // department head → branch head) instead of manager-or-branch only.
+      approverId = await this.resolveLeaveApprover(applicant);
     }
 
     // v3.30.0 — resolve the configurable approval chain (scoped branch /
@@ -1182,12 +1242,9 @@ export class LeaveService {
     let filter: any = { companyId, status: LeaveStatus.PENDING };
 
     if (!isAdminOrHR) {
-      // Find employees reporting to this manager
-      const directReports = await this.prisma.employee.findMany({
-        where: { companyId, reportingManagerId: user.sub },
-        select: { id: true },
-      });
-      const reportIds = directReports.map((e) => e.id);
+      // v3.40.1 — hierarchy-aware: explicit + additional managers, dept
+      // head and branch head all see their line's requests.
+      const reportIds = await this.managerScopeIds(companyId, user.sub);
 
       const scopedIds = Array.from(
         new Set([...reportIds, ...branchEmployeeIds]),
@@ -1257,12 +1314,11 @@ export class LeaveService {
 
     let employeeScope: any = {};
     if (isManager && !isAdminOrHR) {
-      const directReports = await this.prisma.employee.findMany({
-        where: { companyId, reportingManagerId: user.sub },
-        select: { id: true },
-      });
+      // v3.40.1 — hierarchy-aware manager scope (see managerScopeIds).
       employeeScope = {
-        employeeId: { in: directReports.map((e) => e.id) },
+        employeeId: {
+          in: await this.managerScopeIds(companyId, user.sub),
+        },
       };
     }
 
@@ -1601,7 +1657,7 @@ export class LeaveService {
       where: {
         companyId,
         ...(isManager && !isAdminOrHR
-          ? { reportingManagerId: user.sub }
+          ? { id: { in: await this.managerScopeIds(companyId, user.sub) } }
           : {}),
       },
       select: {
@@ -1877,7 +1933,9 @@ export class LeaveService {
     const employees = await this.prisma.employee.findMany({
       where: {
         companyId,
-        ...(isManager && !isAdminOrHR ? { reportingManagerId: user.sub } : {}),
+        ...(isManager && !isAdminOrHR
+          ? { id: { in: await this.managerScopeIds(companyId, user.sub) } }
+          : {}),
         // v3.35.2 — direct branch assignment OR department-inherited branch
         // (one-sided `department: { branchId }` dropped employees whose
         // branch is set directly and emptied branch-scoped lists).

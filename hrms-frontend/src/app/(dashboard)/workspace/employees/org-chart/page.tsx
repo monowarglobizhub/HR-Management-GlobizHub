@@ -45,6 +45,11 @@ interface OrgNode {
   email: string | null;
   loginUsername?: string | null;
   role: string;
+  // v3.40.1 — multiple roles + hierarchy badges + secondary reporting lines
+  extraRoles?: string[];
+  isDepartmentHead?: boolean;
+  isBranchHead?: boolean;
+  additionalManagers?: { id: string; name: string; photo?: string | null }[];
   profilePhoto: string | null;
   department: string | null;
   designation: string | null;
@@ -785,6 +790,40 @@ function TreeNodeComponent({
             )}
           </div>
         </div>
+
+        {/* v3.40.1 — hierarchy badges: department head / branch head +
+            additional reporting managers + extra roles, straight from the
+            new multi-role & multi-manager model. */}
+        {(node.isDepartmentHead || node.isBranchHead || (node.extraRoles?.length ?? 0) > 0) && (
+          <div className="flex flex-wrap gap-1 mb-2">
+            {node.isDepartmentHead && (
+              <span className="text-[9px] font-bold uppercase tracking-wide px-1.5 py-0.5 rounded-md border bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 border-indigo-500/20" title="Head of their department — members without an explicit manager report here">
+                Dept Head
+              </span>
+            )}
+            {node.isBranchHead && (
+              <span className="text-[9px] font-bold uppercase tracking-wide px-1.5 py-0.5 rounded-md border bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/20" title="Head of their branch — top of the branch reporting line">
+                Branch Head
+              </span>
+            )}
+            {(node.extraRoles || []).map((r) => (
+              <span key={r} className="text-[9px] font-semibold px-1.5 py-0.5 rounded-md border bg-muted/60 text-muted-foreground border-border/60" title={`Additional role: ${r.replace("_", " ").toLowerCase()}`}>
+                + {r.replace("_", " ").toLowerCase()}
+              </span>
+            ))}
+          </div>
+        )}
+        {(node.additionalManagers?.length ?? 0) > 0 && (
+          <p className="text-[10px] text-muted-foreground/70 truncate flex items-center gap-1 mb-1" title={`Also reports to: ${node.additionalManagers!.map((m) => m.name).join(", ")}`}>
+            <GitBranch className="h-2.5 w-2.5 text-muted-foreground/50" />
+            <span>
+              Also reports to{" "}
+              <span className="font-medium text-muted-foreground">
+                {node.additionalManagers!.map((m) => m.name).join(", ")}
+              </span>
+            </span>
+          </p>
+        )}
 
         {/* Subordinates & Toggle Footer */}
         {hasChildren && (

@@ -30,6 +30,14 @@ import { Skeleton } from "@/components/ui/skeleton";
 
 export default function BranchesPage() {
   const queryClient = useQueryClient();
+
+  // v3.38.1 — per-branch clock-out policy: within geofence radius vs any location
+  const toggleClockOutRadius = (branch: any) =>
+    organizationApi
+      .updateBranch(branch.id, {
+        clockOutRadiusEnforced: branch.clockOutRadiusEnforced === false,
+      })
+      .then(() => queryClient.invalidateQueries({ queryKey: ["branches"] }));
   const [newName, setNewName] = useState("");
   const [newCity, setNewCity] = useState("");
   const [search, setSearch] = useState("");
@@ -177,6 +185,18 @@ export default function BranchesPage() {
                         Geofence radius: {branch.allowedRadiusMeters} m
                       </p>
                     )}
+                    <div className="mt-1.5">
+                      <Badge
+                        variant={branch.clockOutRadiusEnforced === false ? "secondary" : "default"}
+                        className="text-[10px] cursor-pointer"
+                        title="Click to switch this branch's clock-out policy"
+                        onClick={() => toggleClockOutRadius(branch)}
+                      >
+                        {branch.clockOutRadiusEnforced === false
+                          ? "Clock-out: any location"
+                          : "Clock-out: within radius"}
+                      </Badge>
+                    </div>
                   </div>
                 </div>
                 <Button

@@ -35,6 +35,17 @@ export class UpdateEmployeeDto {
   @IsString()
   reportingManagerId?: string;
 
+  // v3.40.0 — additional system roles granted on top of the primary role.
+  // Only EMPLOYEE / MANAGER / HR_HEAD are accepted (OWNER / SUPER_ADMIN can
+  // never be extras); owner-only assignment, same as the primary role.
+  extraRoles?: string[];
+
+  // v3.40.0 — the FULL reporting-manager set. The FIRST id is the primary
+  // manager and is mirrored into reportingManagerId; an empty array clears
+  // every manager. Legacy single reportingManagerId still works and syncs
+  // the join table.
+  reportingManagerIds?: string[];
+
   @IsOptional()
   @IsString()
   employeeCode?: string | null;
