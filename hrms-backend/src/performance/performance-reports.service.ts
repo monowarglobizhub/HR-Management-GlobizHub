@@ -170,7 +170,7 @@ export class PerformanceReportsService {
   async analytics(req: any, cycleId: string) {
     // v3.38.0 — company-wide scores are management data; any EMPLOYEE could
     // previously pull dept/branch analytics by id.
-    if (!['SUPER_ADMIN', 'OWNER', 'HR_HEAD', 'MANAGER'].includes(role)) {
+    if (!['SUPER_ADMIN', 'OWNER', 'HR_HEAD', 'MANAGER'].includes(req.user?.role)) {
       throw new ForbiddenException('Analytics are restricted to managers and admins.');
     }
 

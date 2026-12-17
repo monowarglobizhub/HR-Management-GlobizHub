@@ -1044,8 +1044,12 @@ export class LeaveService {
           refundStart.setHours(0, 0, 0, 0);
           const refundEnd = new Date(request.endDate);
           refundEnd.setHours(0, 0, 0, 0);
+          // Half-day requests are the only ones with a fractional 0.5
+          // totalDays (full-day ranges always compute to whole days), so
+          // that identifies them without needing an isHalfDay column.
           const refundDays =
-            request.isHalfDay && refundStart.getTime() === refundEnd.getTime()
+            request.totalDays === 0.5 &&
+            refundStart.getTime() === refundEnd.getTime()
               ? 0.5
               : await this.calculateWorkingDays(refundStart, refundEnd, companyId);
 
