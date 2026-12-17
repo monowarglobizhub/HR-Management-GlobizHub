@@ -353,8 +353,11 @@ export class PayrollService {
     const { cycleStart, cycleEnd, daysInPeriod } = cycle;
 
     // 2. Prevent Double-Processing
+    // v3.37.0 FIX — CANCELLED records no longer brick the month: a cancelled
+    // draft can be re-generated (the old guard matched ANY record, so one
+    // cancellation permanently blocked that employee+month).
     const existingRecord = await this.prisma.payrollRecord.findFirst({
-      where: { employeeId, month, year },
+      where: { employeeId, month, year, status: { not: 'CANCELLED' } },
     });
     if (existingRecord) {
       throw new BadRequestException(
@@ -698,12 +701,21 @@ export class PayrollService {
     // P-02: Attendance-linked LOP:
     // If an employee neither attended nor was on approved paid leave during a working day,
     // that unexcused absence is deducted.
-    const accountedDays = attendanceWorkedDays + approvedPaidLeaveDays;
+    // v3.37.0 FIX — approved UNPAID leave days are also "accounted" days: they
+    // were already counted in approvedUnpaidLeaveDays below, so leaving them
+    // out here made the shortfall double-count every unpaid-leave day
+    // (once as the shortfall, once as approved unpaid leave) and prorated
+    // the whole salary twice as hard.
+    const accountedDays =
+      attendanceWorkedDays + approvedPaidLeaveDays + approvedUnpaidLeaveDays;
     const unexcusedAbsenceDays = Math.max(
       0,
       totalScheduledWorkingDays - accountedDays,
     );
-    const totalUnpaidDays = approvedUnpaidLeaveDays + unexcusedAbsenceDays;
+    const totalUnpaidDays = Math.min(
+      totalScheduledWorkingDays,
+      approvedUnpaidLeaveDays + unexcusedAbsenceDays,
+    );
 
     // 6. FINANCIAL MATH
     const workingDaysDivisor =
@@ -779,6 +791,18 @@ export class PayrollService {
     // RETROACTIVE SALARY REVISIONS & ARREARS ENGINE (SaaS Feature)
     // ========================================================
     let totalArrearsPay = 0;
+    // v3.37.0 FIX — arrears rework:
+    //  1. Multiple pending revisions are applied CUMULATIVELY (each past
+    //     month is topped up to the latest revision effective by then) —
+    //     the old code diffed every revision against the same stale
+    //     basicPay, paying the full diff twice when two revisions were
+    //     pending at once.
+    //  2. The HRA delta comes from the employee's actual HRA/basic ratio
+    //     instead of a hardcoded 40%.
+    //  3. Revisions are settled only when the payroll record is APPROVED —
+    //     settling at DRAFT meant a cancelled/hold draft permanently ate
+    //     the arrears (settled but never paid). Settlement happens in
+    //     settleArrearsForApproval() from the saved breakdown.
     const arrearsBreakdown: Array<{
       revisionId: string;
       reason: string | null;
@@ -798,56 +822,63 @@ export class PayrollService {
       orderBy: { effectiveDate: 'asc' },
     });
 
-    for (const rev of pendingRevisions) {
-      const pastRecords = await this.prisma.payrollRecord.findMany({
-        where: {
-          employeeId,
-          companyId,
-          OR: [{ year: { lt: year } }, { year, month: { lt: month } }],
-        },
-        orderBy: [{ year: 'asc' }, { month: 'asc' }],
-      });
+    const hraRatio =
+      structure.basicSalary > 0
+        ? Math.min(0.5, Math.max(0, structure.hra / structure.basicSalary))
+        : 0.4;
 
-      let revTotal = 0;
-      for (const pr of pastRecords) {
+    const pastRecordsForArrears = await this.prisma.payrollRecord.findMany({
+      where: {
+        employeeId,
+        companyId,
+        status: { in: ['APPROVED', 'PAID'] },
+        OR: [{ year: { lt: year } }, { year, month: { lt: month } }],
+      },
+      orderBy: [{ year: 'asc' }, { month: 'asc' }],
+    });
+
+    if (pendingRevisions.length > 0) {
+      let revIdx = 0;
+      let currentBasic: number | null = null;
+      let currentRevIds: string[] = [];
+
+      for (const pr of pastRecordsForArrears) {
         const prDate = new Date(Date.UTC(pr.year, pr.month - 1, 1));
-        const revStart = new Date(
-          Date.UTC(
-            rev.effectiveDate.getUTCFullYear(),
-            rev.effectiveDate.getUTCMonth(),
-            1,
-          ),
-        );
-
-        if (prDate >= revStart) {
-          const diffBasic = Math.max(0, rev.newBasicSalary - pr.basicPay);
-          const diffHra = Math.round(diffBasic * 0.4);
-          const diffGross = diffBasic + diffHra;
-
-          revTotal += diffGross;
-          arrearsBreakdown.push({
-            revisionId: rev.id,
-            reason: rev.reason,
-            effectiveDate: rev.effectiveDate.toISOString(),
-            backdatedMonth: pr.month,
-            backdatedYear: pr.year,
-            diffBasic,
-            diffGross,
-          });
+        // Advance every revision effective at or before this past month.
+        while (
+          revIdx < pendingRevisions.length &&
+          new Date(
+            Date.UTC(
+              pendingRevisions[revIdx].effectiveDate.getUTCFullYear(),
+              pendingRevisions[revIdx].effectiveDate.getUTCMonth(),
+              1,
+            ),
+          ) <= prDate
+        ) {
+          currentBasic = pendingRevisions[revIdx].newBasicSalary;
+          currentRevIds.push(pendingRevisions[revIdx].id);
+          revIdx++;
         }
+        if (currentBasic == null) continue;
+
+        const diffBasic = Math.max(0, currentBasic - pr.basicPay);
+        if (diffBasic <= 0) continue;
+        const diffHra = Math.round(diffBasic * hraRatio);
+        const diffGross = diffBasic + diffHra;
+
+        totalArrearsPay += diffGross;
+        arrearsBreakdown.push({
+          revisionId: currentRevIds[currentRevIds.length - 1],
+          reason: pendingRevisions[revIdx - 1]?.reason ?? null,
+          effectiveDate:
+            pendingRevisions[revIdx - 1]?.effectiveDate.toISOString() ??
+            new Date().toISOString(),
+          backdatedMonth: pr.month,
+          backdatedYear: pr.year,
+          diffBasic,
+          diffGross,
+        });
       }
-
-      totalArrearsPay += revTotal;
-
-      await this.prisma.salaryRevisionHistory.update({
-        where: { id: rev.id },
-        data: {
-          isSettled: true,
-          arrearsAmount: revTotal,
-          arrearsPaidInMonth: month,
-          arrearsPaidInYear: year,
-        },
-      });
     }
 
     const grossEarnings = structure.basicSalary + allowances + totalArrearsPay;
@@ -856,15 +887,23 @@ export class PayrollService {
     // earnings (overtime / night shift) and arrears do not.
     const earnedBasic = prorate(structure.basicSalary);
     const earnedDa = prorate(dearnessAllowance);
+    // v3.37.0 — per-component earned amounts so the payslip rows add up to
+    // the totals they show (the old breakdown only carried the aggregate).
+    const earnedHra = prorate(structure.hra);
+    const earnedConveyance = prorate(structure.conveyanceAllowance);
+    const earnedMedical = prorate(structure.medicalAllowance);
+    const earnedSpecial = prorate(structure.specialAllowance);
+    const earnedOtherAllowances = prorate(otherAllowances);
+    const earnedCustomEarnings = prorate(customEarningsTotal);
     const earnedFixed =
       earnedBasic +
       earnedDa +
-      prorate(structure.hra) +
-      prorate(structure.conveyanceAllowance) +
-      prorate(structure.medicalAllowance) +
-      prorate(structure.specialAllowance) +
-      prorate(otherAllowances) +
-      prorate(customEarningsTotal);
+      earnedHra +
+      earnedConveyance +
+      earnedMedical +
+      earnedSpecial +
+      earnedOtherAllowances +
+      earnedCustomEarnings;
     const grossEarned = parseFloat(
       (earnedFixed + overtimePay + totalNightShiftAllowance + totalArrearsPay).toFixed(2),
     );
@@ -1197,6 +1236,13 @@ export class PayrollService {
             earnedBasic,
             earnedDa,
             earnedGross: grossEarned,
+            // v3.37.0 — earned per component (payslip rows == totals)
+            earnedHra,
+            earnedConveyance,
+            earnedMedical,
+            earnedSpecial,
+            earnedOtherAllowances,
+            earnedCustomEarnings,
           },
           deductions: {
             pf: employeePf,
@@ -1864,7 +1910,13 @@ export class PayrollService {
       pfContribution: Number(structureData.pfContribution) || 0,
       taxDeduction: Number(structureData.taxDeduction) || 0,
       professionalTax: Number(structureData.professionalTax) || 0,
-      customComponents: structureData.customComponents ?? null,
+      // v3.37.0 FIX — only touch customComponents when the caller actually
+      // sent them: the console's routine Basic/HRA edit omitted the key and
+      // silently wiped custom earnings/deductions on every save.
+      customComponents:
+        structureData.customComponents !== undefined
+          ? structureData.customComponents
+          : undefined,
       ...(structureData.effectiveDate
         ? { effectiveDate: new Date(structureData.effectiveDate) }
         : {}),
@@ -2312,7 +2364,30 @@ export class PayrollService {
           },
         },
         employee: {
-          select: { firstName: true, lastName: true, employeeCode: true },
+          // v3.37.0 — payslip fields: designation/UAN/PF no longer fall back
+          // to hardcoded placeholders; the salary structure feeds the PDF's
+          // employer-contribution rows.
+          select: {
+            firstName: true,
+            lastName: true,
+            employeeCode: true,
+            designation: { select: { name: true } },
+            uanNumber: true,
+            pfAccountNumber: true,
+            joiningDate: true,
+            salaryStructure: {
+              select: {
+                basicSalary: true,
+                hra: true,
+                conveyanceAllowance: true,
+                medicalAllowance: true,
+                specialAllowance: true,
+                otherAllowances: true,
+                pfContribution: true,
+                professionalTax: true,
+              },
+            },
+          },
         },
       },
       orderBy: [{ year: 'desc' }, { month: 'desc' }],
@@ -2324,6 +2399,37 @@ export class PayrollService {
   // ==========================================
   // HR/ADMIN: UPDATE PAYROLL STATUS (P-09, P-10)
   // ==========================================
+  // ==========================================
+  // v3.37.0 — arrears settlement on approval. Reads the record's saved
+  // breakdown.arrears.details (revision ids) and marks those revisions
+  // settled with the amounts actually paid. Safe to call repeatedly
+  // (already-settled revisions are skipped).
+  // ==========================================
+  private async settleArrearsForApproval(record: any, companyId: string) {
+    const details: Array<{
+      revisionId: string;
+      diffGross: number;
+    }> = record?.breakdown?.arrears?.details || [];
+    if (!details.length) return;
+
+    for (const item of details) {
+      if (!item?.revisionId) continue;
+      await this.prisma.salaryRevisionHistory.updateMany({
+        where: {
+          id: item.revisionId,
+          companyId,
+          isSettled: false,
+        },
+        data: {
+          isSettled: true,
+          arrearsAmount: item.diffGross,
+          arrearsPaidInMonth: record.month,
+          arrearsPaidInYear: record.year,
+        },
+      });
+    }
+  }
+
   async updatePayrollStatus(
     companyId: string,
     recordId: string,
@@ -2384,6 +2490,14 @@ export class PayrollService {
       where: { id: recordId },
       data: { status },
     });
+
+    // v3.37.0 FIX — arrears settle on APPROVAL, not at draft generation:
+    // the salary revisions paid as arrears in this record are marked
+    // settled only now, from the saved breakdown. A cancelled or held
+    // draft no longer permanently eats backdated pay.
+    if (status === 'APPROVED') {
+      await this.settleArrearsForApproval(record, companyId);
+    }
 
     // Bonus sync: the month's approved bonus awards were paid with the payout
     if (status === 'PAID') {
@@ -2883,6 +2997,13 @@ export class PayrollService {
         status: 'HELD',
         isHeld: true,
         holdReason: reason || 'Salary placed on hold by HR',
+        // v3.37.0 FIX — remember the pre-hold status: release used to force
+        // the record to APPROVED, letting the same person bypass the
+        // maker-checker approval by hold → release on a DRAFT record.
+        breakdown: {
+          ...((record.breakdown as any) || {}),
+          statusBeforeHold: record.status,
+        },
       },
     });
 
@@ -2915,10 +3036,17 @@ export class PayrollService {
     const updated = await this.prisma.payrollRecord.update({
       where: { id: recordId },
       data: {
-        status: 'APPROVED',
+        // v3.37.0 FIX — restore the status the record had before the hold
+        // (DRAFT stays DRAFT and still needs proper approval) instead of
+        // silently approving it.
+        status: (record.breakdown as any)?.statusBeforeHold || 'DRAFT',
         isHeld: false,
         releasedAt: new Date(),
         releasedById: actorId,
+        breakdown: {
+          ...((record.breakdown as any) || {}),
+          statusBeforeHold: null,
+        },
       },
     });
 

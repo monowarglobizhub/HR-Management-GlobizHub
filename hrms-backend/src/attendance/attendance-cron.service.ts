@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { PrismaService } from '../prisma/prisma.service';
+import { AttendanceService } from './attendance.service';
 import { OverrideSource } from '../../generated/prisma/client';
 
 // Fixed title so the shift-start reminder is deduped per employee per day
@@ -10,7 +11,11 @@ const SHIFT_REMINDER_TITLE = 'Shift Reminder';
 export class AttendanceCronService {
   private readonly logger = new Logger(AttendanceCronService.name);
 
-  constructor(private prisma: PrismaService) {}
+  constructor(
+    private prisma: PrismaService,
+    // v3.37.0 — stale-session sweep reuses the sealing logic on the service.
+    private attendanceService: AttendanceService,
+  ) {}
 
   /**
    * Minutes-of-day (0..1439) of an instant as seen on the wall clock in the
@@ -94,6 +99,27 @@ export class AttendanceCronService {
       const endOfDay = new Date(today);
       endOfDay.setHours(23, 59, 59, 999);
       return { today, endOfDay };
+    }
+  }
+
+  // v3.37.0 — STALE SESSION SWEEP, nightly at 00:10: any clock-in that was
+  // never clocked out (forgotten button, closed tab, early exit) is sealed
+  // at the end of ITS OWN day, so nobody wakes up blocked with "already
+  // clocked in" from yesterday. The per-punch path (clock-in / my-stats)
+  // also self-heals; this cron covers employees who never come back.
+  @Cron('10 0 * * *')
+  async handleStaleSessionSweep() {
+    try {
+      const closed = await this.attendanceService.sweepAllStaleSessions();
+      if (closed > 0) {
+        this.logger.log(
+          `Stale-session sweep closed ${closed} forgotten clock-in(s).`,
+        );
+      }
+    } catch (err: any) {
+      this.logger.error(
+        `Stale-session sweep failed: ${err?.message}`,
+      );
     }
   }
 

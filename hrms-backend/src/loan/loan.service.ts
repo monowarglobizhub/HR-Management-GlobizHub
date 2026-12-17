@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   Injectable,
   Logger,
@@ -305,7 +306,18 @@ export class LoanService {
     const interestRate = dto.interestRate ?? loan.interestRate;
     const tenureMonths = dto.tenureMonths ?? loan.tenureMonths;
     const monthlyEmi = this.computeEmi(principalAmount, interestRate, tenureMonths);
-    const remainingBalance = Math.max(0, round2(principalAmount - loan.totalPaid));
+    // v3.38.0 FIX — outstanding balance is PRINCIPAL not yet repaid: totalPaid
+    // accumulates cash including the interest portion, so subtracting it
+    // shrank the balance by all interest ever paid (loans went PAID_OFF
+    // early on any edit). Recompute from the principal portions.
+    const principalAgg = await this.prisma.loanRepayment.aggregate({
+      where: { loanId: loan.id, status: 'PAID' },
+      _sum: { principalPaid: true },
+    });
+    const remainingBalance = Math.max(
+      0,
+      round2(principalAmount - (principalAgg._sum.principalPaid ?? 0)),
+    );
 
     const updated = await this.prisma.employeeLoan.update({
       where: { id: loan.id },
@@ -367,12 +379,17 @@ export class LoanService {
 
     await this.prisma.loanRepayment.delete({ where: { id: repayment.id } });
 
+    // v3.38.0 FIX — recompute from PRINCIPAL repaid (totalPaid includes the
+    // interest portion and under-stated the outstanding balance).
     const agg = await this.prisma.loanRepayment.aggregate({
       where: { loanId: loan.id, status: 'PAID' },
-      _sum: { amount: true },
+      _sum: { amount: true, principalPaid: true },
     });
     const totalPaid = round2(agg._sum.amount ?? 0);
-    const remainingBalance = Math.max(0, round2(loan.principalAmount - totalPaid));
+    const remainingBalance = Math.max(
+      0,
+      round2(loan.principalAmount - (agg._sum.principalPaid ?? 0)),
+    );
     const status =
       loan.status === 'PAID_OFF' && remainingBalance > 0 ? 'ACTIVE' : loan.status;
 
@@ -581,7 +598,22 @@ export class LoanService {
       throw new BadRequestException('Payment signature verification failed');
     }
 
-    // Amount encoded in the order activity log (server-side truth)
+    // v3.38.0 FIX — replay protection: the same Razorpay paymentId could be
+    // posted repeatedly, each time creating a repayment row and double-
+    // reducing the balance. Reject any reference that already exists.
+    const duplicate = await this.prisma.loanRepayment.findFirst({
+      where: { loanId: loan.id, reference: body.paymentId },
+      select: { id: true },
+    });
+    if (duplicate) {
+      throw new ConflictException(
+        'This payment has already been recorded (duplicate webhook/verification).',
+      );
+    }
+
+    // Amount encoded in the order activity log (server-side truth).
+    // v3.38.0 — when the amount cannot be determined the old code silently
+    // charged the FULL remaining balance; refuse instead of over-charging.
     const activity = await this.prisma.loanActivity.findFirst({
       where: {
         loanId: loan.id,
@@ -595,7 +627,11 @@ export class LoanService {
       const m = activity.details.match(/order \S+ for ([\d.]+)/);
       if (m) amount = Number(m[1]);
     }
-    if (!amount) amount = loan.remainingBalance;
+    if (!amount || !Number.isFinite(amount) || amount <= 0) {
+      throw new BadRequestException(
+        'Payment amount could not be verified from the order record — contact support.',
+      );
+    }
 
     const now = new Date();
     const principalPart = round2(Math.max(0, amount - (loan.remainingBalance * loan.interestRate) / 12 / 100));

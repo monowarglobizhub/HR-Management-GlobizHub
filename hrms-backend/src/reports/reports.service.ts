@@ -181,6 +181,8 @@ export class ReportsService {
         OR: [
           { startDate: { gte: range.from, lte: range.to } },
           { endDate: { gte: range.from, lte: range.to } },
+          // v3.38.0 — leaves spanning the ENTIRE window were invisible
+          { startDate: { lte: range.from }, endDate: { gte: range.to } },
         ],
       },
       include: {

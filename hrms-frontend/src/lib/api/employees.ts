@@ -80,6 +80,15 @@ export const employeesApi = {
     return res.data;
   },
 
+  // v3.37.0 — WhatsApp reset-link sharing: HR/Admin generate a one-time
+  // password reset link (with expiry) to share with staff who have no email.
+  whatsappResetLink: async (employeeId: string, expiresInMinutes?: number) => {
+    const res = await api.post(`/employees/${employeeId}/whatsapp-reset-link`, {
+      expiresInMinutes,
+    });
+    return res.data;
+  },
+
   // v3.22: bulk import rows carry the optional enrichment columns parsed from
   // the import template (branch is the branch NAME as written in the file; the
   // backend matches it case-insensitively). joiningDate is an ISO yyyy-mm-dd

@@ -2,6 +2,7 @@ import {
   Injectable,
   NotFoundException,
   BadRequestException,
+  ConflictException,
   ForbiddenException,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
@@ -523,9 +524,16 @@ export class LeaveService {
     let totalDays = 0;
     let formattedReason = dto.reason;
 
+    // v3.38.0 FIX — a half-day request spanning multiple dates deducted only
+    // 0.5 days for a whole week. A half-day is one day: enforce it.
     if (dto.isHalfDay) {
       start.setHours(0, 0, 0, 0);
       end.setHours(0, 0, 0, 0);
+      if (start.getTime() !== end.getTime()) {
+        throw new BadRequestException(
+          'A half-day leave must start and end on the same day.',
+        );
+      }
       const isWorkDay = await this.calculateWorkingDays(
         start,
         start,
@@ -564,6 +572,7 @@ export class LeaveService {
         id: true,
         reportingManagerId: true,
         companyId: true,
+        branchId: true,
         departmentId: true,
         roleId: true,
         designationId: true,
@@ -587,7 +596,10 @@ export class LeaveService {
     const wfChain = applicant
       ? await this.workflows.resolveChain(companyId, 'LEAVE', {
           id: applicant.id,
-          branchId: applicant.department?.branchId ?? null,
+          // v3.38.0 — the applicant's OWN branch assignment wins; employees
+          // on a direct branch (with a department-less branch) previously
+          // never matched BRANCH-scoped approval chains.
+          branchId: applicant.branchId ?? applicant.department?.branchId ?? null,
           departmentId: applicant.departmentId ?? null,
           roleId: applicant.roleId ?? null,
           designationId: applicant.designationId ?? null,
@@ -599,8 +611,31 @@ export class LeaveService {
     const chainStartLevel = firstLive ? firstLive.level : 0;
 
     // Transaction to prevent creation race-conditions (Double spending via rapid pending requests)
-    const request = await this.prisma.$transaction(async (tx) => {
-      const activeAllocation = await tx.leaveAllocation.findFirst({
+    // v3.38.0 — SERIALIZABLE isolation: two concurrent applications both read
+    // the same pending-days sum and both passed the balance check under the
+    // default isolation level. P2034 (serialization conflict) surfaces as a
+    // friendly retry message. An overlap check also rejects requests that
+    // collide with an existing PENDING/APPROVED leave — the old flow allowed
+    // both, double-deducting on approval.
+    let request;
+    try {
+      request = await this.prisma.$transaction(
+        async (tx) => {
+          const overlap = await tx.leaveRequest.findFirst({
+            where: {
+              employeeId,
+              status: { in: [LeaveStatus.PENDING, LeaveStatus.APPROVED] },
+              startDate: { lte: end },
+              endDate: { gte: start },
+            },
+            select: { id: true, status: true, startDate: true, endDate: true },
+          });
+          if (overlap) {
+            throw new ConflictException(
+              `You already have a ${overlap.status === LeaveStatus.PENDING ? 'pending' : 'approved'} leave request covering ${overlap.startDate.toDateString()} – ${overlap.endDate.toDateString()}.`,
+            );
+          }
+          const activeAllocation = await tx.leaveAllocation.findFirst({
         where: {
           employeeId,
           isExpired: false,
@@ -656,7 +691,17 @@ export class LeaveService {
           currentApprovalLevel: chainStartLevel,
         },
       });
-    });
+        },
+        { isolationLevel: 'Serializable' },
+      );
+    } catch (err: any) {
+      if (err?.code === 'P2034') {
+        throw new ConflictException(
+          'Your leave could not be saved due to concurrent activity on this allocation — please try again.',
+        );
+      }
+      throw err;
+    }
 
     // emails + notifications (submitted ack + approvers)
     await this.notifyLeaveEvent({
@@ -988,9 +1033,25 @@ export class LeaveService {
         });
 
         if (request.allocationId) {
+          // v3.38.0 FIX — withdrawing an APPROVED leave that has PARTIALLY
+          // elapsed (started Mon, withdrawn Wed) refunded the FULL totalDays,
+          // handing back days the employee had already consumed. Refund only
+          // the remaining future working days.
+          const refundStart =
+            new Date(request.startDate) < today
+              ? new Date(today)
+              : new Date(request.startDate);
+          refundStart.setHours(0, 0, 0, 0);
+          const refundEnd = new Date(request.endDate);
+          refundEnd.setHours(0, 0, 0, 0);
+          const refundDays =
+            request.isHalfDay && refundStart.getTime() === refundEnd.getTime()
+              ? 0.5
+              : await this.calculateWorkingDays(refundStart, refundEnd, companyId);
+
           await tx.leaveAllocation.update({
             where: { id: request.allocationId },
-            data: { usedDays: { decrement: request.totalDays } },
+            data: { usedDays: { decrement: refundDays } },
           });
 
           await tx.leaveTransaction.create({
@@ -999,8 +1060,8 @@ export class LeaveService {
               companyId,
               allocationId: request.allocationId,
               type: TransactionType.LEAVE_REVERSED,
-              amount: request.totalDays,
-              description: `Leave Withdrawn: Reversal of ${request.totalDays} days`,
+              amount: refundDays,
+              description: `Leave Withdrawn: Reversal of ${refundDays} remaining day(s) of ${request.totalDays} total`,
             },
           });
         }

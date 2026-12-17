@@ -487,18 +487,25 @@ export class ExpensesService {
     employeeId: string,
     dto: CreateExpenseDto,
   ) {
+    // v3.38.0 FIX — the select was missing departmentId/roleId/designationId
+    // (and the employee's own branchId), so every claimant resolved with
+    // NULLs and DEPARTMENT/ROLE/DESIGNATION/BRANCH-scoped approval chains
+    // NEVER matched — claims silently fell back to the legacy 4-level flow.
     const employee = await this.prisma.employee.findUnique({
       where: { id: employeeId },
       select: {
         id: true,
         firstName: true,
         lastName: true,
-        department: { select: { branchId: true } },
+        branchId: true,
+        roleId: true,
+        designationId: true,
+        department: { select: { id: true, branchId: true } },
       },
     });
     if (!employee) throw new BadRequestException('Employee profile not found');
 
-    const branchId = employee.department?.branchId ?? null;
+    const branchId = employee.branchId ?? employee.department?.branchId ?? null;
     const claimantName = this.employeeName(employee);
     const title = dto.title.trim();
 
@@ -507,9 +514,9 @@ export class ExpensesService {
     const wfChain = await this.workflows.resolveChain(companyId, 'EXPENSE', {
       id: employee.id,
       branchId,
-      departmentId: (employee as any).departmentId ?? null,
-      roleId: (employee as any).roleId ?? null,
-      designationId: (employee as any).designationId ?? null,
+      departmentId: employee.department?.id ?? null,
+      roleId: employee.roleId ?? null,
+      designationId: employee.designationId ?? null,
     });
     let wfStepsJson: any = null;
     let startLevel = 1;

@@ -79,6 +79,9 @@ function AdminLeaveApprovalPageInner() {
 
   // Mutation to update leave status (APPROVE / REJECT)
   const statusMutation = useMutation({
+    onError: (err: any) => {
+      toast(err?.response?.data?.message || 'Leave action failed — the request is still pending.', 'error');
+    },
     mutationFn: ({
       id,
       status,

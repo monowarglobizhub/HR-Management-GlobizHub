@@ -230,7 +230,7 @@ export function PlatformSidebar({
               </div>
               <div className="flex items-center gap-1.5 mt-0.5">
                 <span className="size-1.5 rounded-full bg-emerald-500 animate-pulse" />
-                <span className="text-[10px] text-muted-foreground font-mono">Platform v3.36.0 &bull; Online</span>
+                <span className="text-[10px] text-muted-foreground font-mono">Platform v3.38.0 &bull; Online</span>
               </div>
             </div>
           </Link>

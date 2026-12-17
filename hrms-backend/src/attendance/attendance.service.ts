@@ -195,6 +195,10 @@ export class AttendanceService {
   // attendance row in the last 28h (cross-midnight shifts included). Used by
   // clockIn and my-stats so the widget can never disagree with the backend
   // about whether the employee is clocked in.
+  // v3.37.0 — an open session can only belong to TODAY: clockIn / my-stats
+  // run closeStaleSessions first, so a forgotten clock-out from yesterday
+  // (closed tab, missed button, left early) can never block the next day's
+  // punch again. It used to hold the button hostage for up to 28 hours.
   private async findOpenSession(employeeId: string, companyId: string) {
     const twentyEightHoursAgo = new Date(Date.now() - 28 * 60 * 60 * 1000);
     return this.prisma.attendance.findFirst({
@@ -206,6 +210,190 @@ export class AttendanceService {
       },
       orderBy: { createdAt: 'desc' },
     });
+  }
+
+  /**
+   * v3.37.0 — stale-session auto-close.
+   *
+   * Closes every unclosed attendance row of ONE employee whose attendance
+   * date is before `todayStart` (the current tenant day). An employee who
+   * never clocked out yesterday (closed the tab, forgot, left early) is
+   * treated as checked out at the end of THAT day — the hours are counted,
+   * the session is sealed, and today's clock-in proceeds normally. Active
+   * cross-midnight night shifts (started yesterday, still inside their
+   * shift window + 1h grace) are left untouched.
+   *
+   * Called from clockIn and my-stats so both the punch and the widget
+   * self-heal. The nightly cron sweeps all employees via
+   * sweepAllStaleSessions().
+   */
+  async closeStaleSessions(
+    employeeId: string,
+    companyId: string,
+    todayStart: Date,
+  ) {
+    const now = new Date();
+    const staleRecords = await this.prisma.attendance.findMany({
+      where: {
+        employeeId,
+        companyId,
+        checkOutTime: null,
+        date: { lt: todayStart },
+      },
+      include: {
+        shift: true,
+        sessions: { orderBy: { sessionIndex: 'asc' } },
+      },
+    });
+
+    let closed = 0;
+    for (const rec of staleRecords) {
+      // Night shift crossing midnight that is still inside its expected
+      // window (check-in + shift duration + 1h grace): keep it open — the
+      // employee is genuinely still on shift.
+      if (rec.isCrossMidnight && rec.shift) {
+        const [sh, sm] = rec.shift.startTime.split(':').map(Number);
+        const [eh, em] = rec.shift.endTime.split(':').map(Number);
+        const startH = sh + sm / 60;
+        let endH = eh + em / 60;
+        if (rec.shift.isNightShift || endH < startH) endH += 24;
+        const durationH = endH - startH;
+        const expectedEnd = new Date(
+          (rec.checkInTime?.getTime() ?? rec.date.getTime()) +
+            durationH * 3600_000 +
+            60 * 60_000, // grace
+        );
+        if (now < expectedEnd) continue;
+      }
+      await this.sealStaleRecord(rec);
+      closed++;
+    }
+    return closed;
+  }
+
+  /**
+   * v3.37.0 — nightly sweep (cron): close stale open sessions for EVERY
+   * employee of every company, so the database self-heals even for people
+   * who never open the app again that week.
+   */
+  async sweepAllStaleSessions(): Promise<number> {
+    const companies = await this.prisma.company.findMany({
+      select: { id: true },
+    });
+    let totalClosed = 0;
+    for (const company of companies) {
+      const timeZone = await this.getCompanyTimeZone(company.id);
+      const { startOfDay: todayStart } = this.getTenantDayBounds(
+        timeZone,
+        new Date(),
+      );
+      const stale = await this.prisma.attendance.findMany({
+        where: {
+          companyId: company.id,
+          checkOutTime: null,
+          date: { lt: todayStart },
+        },
+        select: { employeeId: true, date: true },
+      });
+      const employeeIds = [...new Set(stale.map((r) => r.employeeId))];
+      for (const employeeId of employeeIds) {
+        try {
+          totalClosed += await this.closeStaleSessions(
+            employeeId,
+            company.id,
+            todayStart,
+          );
+        } catch (err: any) {
+          console.warn(
+            `[attendance] stale-session sweep failed for employee ${employeeId}: ${err?.message}`,
+          );
+        }
+      }
+    }
+    return totalClosed;
+  }
+
+  /** Seal one stale record: close its open sessions/breaks at that day's end. */
+  private async sealStaleRecord(rec: any) {
+    const timeZone = await this.getCompanyTimeZone(rec.companyId);
+    const { endOfDay: recordDayEnd } = this.getTenantDayBounds(
+      timeZone,
+      rec.date,
+    );
+
+    // Close the open session(s): a session ends when the next one starts,
+    // the last one at the record's day end.
+    const openSessions = (rec.sessions || []).filter((s: any) => !s.checkOutTime);
+    for (let i = 0; i < openSessions.length; i++) {
+      const s = openSessions[i];
+      const next = openSessions[i + 1];
+      const endAt = next ? next.checkInTime : recordDayEnd;
+      const hours =
+        Math.round(
+          ((endAt.getTime() - s.checkInTime.getTime()) / (1000 * 60 * 60)) *
+            100,
+        ) / 100;
+      await this.prisma.attendanceSession.update({
+        where: { id: s.id },
+        data: { checkOutTime: endAt, workingHours: Math.max(0, hours) },
+      });
+    }
+
+    // Close any open break the same way (endedBy SYSTEM, like clock-out).
+    const openBreak = await this.prisma.attendanceBreak.findFirst({
+      where: { attendanceId: rec.id, endedAt: null },
+      orderBy: { startedAt: 'desc' },
+    });
+    let totalBreakMinutes = rec.totalBreakMinutes ?? 0;
+    if (openBreak) {
+      const minutes = Math.max(
+        1,
+        Math.round((recordDayEnd.getTime() - openBreak.startedAt.getTime()) / 60000),
+      );
+      await this.prisma.attendanceBreak.update({
+        where: { id: openBreak.id },
+        data: { endedAt: recordDayEnd, minutes, endedBy: 'SYSTEM' },
+      });
+      totalBreakMinutes += minutes;
+    }
+
+    const allSessions = await this.prisma.attendanceSession.findMany({
+      where: { attendanceId: rec.id },
+      select: { workingHours: true },
+    });
+    let totalWorkingHours = allSessions.reduce(
+      (acc, s) => acc + (s.workingHours || 0),
+      0,
+    );
+    totalWorkingHours = Math.max(
+      0,
+      Math.round(totalWorkingHours * 100) / 100 -
+        totalBreakMinutes / 60,
+    );
+    totalWorkingHours = Math.round(totalWorkingHours * 100) / 100;
+
+    // Status is intentionally left as-is: the daily cron already evaluated
+    // that day, and silently flipping a forgotten punch to HALF_DAY could
+    // wrongly penalize someone. Only the clock is sealed.
+    await this.prisma.attendance.update({
+      where: { id: rec.id },
+      data: {
+        checkOutTime: recordDayEnd,
+        workingHours: totalWorkingHours,
+        totalBreakMinutes,
+      },
+    });
+
+    await this.writeAuditTrail({
+      employeeId: rec.employeeId,
+      date: rec.date,
+      attendanceId: rec.id,
+      checkIn: rec.checkInTime,
+      checkOut: rec.checkOutTime,
+      reason: 'Auto-closed: clock-out was never recorded (stale session from a previous day).',
+      adminId: rec.employeeId,
+      note: 'Session sealed automatically at day end',
+    }).catch(() => undefined);
   }
 
   async clockIn(
@@ -334,6 +522,11 @@ export class AttendanceService {
       settings.timeZone || 'UTC',
       now,
     );
+
+    // v3.37.0 — seal any forgotten clock-out from a PREVIOUS day first: an
+    // open session can only belong to today. Then the 28h rule still guards
+    // a genuinely active session (today's punch, cross-midnight shifts).
+    await this.closeStaleSessions(employeeId, companyId, today);
 
     // 1b. Same rule the widget uses (v3.24.0): any unclosed session in 28h.
     const unclosedRecord = await this.findOpenSession(employeeId, companyId);
@@ -1361,6 +1554,9 @@ export class AttendanceService {
     // session in the last 28h, even one from yesterday (forgotten clock-out
     // or a cross-midnight shift). Clock Out is enabled exactly when this is
     // non-null, so "already clocked in" can no longer meet a disabled button.
+    // v3.37.0 — stale sessions from previous days are sealed first, so the
+    // widget never shows "already clocked in" for a forgotten yesterday punch.
+    await this.closeStaleSessions(employeeId, companyId, today);
     const openSessionRecord = await this.findOpenSession(employeeId, companyId);
 
     return {
@@ -2437,13 +2633,28 @@ export class AttendanceService {
       refDate,
     );
 
-    const record = await this.prisma.attendance.findFirst({
-      where: {
-        employeeId: dto.employeeId,
-        companyId,
-        date: { gte: dayStart, lte: dayEnd },
-      },
-    });
+    // v3.37.0 — when no explicit date is given, prefer the employee's stuck
+    // OPEN session even if it started YESTERDAY (the classic "clocked out
+    // yesterday, blocked today" case). Reissue then really means: void
+    // whatever is holding the punch hostage and let them clock in again.
+    let record: any = null;
+    if (!dto.date) {
+      record = await this.prisma.attendance.findFirst({
+        where: { employeeId: dto.employeeId, companyId, checkOutTime: null },
+        orderBy: { date: 'desc' },
+        include: { sessions: true },
+      });
+    }
+    if (!record) {
+      record = await this.prisma.attendance.findFirst({
+        where: {
+          employeeId: dto.employeeId,
+          companyId,
+          date: { gte: dayStart, lte: dayEnd },
+        },
+        include: { sessions: true },
+      });
+    }
 
     if (!record) {
       return {

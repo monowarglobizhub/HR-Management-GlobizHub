@@ -32,6 +32,7 @@ import { UpdateTaxRegimeDto } from '../insurance/dto/insurance.dto';
 import {
   CreateDirectEmployeeDto,
   LoginAccessDto,
+  WhatsAppResetLinkDto,
 } from './dto/login-access.dto';
 import { PermissionsGuard } from '../auth/guards/permissions.guard';
 import { RequirePermissions } from '../auth/decorators/require-permissions.decorator';
@@ -287,6 +288,23 @@ export class EmployeeController {
     );
   }
 
+  // v3.37.0 — WhatsApp reset-link sharing: one-time reset link (with expiry)
+  // an HR/Admin can share on WhatsApp with staff who have no email.
+  @Post(':id/whatsapp-reset-link')
+  @RequirePermissions('employee.edit')
+  async generateWhatsAppResetLink(
+    @Request() req,
+    @Param('id') id: string,
+    @Body() dto: WhatsAppResetLinkDto,
+  ) {
+    return this.employeeService.generateWhatsAppResetLink(
+      req.user.companyId,
+      id,
+      dto,
+      req.user.sub,
+    );
+  }
+
   // Update an employee (Admin feature)
   // v3.23.0 — employee journey: confirm out of probation
   @Patch(':id/confirm-probation')
@@ -319,45 +337,82 @@ export class EmployeeController {
 
   // --- LIFECYCLE & DETAILS ENDPOINTS (Admin/HR feature) ---
 
+  // v3.38.0 — all lifecycle routes now pass tenant + actor identity so the
+  // service can enforce company scoping and self-or-HR ownership.
   @Get(':id/emergency-contacts')
-  async getEmergencyContacts(@Param('id') id: string) {
-    return this.employeeService.getEmergencyContacts(id);
+  async getEmergencyContacts(@Request() req, @Param('id') id: string) {
+    return this.employeeService.getEmergencyContacts(id, req.user.companyId);
   }
 
   @Post(':id/emergency-contacts')
-  async addEmergencyContact(@Param('id') id: string, @Body() body: any) {
-    return this.employeeService.addEmergencyContact(id, body);
+  async addEmergencyContact(
+    @Request() req,
+    @Param('id') id: string,
+    @Body() body: any,
+  ) {
+    return this.employeeService.addEmergencyContact(
+      id,
+      req.user.companyId,
+      body,
+      req.user.sub,
+      req.user.role,
+    );
   }
 
   @Get(':id/skills')
-  async getSkills(@Param('id') id: string) {
-    return this.employeeService.getSkills(id);
+  async getSkills(@Request() req, @Param('id') id: string) {
+    return this.employeeService.getSkills(id, req.user.companyId);
   }
 
   @Post(':id/skills')
-  async addSkill(@Param('id') id: string, @Body() body: any) {
-    return this.employeeService.addSkill(id, body);
+  async addSkill(@Request() req, @Param('id') id: string, @Body() body: any) {
+    return this.employeeService.addSkill(
+      id,
+      req.user.companyId,
+      body,
+      req.user.sub,
+      req.user.role,
+    );
   }
 
   @Get(':id/history')
-  async getEmploymentHistory(@Param('id') id: string) {
-    return this.employeeService.getEmploymentHistory(id);
+  async getEmploymentHistory(@Request() req, @Param('id') id: string) {
+    return this.employeeService.getEmploymentHistory(id, req.user.companyId);
   }
 
   @Post(':id/history')
-  async addEmploymentHistory(@Param('id') id: string, @Body() body: any) {
+  async addEmploymentHistory(
+    @Request() req,
+    @Param('id') id: string,
+    @Body() body: any,
+  ) {
     // Ensure dates are converted properly
     const payload = {
       ...body,
       startDate: new Date(body.startDate),
       endDate: body.endDate ? new Date(body.endDate) : null,
     };
-    return this.employeeService.addEmploymentHistory(id, payload);
+    return this.employeeService.addEmploymentHistory(
+      id,
+      req.user.companyId,
+      payload,
+      req.user.sub,
+      req.user.role,
+    );
   }
 
   @Post(':id/exit')
-  async processEmployeeExit(@Param('id') id: string, @Body() body: any) {
-    return this.employeeService.processEmployeeExit(id, body);
+  async processEmployeeExit(
+    @Request() req,
+    @Param('id') id: string,
+    @Body() body: any,
+  ) {
+    return this.employeeService.processEmployeeExit(
+      id,
+      req.user.companyId,
+      body,
+      req.user.role,
+    );
   }
 
   @Get('org-chart')
@@ -406,26 +461,47 @@ export class EmployeeController {
 
   @Delete(':id/skills/:skillId')
   async removeSkill(
+    @Request() req,
     @Param('id') id: string,
     @Param('skillId') skillId: string,
   ) {
-    return this.employeeService.removeSkill(id, skillId);
+    return this.employeeService.removeSkill(
+      id,
+      req.user.companyId,
+      skillId,
+      req.user.sub,
+      req.user.role,
+    );
   }
 
   @Delete(':id/emergency-contacts/:contactId')
   async removeEmergencyContact(
+    @Request() req,
     @Param('id') id: string,
     @Param('contactId') contactId: string,
   ) {
-    return this.employeeService.removeEmergencyContact(id, contactId);
+    return this.employeeService.removeEmergencyContact(
+      id,
+      req.user.companyId,
+      contactId,
+      req.user.sub,
+      req.user.role,
+    );
   }
 
   @Delete(':id/history/:historyId')
   async removeEmploymentHistory(
+    @Request() req,
     @Param('id') id: string,
     @Param('historyId') historyId: string,
   ) {
-    return this.employeeService.removeEmploymentHistory(id, historyId);
+    return this.employeeService.removeEmploymentHistory(
+      id,
+      req.user.companyId,
+      historyId,
+      req.user.sub,
+      req.user.role,
+    );
   }
 
   // 3. Protect this specific route!

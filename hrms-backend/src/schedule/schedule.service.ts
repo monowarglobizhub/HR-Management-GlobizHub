@@ -59,11 +59,15 @@ export class ScheduleService {
 
   // 1. Get schedule for the logged-in employee (Upcoming 7 days)
   async getMySchedule(employeeId: string, companyId: string) {
+    // v3.38.0 FIX — schedule rows are stored at UTC midnight (setUTCHours
+    // everywhere else); this window used LOCAL midnight, so on servers west
+    // of UTC today's row fell before the window start and vanished, and the
+    // range spanned 8 days instead of 7. Use UTC midnight consistently.
     const today = new Date();
-    today.setHours(0, 0, 0, 0);
+    today.setUTCHours(0, 0, 0, 0);
 
     const nextWeek = new Date(today);
-    nextWeek.setDate(today.getDate() + 7);
+    nextWeek.setUTCDate(today.getUTCDate() + 7);
 
     const schedules = await this.prisma.schedule.findMany({
       where: {
@@ -271,6 +275,15 @@ export class ScheduleService {
         },
       });
 
+      // v3.38.0 — a foreign-company employeeId resolved to NO row here and
+      // was silently accepted (schedules created for it). Every requested
+      // employee must exist in this company.
+      if (employees.length !== targetEmployeeIds.length) {
+        throw new ForbiddenException(
+          'One or more selected employees do not exist in your organisation.',
+        );
+      }
+
       for (const emp of employees) {
         const isDirect = directReportSet.has(emp.id);
         const isSameDept =
@@ -409,8 +422,10 @@ export class ScheduleService {
 
     let targetShift: any = null;
     if (dto.shiftId && !dto.isDayOff) {
-      targetShift = await this.prisma.shift.findUnique({
-        where: { id: dto.shiftId },
+      // v3.38.0 — shift templates are tenant-scoped; the global findUnique
+      // accepted another company's shift id.
+      targetShift = await this.prisma.shift.findFirst({
+        where: { id: dto.shiftId, companyId },
       });
     }
 
@@ -538,8 +553,9 @@ export class ScheduleService {
       throw new BadRequestException('Start date cannot be after end date.');
     }
 
+    // v3.38.0 — tenant-scoped shift lookup (was global findUnique)
     const shift = dto.shiftId
-      ? await this.prisma.shift.findUnique({ where: { id: dto.shiftId } })
+      ? await this.prisma.shift.findFirst({ where: { id: dto.shiftId, companyId } })
       : null;
 
     const allConflicts: ShiftComplianceConflict[] = [];

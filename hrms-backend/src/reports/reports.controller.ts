@@ -248,7 +248,7 @@ export class ReportsController {
     const money = true;
     switch (dataset) {
       case 'employees': {
-        const { joined, exited } = await this.reports.employees(companyId, range);
+        const { joined, exited } = await this.reports.employees(companyId, range, branchId);
         return [
           {
             title: `New hires (${joined.length})`,
@@ -278,7 +278,7 @@ export class ReportsController {
         ];
       }
       case 'attendance': {
-        const rows = await this.reports.attendance(companyId, range);
+        const rows = await this.reports.attendance(companyId, range, branchId);
         return [
           {
             title: `Attendance — ${range.label}`,
@@ -301,7 +301,7 @@ export class ReportsController {
         ];
       }
       case 'leave': {
-        const rows = await this.reports.leave(companyId, range);
+        const rows = await this.reports.leave(companyId, range, branchId);
         return [
           {
             title: `Leave requests — ${range.label}`,
@@ -320,7 +320,7 @@ export class ReportsController {
         ];
       }
       case 'payroll': {
-        const { rows, totals } = await this.reports.payroll(companyId, range);
+        const { rows, totals } = await this.reports.payroll(companyId, range, branchId);
         return [
           {
             title: `Payroll — ${range.label} (net total \u20B9${totals.net.toLocaleString('en-IN')} across ${totals.count} record(s))`,
@@ -344,7 +344,7 @@ export class ReportsController {
         ];
       }
       case 'loans': {
-        const { created, repayments } = await this.reports.loans(companyId, range);
+        const { created, repayments } = await this.reports.loans(companyId, range, branchId);
         return [
           {
             title: `Loans created — ${range.label}`,

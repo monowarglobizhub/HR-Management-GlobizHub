@@ -12,7 +12,7 @@ import {
   UseGuards,
   ParseIntPipe,
 } from '@nestjs/common';
-import { JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { AuthGuard } from '../auth/auth.guard';
 import { PermissionsGuard } from '../auth/guards/permissions.guard';
 import { RequirePermissions } from '../auth/decorators/require-permissions.decorator';
 import { CredentialService } from './credential.service';
@@ -22,7 +22,11 @@ import { VerifyCredentialDto } from './dto/verify-credential.dto';
 import { CredentialType } from '../../generated/prisma/enums';
 
 @Controller('credentials')
-@UseGuards(JwtAuthGuard, PermissionsGuard)
+// v3.38.0 — the Passport JwtAuthGuard's validate() returns { userId, email } with NO sub/role,
+// so req.user.sub was undefined everywhere: 'my credentials' leaked the whole company's
+// records (Prisma strips undefined from where) and every permission check evaluated
+// against an arbitrary row. The custom AuthGuard is what every other controller uses.
+@UseGuards(AuthGuard, PermissionsGuard)
 export class CredentialController {
   constructor(private readonly credentialService: CredentialService) {}
 
@@ -86,7 +90,13 @@ export class CredentialController {
     @Param('id') id: string,
     @Body() dto: UpdateCredentialDto,
   ) {
-    return this.credentialService.updateCredential(req.user.companyId, id, dto);
+    return this.credentialService.updateCredential(
+      req.user.companyId,
+      id,
+      dto,
+      req.user.sub,
+      req.user.role,
+    );
   }
 
   @Patch(':id/verify')

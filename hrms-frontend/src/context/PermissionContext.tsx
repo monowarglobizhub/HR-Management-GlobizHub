@@ -58,6 +58,18 @@ export function PermissionProvider({ children }: { children: React.ReactNode }) 
       if (typeof window !== "undefined" && window.location.pathname.startsWith("/platform-admin")) return null;
       try {
         const data = await authApi.getMyPermissions();
+        // v3.38.0 FIX — the backend returns { designation, role, branchAccess, grants }
+        // but the UI read only `designation`: access-granted modules stayed
+        // hidden while the backend allowed them. Merge the grants in.
+        if (data?.grants) {
+          const merged = { ...(data.designation || {}) } as any;
+          merged.sidebarModules = Array.from(new Set([...(merged.sidebarModules || []), ...Object.entries(data.grants).filter(([, g]: any) => g?.sidebar?.length).flatMap(([k]) => [k])]));
+          merged.modulePermissions = { ...(merged.modulePermissions || {}) };
+          for (const [k, g] of Object.entries(data.grants as Record<string, any>)) {
+            merged.modulePermissions[k] = Array.from(new Set([...(merged.modulePermissions[k] || []), ...(g?.actions || [])]));
+          }
+          return merged;
+        }
         return data?.designation || null;
       } catch {
         // API not available yet — fall back to defaults

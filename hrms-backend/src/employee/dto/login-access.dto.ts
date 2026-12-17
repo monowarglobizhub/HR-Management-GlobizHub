@@ -4,6 +4,9 @@ import {
   IsBoolean,
   IsEnum,
   IsNotEmpty,
+  IsInt,
+  Min,
+  Max,
   MinLength,
   MaxLength,
   Matches,
@@ -37,6 +40,19 @@ export class LoginAccessDto {
   @IsOptional()
   @IsBoolean()
   autoGenerate?: boolean;
+}
+
+/**
+ * v3.37.0 — WhatsApp reset-link sharing: HR/Admin generate a one-time reset
+ * link (with expiry) to share with staff who have no email. The link works
+ * with the same /reset-password page the email flow uses.
+ */
+export class WhatsAppResetLinkDto {
+  @IsOptional()
+  @IsInt()
+  @Min(5)
+  @Max(1440)
+  expiresInMinutes?: number;
 }
 
 export class CreateDirectEmployeeDto {

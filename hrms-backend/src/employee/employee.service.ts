@@ -378,6 +378,7 @@ export class EmployeeService {
         firstName: true,
         lastName: true,
         email: true,
+        phone: true,
         employeeCode: true,
         loginUsername: true,
         employmentStatus: true,
@@ -391,6 +392,8 @@ export class EmployeeService {
       employeeId: employee.id,
       name: `${employee.firstName} ${employee.lastName}`.trim(),
       email: employee.email,
+      // v3.37.0 — mobile number for WhatsApp credential sharing
+      phone: employee.phone,
       employeeCode: employee.employeeCode,
       loginUsername: employee.loginUsername,
       employmentStatus: employee.employmentStatus,
@@ -488,6 +491,75 @@ export class EmployeeService {
       employeeCode: updated.employeeCode,
       employmentStatus: updated.employmentStatus,
       ...(generatedPassword ? { generatedPassword } : {}),
+    };
+  }
+
+  /**
+   * v3.37.0 — WHATSAPP RESET LINK: HR/Admin generate a one-time password
+   * reset link (with expiry) for staff who have no email — security guards,
+   * field workers. The link opens the SAME /reset-password page the email
+   * flow uses; the frontend composes the ready-made WhatsApp message around
+   * it. The generation is audit-logged.
+   */
+  async generateWhatsAppResetLink(
+    companyId: string,
+    employeeId: string,
+    dto: { expiresInMinutes?: number },
+    actorId?: string,
+  ) {
+    const employee = await this.prisma.employee.findFirst({
+      where: { id: employeeId, companyId },
+      select: {
+        id: true,
+        firstName: true,
+        lastName: true,
+        email: true,
+        phone: true,
+        employeeCode: true,
+        loginUsername: true,
+        employmentStatus: true,
+      },
+    });
+    if (!employee) {
+      throw new NotFoundException('Employee not found in your organisation.');
+    }
+
+    const minutes = Math.min(1440, Math.max(5, dto.expiresInMinutes ?? 60));
+    const resetToken = randomBytes(32).toString('hex');
+    const hashedToken = createHash('sha256').update(resetToken).digest('hex');
+    const expiresAt = new Date(Date.now() + minutes * 60 * 1000);
+
+    await this.prisma.employee.update({
+      where: { id: employee.id },
+      data: {
+        resetPasswordToken: hashedToken,
+        resetPasswordExpires: expiresAt,
+      },
+    });
+
+    await this.auditService.logAction(
+      companyId,
+      actorId ?? employee.id,
+      'UPDATE',
+      'Employee',
+      employee.id,
+      null,
+      {
+        action: 'WHATSAPP_RESET_LINK_GENERATED',
+        expiresInMinutes: minutes,
+        hasPhone: !!employee.phone,
+      },
+    );
+
+    return {
+      resetUrl: `${process.env.FRONTEND_URL || 'http://localhost:3000'}/reset-password?token=${resetToken}`,
+      expiresAt: expiresAt.toISOString(),
+      expiresInMinutes: minutes,
+      name: `${employee.firstName} ${employee.lastName}`.trim(),
+      phone: employee.phone || null,
+      loginId:
+        employee.loginUsername || employee.employeeCode || employee.email || null,
+      employmentStatus: employee.employmentStatus,
     };
   }
 
@@ -853,6 +925,55 @@ export class EmployeeService {
     const { esicIpNumber, establishmentId, ...restDto } = dto;
     if (targetEmployeeCode !== undefined) {
       (restDto as any).employeeCode = targetEmployeeCode;
+    }
+    // v3.38.0 SECURITY — role changes: only the workspace owner (or platform
+    // admin) may change someone's role, never on their own record. The DTO
+    // previously accepted `role` from ANY employee.edit holder, letting an
+    // HR user promote themselves to OWNER.
+    if (dto.role !== undefined && dto.role !== employee.role) {
+      const actor = actorId
+        ? await this.prisma.employee.findUnique({
+            where: { id: actorId },
+            select: { role: true },
+          })
+        : null;
+      const canAssignRole =
+        actor?.role === 'SUPER_ADMIN' || actor?.role === 'OWNER';
+      if (!canAssignRole || actorId === employeeId) {
+        throw new ForbiddenException(
+          'Only the workspace owner can change employee roles.',
+        );
+      }
+    }
+    // v3.38.0 SECURITY — relation references must belong to this company:
+    // a crafted departmentId/manager/designation previously pointed at
+    // another tenant's rows (cross-tenant FK assignment).
+    if (dto.departmentId) {
+      const dept = await this.prisma.department.findFirst({
+        where: { id: dto.departmentId, companyId },
+        select: { id: true },
+      });
+      if (!dept) {
+        throw new BadRequestException('Selected department does not exist in your organisation.');
+      }
+    }
+    if (dto.reportingManagerId) {
+      const mgr = await this.prisma.employee.findFirst({
+        where: { id: dto.reportingManagerId, companyId },
+        select: { id: true },
+      });
+      if (!mgr) {
+        throw new BadRequestException('Selected reporting manager does not exist in your organisation.');
+      }
+    }
+    if ((dto as any).designationId) {
+      const desig = await this.prisma.designation.findFirst({
+        where: { id: (dto as any).designationId, companyId },
+        select: { id: true },
+      });
+      if (!desig) {
+        throw new BadRequestException('Selected designation does not exist in your organisation.');
+      }
     }
     // BRANCH IS THE ROOT — ''/null clears, otherwise a validated company branch
     if (dto.branchAccess !== undefined) {
@@ -1331,16 +1452,37 @@ export class EmployeeService {
     deviceName: string,
     deviceIdentifier: string,
   ) {
-    return this.prisma.employeeDevice.upsert({
-      where: { deviceIdentifier },
-      update: { lastUsedAt: new Date(), deviceName },
-      create: {
-        employeeId,
-        deviceName,
-        deviceIdentifier,
-        status: 'APPROVED',
-      },
+    // v3.38.0 FIX — the upsert was keyed on deviceIdentifier GLOBALLY, so
+    // registering an identifier already owned by another employee (even in
+    // another company) returned and updated THEIR device record. Scope the
+    // lookup to this employee first.
+    const existing = await this.prisma.employeeDevice.findFirst({
+      where: { deviceIdentifier, employeeId },
     });
+    if (existing) {
+      return this.prisma.employeeDevice.update({
+        where: { id: existing.id },
+        data: { lastUsedAt: new Date(), deviceName },
+      });
+    }
+    try {
+      return await this.prisma.employeeDevice.create({
+        data: {
+          employeeId,
+          deviceName,
+          deviceIdentifier,
+          status: 'APPROVED',
+        },
+      });
+    } catch (err: any) {
+      // deviceIdentifier is globally unique — owned by someone else
+      if (err?.code === 'P2002') {
+        throw new BadRequestException(
+          'This device identifier is already registered.',
+        );
+      }
+      throw err;
+    }
   }
 
   async revokeMyDevice(employeeId: string, deviceId: string) {
@@ -1388,7 +1530,48 @@ export class EmployeeService {
   // EMPLOYEE LIFECYCLE & DETAILS
   // ==========================================
 
-  async getEmergencyContacts(employeeId: string) {
+  // ==========================================
+  // v3.38.0 — TENANT GUARD for employee-lifecycle subresources (contacts,
+  // skills, history, exit, devices). These endpoints previously resolved
+  // rows by employeeId ALONE: any authenticated user of ANY tenant could
+  // read, write and delete another company's employee data, and /exit
+  // could terminate a foreign employee. Self-service is allowed; touching
+  // someone else requires an HR/Admin role.
+  // ==========================================
+  private async assertEmployeeInCompany(employeeId: string, companyId: string) {
+    if (!employeeId) {
+      throw new NotFoundException('Employee not found.');
+    }
+    const emp = await this.prisma.employee.findFirst({
+      where: { id: employeeId, companyId },
+      select: { id: true },
+    });
+    if (!emp) {
+      throw new NotFoundException('Employee not found in your organisation.');
+    }
+    return emp;
+  }
+
+  private assertCanManageEmployee(
+    employeeId: string,
+    actorId?: string,
+    actorRole?: string,
+  ) {
+    if (actorId === employeeId) return; // self-service
+    const privileged =
+      actorRole === 'SUPER_ADMIN' ||
+      actorRole === 'OWNER' ||
+      actorRole === 'HR_HEAD' ||
+      actorRole === 'MANAGER';
+    if (!privileged) {
+      throw new ForbiddenException(
+        'You can only manage your own profile sections.',
+      );
+    }
+  }
+
+  async getEmergencyContacts(employeeId: string, companyId: string) {
+    await this.assertEmployeeInCompany(employeeId, companyId);
     return this.prisma.emergencyContact.findMany({
       where: { employeeId },
       orderBy: { isPrimary: 'desc' },
@@ -1397,6 +1580,7 @@ export class EmployeeService {
 
   async addEmergencyContact(
     employeeId: string,
+    companyId: string,
     data: {
       name: string;
       relationship: string;
@@ -1404,13 +1588,18 @@ export class EmployeeService {
       email?: string;
       isPrimary?: boolean;
     },
+    actorId?: string,
+    actorRole?: string,
   ) {
+    await this.assertEmployeeInCompany(employeeId, companyId);
+    this.assertCanManageEmployee(employeeId, actorId, actorRole);
     return this.prisma.emergencyContact.create({
       data: { ...data, employeeId },
     });
   }
 
-  async getSkills(employeeId: string) {
+  async getSkills(employeeId: string, companyId: string) {
+    await this.assertEmployeeInCompany(employeeId, companyId);
     return this.prisma.employeeSkill.findMany({
       where: { employeeId },
       orderBy: { createdAt: 'desc' },
@@ -1419,14 +1608,20 @@ export class EmployeeService {
 
   async addSkill(
     employeeId: string,
+    companyId: string,
     data: { name: string; proficiencyLevel: string },
+    actorId?: string,
+    actorRole?: string,
   ) {
+    await this.assertEmployeeInCompany(employeeId, companyId);
+    this.assertCanManageEmployee(employeeId, actorId, actorRole);
     return this.prisma.employeeSkill.create({
       data: { ...data, employeeId },
     });
   }
 
-  async getEmploymentHistory(employeeId: string) {
+  async getEmploymentHistory(employeeId: string, companyId: string) {
+    await this.assertEmployeeInCompany(employeeId, companyId);
     return this.prisma.employmentHistory.findMany({
       where: { employeeId },
       orderBy: { startDate: 'desc' },
@@ -1435,6 +1630,7 @@ export class EmployeeService {
 
   async addEmploymentHistory(
     employeeId: string,
+    companyId: string,
     data: {
       companyName: string;
       jobTitle: string;
@@ -1442,7 +1638,11 @@ export class EmployeeService {
       endDate?: Date;
       reasonForLeaving?: string;
     },
+    actorId?: string,
+    actorRole?: string,
   ) {
+    await this.assertEmployeeInCompany(employeeId, companyId);
+    this.assertCanManageEmployee(employeeId, actorId, actorRole);
     return this.prisma.employmentHistory.create({
       data: { ...data, employeeId },
     });
@@ -1450,8 +1650,19 @@ export class EmployeeService {
 
   async processEmployeeExit(
     employeeId: string,
+    companyId: string,
     data: { exitDate: Date; reason: string; notes?: string },
+    actorRole?: string,
   ) {
+    await this.assertEmployeeInCompany(employeeId, companyId);
+    // v3.38.0 — terminating an employee is HR/Admin-only and never
+    // self-service; previously ANY authenticated user of ANY tenant could
+    // force-mark a foreign employee RESIGNED and disable their login.
+    if (!['SUPER_ADMIN', 'OWNER', 'HR_HEAD'].includes(actorRole || '')) {
+      throw new ForbiddenException(
+        'Only HR/Admins can process an employee exit.',
+      );
+    }
     const [exit] = await this.prisma.$transaction([
       this.prisma.employeeExit.upsert({
         where: { employeeId },
@@ -1661,7 +1872,15 @@ export class EmployeeService {
     };
   }
 
-  async removeSkill(employeeId: string, skillId: string) {
+  async removeSkill(
+    employeeId: string,
+    companyId: string,
+    skillId: string,
+    actorId?: string,
+    actorRole?: string,
+  ) {
+    await this.assertEmployeeInCompany(employeeId, companyId);
+    this.assertCanManageEmployee(employeeId, actorId, actorRole);
     const skill = await this.prisma.employeeSkill.findFirst({
       where: { id: skillId, employeeId },
     });
@@ -1671,7 +1890,15 @@ export class EmployeeService {
     return this.prisma.employeeSkill.delete({ where: { id: skillId } });
   }
 
-  async removeEmergencyContact(employeeId: string, contactId: string) {
+  async removeEmergencyContact(
+    employeeId: string,
+    companyId: string,
+    contactId: string,
+    actorId?: string,
+    actorRole?: string,
+  ) {
+    await this.assertEmployeeInCompany(employeeId, companyId);
+    this.assertCanManageEmployee(employeeId, actorId, actorRole);
     const contact = await this.prisma.emergencyContact.findFirst({
       where: { id: contactId, employeeId },
     });
@@ -1680,7 +1907,15 @@ export class EmployeeService {
     return this.prisma.emergencyContact.delete({ where: { id: contactId } });
   }
 
-  async removeEmploymentHistory(employeeId: string, historyId: string) {
+  async removeEmploymentHistory(
+    employeeId: string,
+    companyId: string,
+    historyId: string,
+    actorId?: string,
+    actorRole?: string,
+  ) {
+    await this.assertEmployeeInCompany(employeeId, companyId);
+    this.assertCanManageEmployee(employeeId, actorId, actorRole);
     const history = await this.prisma.employmentHistory.findFirst({
       where: { id: historyId, employeeId },
     });

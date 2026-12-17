@@ -149,7 +149,25 @@ export class S3Service {
   ): Promise<string> {
     const cfg = await this.storageConfig();
     const safeFolder = folder.replace(/[^a-zA-Z0-9-_]/g, '-');
-    const ext = extname(file.originalname || '') || '.bin';
+    // v3.38.0 SECURITY — the extension came from the user-supplied filename
+    // while only the (spoofable) mimetype was validated, so `shell.html`
+    // sent as image/png was stored and served inline from the app origin
+    // (stored XSS). The extension is now derived from an allowlist keyed on
+    // the mimetype; anything unknown becomes a safe .bin.
+    const SAFE_EXT_BY_MIME: Record<string, string> = {
+      'image/png': '.png',
+      'image/jpeg': '.jpg',
+      'image/webp': '.webp',
+      'image/gif': '.gif',
+      'application/pdf': '.pdf',
+      'application/msword': '.doc',
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document': '.docx',
+      'application/vnd.ms-excel': '.xls',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': '.xlsx',
+      'text/plain': '.txt',
+      'text/csv': '.csv',
+    };
+    const ext = SAFE_EXT_BY_MIME[file.mimetype] || '.bin';
     const filename = `${Date.now()}-${randomBytes(8).toString('hex')}${ext}`;
 
     if (cfg.mode === 'EXTERNAL' && cfg.bucket) {

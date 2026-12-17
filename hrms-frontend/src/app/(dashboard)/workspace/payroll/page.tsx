@@ -138,13 +138,18 @@ function PayrollDashboardInner() {
   const bulkMutation = useMutation({
     mutationFn: async ({ ids, status }: { ids: string[]; status: "APPROVED" | "PAID" }) =>
       payrollApi.bulkStatus(ids, status),
-    onSuccess: (result: { updated: number; skipped?: string[] }, vars) => {
+    onSuccess: (result: { updated: number; skipped?: Array<{ id: string; reason: string }> }, vars) => {
       queryClient.invalidateQueries({ queryKey: ["companyPayroll"] });
       const verb = vars.status === "APPROVED" ? "approved" : "marked paid";
-      const skipped = result?.skipped || [];
+      // v3.37.0 FIX — skipped rows are { id, reason } objects; the old
+      // string[] typing made id.slice throw, so the bulk bar never reset.
+      const skipped = ((result as any)?.skipped || []).map((s: any) =>
+        typeof s === "string" ? { id: s, reason: "" } : s,
+      );
       if (skipped.length > 0) {
         const skippedNames = skipped.map(
-          (id) => payrollNameById[id] || `#${id.slice(0, 8)}`
+          (s: { id: string; reason: string }) =>
+            `${payrollNameById[s.id] || `#${String(s.id).slice(0, 8)}`}${s.reason ? ` — ${s.reason}` : ""}`
         );
         toast({
           title: `${result.updated} record${result.updated === 1 ? "" : "s"} ${verb}.`,
@@ -565,7 +570,10 @@ function PayrollDashboardInner() {
             </CardHeader>
             <CardContent>
               <div className="space-y-3">
-                {employees?.map((emp: any) => (
+                {/* v3.37.0 FIX — only ACTIVE employees can be paid: INVITED
+                    staff have no credentials/structure and the backend
+                    rejects them with a cryptic error. */}
+                {employees?.filter((emp: any) => (emp.employmentStatus || "ACTIVE") === "ACTIVE").map((emp: any) => (
                   <div key={emp.id} className="flex items-center justify-between p-4 border rounded-lg hover:bg-slate-50 transition-colors">
                     <div>
                       <p className="font-semibold text-slate-900">{emp.firstName} {emp.lastName}</p>
@@ -752,8 +760,10 @@ function PayrollDashboardInner() {
                       </div>
                       <div>
                         <p className="text-slate-500">Total Deductions</p>
+                        {/* v3.37.0 FIX — include professional tax, which the
+                            old sum silently ignored. */}
                         <p className="font-medium text-rose-600">
-                          {fmt((emp.salaryStructure?.pfContribution || 0) + (emp.salaryStructure?.taxDeduction || 0))}
+                          {fmt((emp.salaryStructure?.pfContribution || 0) + (emp.salaryStructure?.taxDeduction || 0) + (emp.salaryStructure?.professionalTax || 0))}
                         </p>
                       </div>
                     </div>

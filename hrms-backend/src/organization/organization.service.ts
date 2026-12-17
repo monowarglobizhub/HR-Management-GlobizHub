@@ -681,9 +681,17 @@ export class OrganizationService {
     return this.prisma.designation.update({
       where: { id },
       data: {
-        sidebarModules: normalized.sidebarModules ?? [],
-        modulePermissions: normalized.modulePermissions ?? {},
-        dashboardWidgets: normalized.dashboardWidgets ?? [],
+        // v3.38.0 FIX — partial PATCHes wiped the omitted fields (every DTO
+        // field is optional). Only overwrite what the caller actually sent.
+        ...(dto.sidebarModules !== undefined
+          ? { sidebarModules: normalized.sidebarModules ?? [] }
+          : {}),
+        ...(dto.modulePermissions !== undefined
+          ? { modulePermissions: normalized.modulePermissions ?? {} }
+          : {}),
+        ...(dto.dashboardWidgets !== undefined
+          ? { dashboardWidgets: normalized.dashboardWidgets ?? [] }
+          : {}),
       },
     });
   }

@@ -168,6 +168,12 @@ export class PerformanceReportsService {
   }
 
   async analytics(req: any, cycleId: string) {
+    // v3.38.0 — company-wide scores are management data; any EMPLOYEE could
+    // previously pull dept/branch analytics by id.
+    if (!['SUPER_ADMIN', 'OWNER', 'HR_HEAD', 'MANAGER'].includes(role)) {
+      throw new ForbiddenException('Analytics are restricted to managers and admins.');
+    }
+
     const cycle = await this.prisma.performanceCycle.findFirst({ where: { id: cycleId, companyId: req.user.companyId } });
     if (!cycle) throw new NotFoundException('Performance cycle not found');
     const ecs = await this.prisma.performanceEmployeeCycle.findMany({

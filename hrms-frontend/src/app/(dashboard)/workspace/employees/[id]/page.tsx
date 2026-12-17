@@ -33,6 +33,7 @@ import {
   Clock,
   KeyRound,
   Copy,
+  MessageCircle,
   RefreshCw, Camera } from "lucide-react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -167,6 +168,17 @@ export default function EmployeeDetailsPage() {
   const [generatedPassword, setGeneratedPassword] = useState<string | null>(null);
   const [loginAccessCopied, setLoginAccessCopied] = useState(false);
 
+  // v3.37.0 — WhatsApp sharing: staff without email get their login details
+  // or a one-time password reset link (with expiry) straight on WhatsApp.
+  const [waReset, setWaReset] = useState<{ resetUrl: string; expiresAt: string; expiresInMinutes: number; name: string; loginId: string | null } | null>(null);
+  const [waResetLoading, setWaResetLoading] = useState(false);
+  const [waResetError, setWaResetError] = useState<string | null>(null);
+  const [waCopied, setWaCopied] = useState(false);
+  // The password the admin just saved (typed, not auto-generated) — kept so
+  // it can be shared on WhatsApp exactly once.
+  const [lastSavedPassword, setLastSavedPassword] = useState<string | null>(null);
+  const [waExpiryMinutes, setWaExpiryMinutes] = useState(60);
+
   // Journey & Salary card drafts (employment type / probation months)
   const [journeyTypeDraft, setJourneyTypeDraft] = useState("");
   const [journeyProbationDraft, setJourneyProbationDraft] = useState("");
@@ -288,9 +300,17 @@ export default function EmployeeDetailsPage() {
     mutationFn: async (input: { loginUsername?: string; password?: string; autoGenerate?: boolean }) => {
       return employeesApi.updateLoginAccess(employeeId, input);
     },
-    onSuccess: (data: any) => {
+    onSuccess: (data: any, variables: { loginUsername?: string; password?: string; autoGenerate?: boolean }) => {
       if (data?.generatedPassword) {
         setGeneratedPassword(data.generatedPassword);
+      }
+      // v3.37.0 — remember the password that was just saved so it can be
+      // shared on WhatsApp once (typed passwords are never stored readable).
+      if (variables?.password) {
+        setLastSavedPassword(variables.password);
+        setGeneratedPassword(null);
+      } else if (!variables?.autoGenerate) {
+        setLastSavedPassword(null);
       }
       setPasswordDraft("");
       setPasswordPanelOpen(false);
@@ -312,6 +332,68 @@ export default function EmployeeDetailsPage() {
       setTimeout(() => setFeedbackMessage(null), 5000);
     },
   });
+
+  // ===================== v3.37.0 — WHATSAPP SHARING =====================
+  // Staff without email get their login details / a one-time reset link on
+  // WhatsApp. wa.me opens a chat with the ready-made message pre-filled; a
+  // copy fallback covers profiles without a mobile number.
+  const waPhoneDigits = String((employee as any)?.phone || "").replace(/\D/g, "");
+  const waTarget = waPhoneDigits.length === 10 ? `91${waPhoneDigits}` : waPhoneDigits;
+  const waLoginId = loginAccess?.loginUsername || (employee as any)?.employeeCode || "";
+  const waPortalUrl = typeof window !== "undefined" ? `${window.location.origin}/login` : "/login";
+  const waSharedPassword = lastSavedPassword || generatedPassword;
+
+  const waBuildUrl = (message: string) =>
+    waTarget ? `https://wa.me/${waTarget}?text=${encodeURIComponent(message)}` : null;
+
+  const waLoginMessage = [
+    `Hi ${(employee as any)?.firstName || "there"} 👋`,
+    "",
+    `Your HR portal login details:`,
+    `🔗 Login page: ${waPortalUrl}`,
+    `👤 Login ID: ${waLoginId || "(your Employee ID)"}`,
+    ...(waSharedPassword ? [`🔑 Password: ${waSharedPassword}`] : []),
+    "",
+    `Please change your password after first login.`,
+  ].join("\n");
+
+  const waCopy = async (text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setWaCopied(true);
+      setTimeout(() => setWaCopied(false), 2000);
+    } catch {
+      // Clipboard unavailable — ignore
+    }
+  };
+
+  const waGenerateResetLink = async () => {
+    setWaResetLoading(true);
+    setWaResetError(null);
+    try {
+      const res = await employeesApi.whatsappResetLink(employeeId, waExpiryMinutes);
+      setWaReset(res);
+    } catch (e: any) {
+      setWaResetError(e?.response?.data?.message || "Could not generate a reset link.");
+    } finally {
+      setWaResetLoading(false);
+    }
+  };
+
+  const waResetMessage = waReset
+    ? [
+        `Hi ${waReset.name || (employee as any)?.firstName || "there"},`,
+        "",
+        `Reset your HR portal password using this one-time link:`,
+        `${waReset.resetUrl}`,
+        "",
+        `⏳ Valid until: ${new Date(waReset.expiresAt).toLocaleString()}`,
+        `👤 Login ID: ${waReset.loginId || waLoginId || "(your Employee ID)"}`,
+        "",
+        `If you didn't ask for this, please ignore this message.`,
+      ].join("\n")
+    : null;
+  // =====================================================================
 
   // Mutation: Update journey (employment type / probation length)
   const updateJourneyMutation = useMutation({
@@ -2018,6 +2100,141 @@ export default function EmployeeDetailsPage() {
                               Cancel
                             </Button>
                           </div>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* v3.37.0 — Share via WhatsApp: staff without email get
+                        their login details or a one-time reset link (with
+                        expiry) straight on their mobile number. */}
+                    <div className="border-t border-border pt-4 space-y-3">
+                      <div className="flex items-center gap-2">
+                        <MessageCircle className="h-4 w-4 text-emerald-600" />
+                        <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                          Share via WhatsApp
+                        </p>
+                        {waPhoneDigits ? (
+                          <span className="ml-auto text-[11px] text-muted-foreground font-mono">
+                            {waTarget}
+                          </span>
+                        ) : null}
+                      </div>
+
+                      {!waPhoneDigits && (
+                        <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg p-2.5">
+                          No mobile number on this profile — add a phone number to open
+                          WhatsApp directly. You can still copy the message and paste it
+                          anywhere.
+                        </p>
+                      )}
+
+                      {waSharedPassword && (
+                        <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 dark:bg-emerald-950/30 p-3 space-y-2">
+                          <p className="text-xs font-semibold text-emerald-900 dark:text-emerald-300">
+                            Fresh password ready — share it now (it is not stored readable):
+                          </p>
+                          <div className="flex flex-wrap gap-2">
+                            {waBuildUrl(waLoginMessage) && (
+                              <Button
+                                type="button"
+                                size="sm"
+                                className="gap-1.5 bg-[#25D366] hover:bg-[#1fbf5b] text-white border-0"
+                                onClick={() => window.open(waBuildUrl(waLoginMessage)!, "_blank")}
+                              >
+                                <Send className="h-3.5 w-3.5" />
+                                Open WhatsApp
+                              </Button>
+                            )}
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              className="gap-1.5"
+                              onClick={() => waCopy(waLoginMessage)}
+                            >
+                              <Copy className="h-3.5 w-3.5" />
+                              {waCopied ? "Copied!" : "Copy message"}
+                            </Button>
+                          </div>
+                        </div>
+                      )}
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <select
+                          value={waExpiryMinutes}
+                          onChange={(e) => setWaExpiryMinutes(Number(e.target.value))}
+                          className="h-9 rounded-lg border border-border bg-card px-2 text-xs"
+                          title="How long the reset link stays valid"
+                        >
+                          <option value={15}>15 minutes</option>
+                          <option value={60}>1 hour</option>
+                          <option value={360}>6 hours</option>
+                          <option value={1440}>24 hours</option>
+                        </select>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          className="gap-1.5"
+                          onClick={waGenerateResetLink}
+                          disabled={waResetLoading}
+                        >
+                          {waResetLoading ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <KeyRound className="h-3.5 w-3.5" />
+                          )}
+                          Generate password reset link
+                        </Button>
+                      </div>
+
+                      {waResetError && (
+                        <p className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-lg p-2.5">
+                          {waResetError}
+                        </p>
+                      )}
+
+                      {waReset && waResetMessage && (
+                        <div className="rounded-xl border border-sky-200 bg-sky-50/60 dark:bg-sky-950/30 p-3 space-y-2">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <p className="text-xs font-semibold text-sky-900 dark:text-sky-300">
+                              One-time reset link ready
+                            </p>
+                            <span className="text-[11px] text-sky-800/80 dark:text-sky-300/80">
+                              Expires {new Date(waReset.expiresAt).toLocaleString()} ({waReset.expiresInMinutes} min)
+                            </span>
+                          </div>
+                          <p className="font-mono text-[11px] text-sky-900 dark:text-sky-200 break-all bg-background rounded border border-sky-200 px-2 py-1.5">
+                            {waReset.resetUrl}
+                          </p>
+                          <div className="flex flex-wrap gap-2">
+                            {waBuildUrl(waResetMessage) && (
+                              <Button
+                                type="button"
+                                size="sm"
+                                className="gap-1.5 bg-[#25D366] hover:bg-[#1fbf5b] text-white border-0"
+                                onClick={() => window.open(waBuildUrl(waResetMessage)!, "_blank")}
+                              >
+                                <Send className="h-3.5 w-3.5" />
+                                Open WhatsApp
+                              </Button>
+                            )}
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              className="gap-1.5"
+                              onClick={() => waCopy(waResetMessage)}
+                            >
+                              <Copy className="h-3.5 w-3.5" />
+                              {waCopied ? "Copied!" : "Copy message"}
+                            </Button>
+                          </div>
+                          <p className="text-[10px] text-sky-900/70 dark:text-sky-300/70">
+                            The message arrives pre-filled with the employee's name, the link,
+                            its expiry and their login ID — just press send. Generating a new
+                            link invalidates the previous one.
+                          </p>
                         </div>
                       )}
                     </div>

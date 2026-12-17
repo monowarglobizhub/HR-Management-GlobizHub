@@ -89,7 +89,7 @@ export function decrypt(
       decrypted += decipher.final('utf8');
       return decrypted;
     } catch {
-      return encryptedText;
+      return null; // v3.38.0 — fail closed: auth-tag failure must not leak ciphertext hex
     }
   }
 
@@ -104,10 +104,10 @@ export function decrypt(
       decrypted += decipher.final('utf8');
       return decrypted;
     } catch {
-      return encryptedText;
+      return null; // v3.38.0 — fail closed: auth-tag failure must not leak ciphertext hex
     }
   }
 
   // If not in encrypted format (e.g. plain text stored previously), return as-is
-  return encryptedText;
+  return null; // v3.38.0 — fail closed: auth-tag failure must not leak ciphertext hex
 }

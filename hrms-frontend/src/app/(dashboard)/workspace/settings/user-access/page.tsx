@@ -8,7 +8,7 @@
 
 import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Building2, Copy, KeyRound, Loader2, RefreshCw, Save, ShieldCheck } from "lucide-react";
+import { Building2, Copy, KeyRound, Loader2, RefreshCw, Save, Send, ShieldCheck } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -401,6 +401,32 @@ function UserAccessPageInner() {
                 <Button variant="outline" size="sm" onClick={copyPassword}>
                   <Copy className="h-3.5 w-3.5 mr-1.5" /> {copied ? "Copied" : "Copy password"}
                 </Button>
+                {/* v3.37.0 — share the fresh credentials on WhatsApp (staff
+                    without email get their login on their mobile number). */}
+                {(() => {
+                  const digits = String((loginState as any)?.phone || "").replace(/\D/g, "");
+                  const target = digits.length === 10 ? `91${digits}` : digits;
+                  if (!target) return null;
+                  const msg = [
+                    `Hi ${loginEmp?.firstName || ""} 👋`,
+                    "",
+                    `Your HR portal login details:`,
+                    `🔗 Login page: ${typeof window !== "undefined" ? window.location.origin : ""}/login`,
+                    `👤 Login ID: ${loginUsername || loginEmp?.employeeCode || ""}`,
+                    `🔑 Password: ${issuedPassword}`,
+                    "",
+                    `Please change your password after first login.`,
+                  ].join("\n");
+                  return (
+                    <Button
+                      size="sm"
+                      className="bg-[#25D366] hover:bg-[#1fbf5b] text-white border-0"
+                      onClick={() => window.open(`https://wa.me/${target}?text=${encodeURIComponent(msg)}`, "_blank")}
+                    >
+                      <Send className="h-3.5 w-3.5 mr-1.5" /> Share on WhatsApp
+                    </Button>
+                  );
+                })()}
                 <Button size="sm" onClick={() => setLoginEmp(null)}>Done</Button>
               </div>
             </div>

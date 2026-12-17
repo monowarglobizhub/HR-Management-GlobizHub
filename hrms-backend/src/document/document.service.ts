@@ -307,9 +307,15 @@ export class DocumentService {
       throw new NotFoundException('Document not found');
     }
 
-    if (document.employee && document.employee.companyId !== companyId) {
+    // v3.38.0 — COMPANY-policy documents have employeeId = null, so the
+    // employee check skipped them and any admin could verify/reject another
+    // tenant's policy documents with a known uuid.
+    if (
+      (document.employee && document.employee.companyId !== companyId) ||
+      (!document.employee && document.companyId !== companyId)
+    ) {
       throw new ForbiddenException(
-        'This document belongs to an employee of a different company.',
+        'This document belongs to a different company.',
       );
     }
 

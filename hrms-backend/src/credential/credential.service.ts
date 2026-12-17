@@ -2,6 +2,7 @@ import {
   Injectable,
   NotFoundException,
   BadRequestException,
+  ForbiddenException,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateCredentialDto } from './dto/create-credential.dto';
@@ -67,7 +68,14 @@ export class CredentialService {
     targetEmployeeId: string,
     dto: CreateCredentialDto,
   ) {
+    // v3.38.0 — no target, no create: an undefined employeeId used to fall
+    // through to an arbitrary employee row (Prisma strips undefined).
     const employeeId = dto.employeeId || targetEmployeeId;
+    if (!employeeId) {
+      throw new BadRequestException(
+        'An employee is required to attach a credential to.',
+      );
+    }
 
     const employee = await this.prisma.employee.findFirst({
       where: { id: employeeId, companyId },
@@ -128,12 +136,26 @@ export class CredentialService {
     companyId: string,
     id: string,
     dto: UpdateCredentialDto,
+    actorId?: string,
+    actorRole?: string,
   ) {
     const existing = await this.prisma.professionalCredential.findFirst({
       where: { id, companyId },
     });
     if (!existing) {
       throw new NotFoundException('Credential record not found.');
+    }
+
+    // v3.38.0 — ownership: employees may edit their OWN credentials; anyone
+    // else needs an HR/Admin role (the route previously had no check at all).
+    const privileged =
+      actorRole === 'SUPER_ADMIN' ||
+      actorRole === 'OWNER' ||
+      actorRole === 'HR_HEAD';
+    if (actorId && existing.employeeId !== actorId && !privileged) {
+      throw new ForbiddenException(
+        'You can only edit your own credentials.',
+      );
     }
 
     const updated = await this.prisma.professionalCredential.update({
@@ -153,8 +175,18 @@ export class CredentialService {
         doesNotExpire: dto.doesNotExpire ?? existing.doesNotExpire,
         documentUrl: dto.documentUrl ?? existing.documentUrl,
         notes: dto.notes ?? existing.notes,
-        // If renewed, reset status to PENDING verification
-        verificationStatus: 'PENDING',
+        // v3.38.0 FIX — only a change to a VERIFIABLE field resets the
+        // verification status; editing a note used to wipe it to PENDING.
+        verificationStatus:
+          dto.registrationNumber !== existing.registrationNumber ||
+          dto.issuingAuthority !== existing.issuingAuthority ||
+          dto.credentialType !== existing.credentialType ||
+          dto.issueDate !== undefined ||
+          dto.expiryDate !== undefined ||
+          dto.doesNotExpire !== undefined ||
+          dto.documentUrl !== undefined
+            ? 'PENDING'
+            : existing.verificationStatus,
       },
       include: {
         employee: {
@@ -196,6 +228,11 @@ export class CredentialService {
   }
 
   async getEmployeeCredentials(companyId: string, employeeId: string) {
+    // v3.38.0 — a missing employeeId must throw, not widen: Prisma strips
+    // undefined from `where`, so undefined returned EVERY employee's records.
+    if (!employeeId) {
+      throw new BadRequestException('Employee context is required.');
+    }
     const credentials = await this.prisma.professionalCredential.findMany({
       where: { companyId, employeeId },
       orderBy: { expiryDate: 'asc' },

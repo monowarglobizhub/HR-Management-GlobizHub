@@ -147,7 +147,7 @@ export const fmtMoney = (n: number | string | null | undefined) => {
 };
 
 /** Escape a value for CSV output */
-function csvCell(v: unknown): string {
+export function csvCell(v: unknown): string {
   const s = v === null || v === undefined ? '' : String(v);
   if (/[",\n\r]/.test(s)) {
     return `"${s.replace(/"/g, '""')}"`;

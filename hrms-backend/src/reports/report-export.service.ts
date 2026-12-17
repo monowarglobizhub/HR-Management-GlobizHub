@@ -4,7 +4,7 @@ import {
   LetterheadPdf,
   loadLogoBuffer,
 } from '../common/pdf/pdf.util';
-import { fmtDate, fmtDateTime } from './report-range';
+import { fmtDate, fmtDateTime , csvCell } from './report-range';
 
 export type ExportFormat = 'csv' | 'excel' | 'pdf';
 
@@ -50,9 +50,14 @@ export class ReportExportService {
     const parts: string[] = [];
     for (const t of tables) {
       parts.push(t.title.toUpperCase());
-      parts.push(t.columns.map((c) => c.label).join(','));
+      // v3.38.0 FIX — money cells contain Indian-grouped commas ("1,23,456.00"):
+      // unquoted, every column after the first money value shifted. csvCell
+      // quotes when needed.
+      parts.push(t.columns.map((c) => csvCell(c.label)).join(','));
       for (const row of t.rows) {
-        parts.push(t.columns.map((c) => fmtCell(row[c.key], c.money)).join(','));
+        parts.push(
+          t.columns.map((c) => csvCell(fmtCell(row[c.key], c.money))).join(','),
+        );
       }
       parts.push('');
     }

@@ -236,6 +236,26 @@ export default function HRPayrollDashboard() {
     return formatCompanyCurrency(amount, { decimals: 2 });
   };
 
+  // v3.37.0 FIX — India FY runs April–March: Jan–Mar belong to the
+  // PREVIOUS year's FY (Form 24Q Q4 of Jan 2026 = FY 2025-26, not 2026-27).
+  const financialYearFor = (year: number, month: number) =>
+    month <= 3 ? `${year - 1}-${year}` : `${year}-${year + 1}`;
+
+  // v3.37.0 FIX — the toolbar "Search employee..." input was never wired
+  // to state and filtered nothing.
+  const [adminSearch, setAdminSearch] = useState("");
+  const filteredPayrolls = (payrolls || []).filter((record: any) => {
+    const q = adminSearch.trim().toLowerCase();
+    if (!q) return true;
+    const name =
+      `${record.employee?.firstName || ""} ${record.employee?.lastName || ""}`.toLowerCase();
+    return (
+      name.includes(q) ||
+      (record.employee?.employeeCode || "").toLowerCase().includes(q) ||
+      (record.employee?.loginUsername || "").toLowerCase().includes(q)
+    );
+  });
+
   // ✅ Official payslip PDF via jsPDF (replaces window.print canvas flow)
   const handleAdminPayslipPdf = async (payslip: any) => {
     const bd = payslip.breakdown || {};
@@ -243,19 +263,34 @@ export default function HRPayrollDashboard() {
       payslip.company?.settings?.currency ||
       getCompanyCurrency(JSON.parse(localStorage.getItem("user") || "{}"));
     const earningLabels: Record<string, string> = {
-      basic: "Basic Pay", hra: "HRA", conveyance: "Conveyance",
-      medical: "Medical", special: "Special Allowance", total: "Gross Earnings",
-      overtime: "Overtime", nightShift: "Night Shift Allowance", arrears: "Arrears",
+      basic: "Basic Pay", dearnessAllowance: "Dearness Allowance", hra: "HRA", conveyance: "Conveyance",
+      medical: "Medical", special: "Special Allowance", otherAllowances: "Other Allowances",
+      customEarnings: "Custom Earnings", overtimePay: "Overtime",
+      nightShift: "Night Shift Allowance", arrearsPay: "Arrears",
     };
     const deductionLabels: Record<string, string> = {
-      pf: "Provident Fund", esi: "ESI", professionalTax: "Professional Tax",
-      tds: "TDS", loan: "Loan EMI", loanDeductions: "Loan Deduction",
-      unpaidLeaves: "Unpaid Leave LOP", other: "Other Deductions", total: "Total Deductions",
+      pf: "Provident Fund", employeeEsi: "ESI", profTax: "Professional Tax",
+      tax: "TDS", loanDeduction: "Loan EMI", customDeductions: "Other Deductions",
+      lop: "Unpaid Leave LOP",
     };
-    const pickEntries = (obj: any, labels: Record<string, string>) =>
-      Object.entries(obj || {})
-        .filter(([k, v]) => k !== "total" && Number(v) !== 0)
-        .map(([k, v]) => ({ label: labels[k] || k, amount: Number(v) }));
+    // v3.37.0 FIX — the payslip must show EARNED amounts and only real
+    // employee deductions. The old code iterated every breakdown key,
+    // printing "₹NaN" for object/string keys (insurance, tdsSource) and
+    // listing employer costs (employerPf/employerEsi) as deductions.
+    const EARNED_KEYS = [
+      "earnedBasic", "earnedDa", "earnedHra", "earnedConveyance",
+      "earnedMedical", "earnedSpecial", "earnedOtherAllowances",
+      "earnedCustomEarnings", "overtimePay", "arrearsPay",
+    ];
+    const DEDUCTION_KEYS = [
+      "pf", "employeeEsi", "profTax", "tax", "loanDeduction",
+      "customDeductions", "lop",
+    ];
+    const pickEntries = (obj: any, keys: string[], labels: Record<string, string>) =>
+      keys
+        .map((k) => ({ k, v: Number(obj?.[k]) }))
+        .filter(({ v }) => Number.isFinite(v) && v !== 0)
+        .map(({ k, v }) => ({ label: labels[k] || k, amount: v }));
     const emp = payslip.employee || {};
     // v3.9.8 branding: signed payload logo, else the Settings → Branding one
     const logoDataUrl =
@@ -280,15 +315,33 @@ export default function HRPayrollDashboard() {
         logoDataUrl,
         poweredBy: branding.poweredBy,
       },
-      earnings: pickEntries(bd.earnings, earningLabels),
-      deductions: pickEntries(bd.deductions, deductionLabels),
+      earnings: [
+        ...pickEntries(bd.earnings, EARNED_KEYS, earningLabels),
+        // Bonus is paid in full on top of earned wages
+        ...(Number(bd.bonuses?.total) ? [{ label: "Bonus", amount: Number(bd.bonuses.total) }] : []),
+      ],
+      deductions: [
+        ...pickEntries(bd.deductions, DEDUCTION_KEYS, deductionLabels),
+        // Group-insurance premium is part of the deduction total
+        ...(Number(bd.deductions?.insurance?.total)
+          ? [{ label: "Insurance", amount: Number(bd.deductions.insurance.total) }]
+          : []),
+      ],
+      // v3.37.0 FIX — employer contributions come from the statutory
+      // snapshot the engine already computed (the old recomputation
+      // divided the annual EPF ceiling by 12 and called it EPS).
       employerContribs: {
-        epfEr: Number(emp.salaryStructure?.pfContribution ?? 0) || undefined,
-        eps: Number(emp.salaryStructure?.pfContribution ?? 0) ? Math.round(Number(emp.salaryStructure.pfContribution) * 8.33 / 12) : undefined,
-        edli: Number(emp.salaryStructure?.basicSalary ?? 0) ? Math.round(Math.min(Number(emp.salaryStructure.basicSalary), 25000) * 0.005) : undefined,
-        esicEr: Number(emp.salaryStructure) && (Number(payslip.basicPay ?? 0) + Number(payslip.allowances ?? 0)) <= 21000 ? Math.ceil((Number(payslip.basicPay ?? 0) + Number(payslip.allowances ?? 0)) * 0.0325) : undefined,
+        epfEr: Number(bd.statutory?.employerPf ?? 0) || undefined,
+        eps: Number(bd.statutory?.employerEps ?? 0) || undefined,
+        edli:
+          Number(bd.statutory?.pfWages ?? 0) > 0
+            ? Math.round(Math.min(Number(bd.statutory.pfWages), 25000) * 0.005)
+            : undefined,
+        esicEr: Number(bd.statutory?.employerEsi ?? 0) || undefined,
       },
-      grossEarnings: Number(bd.earnings?.total ?? (Number(payslip.basicPay ?? 0) + Number(payslip.allowances ?? 0))),
+      grossEarnings: Number(
+        bd.earnings?.earnedGross ?? bd.earnings?.total ?? payslip.netSalary ?? 0,
+      ) + Number(bd.bonuses?.total ?? 0),
       totalDeductions: Number(bd.deductions?.total ?? payslip.deductions ?? 0),
       netSalary: Number(payslip.netSalary ?? 0),
       payslipNumber: payslip.id?.slice(0, 8)?.toUpperCase(),
@@ -380,7 +433,7 @@ export default function HRPayrollDashboard() {
     queryKey: ["companyTaxDeclarations", selectedYear],
     queryFn: async () => {
       try {
-        const fy = `${selectedYear}-${Number(selectedYear) + 1}`;
+        const fy = financialYearFor(Number(selectedYear), Number(selectedMonth));
         return await payrollApi.listCompanyTaxDeclarations(fy);
       } catch {
         return [];
@@ -612,9 +665,13 @@ export default function HRPayrollDashboard() {
               <SelectValue placeholder="Year" />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="2024">2024</SelectItem>
-              <SelectItem value="2025">2025</SelectItem>
-              <SelectItem value="2026">2026</SelectItem>
+              {/* v3.37.0 — dynamic years: the hardcoded 2024–2026 list
+                  would have broken in Jan 2027. */}
+              {Array.from({ length: 8 }, (_, i) => new Date().getFullYear() + 1 - i).map((y) => (
+                <SelectItem key={y} value={String(y)}>
+                  {y}
+                </SelectItem>
+              ))}
             </SelectContent>
           </Select>
           </div>
@@ -685,6 +742,8 @@ export default function HRPayrollDashboard() {
             <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
             <Input
               placeholder="Search employee..."
+              value={adminSearch}
+              onChange={(e) => setAdminSearch(e.target.value)}
               className="pl-9 h-9 bg-fill border-0 rounded-[10px] text-[13px]"
             />
           </div>
@@ -886,7 +945,7 @@ export default function HRPayrollDashboard() {
                 try {
                   const m = Number(selectedMonth);
                   const q = m <= 3 ? "Q4" : m <= 6 ? "Q1" : m <= 9 ? "Q2" : "Q3";
-                  const fy = `${selectedYear}-${Number(selectedYear) + 1}`;
+                  const fy = financialYearFor(m, m);
                   const res = await payrollApi.downloadForm24Q(q as any, fy);
                   const url = window.URL.createObjectURL(new Blob([res.data]));
                   const link = document.createElement("a");
@@ -1292,15 +1351,18 @@ export default function HRPayrollDashboard() {
         {/* Data Table */}
         {loadingPayrolls ? (
           <TableSkeleton rowCount={6} columnCount={7} showSearch={false} />
-        ) : payrolls?.length === 0 ? (
+        ) : filteredPayrolls.length === 0 ? (
           <div className="p-16 text-center text-slate-500">
             <Calculator className="w-12 h-12 mx-auto text-slate-300 mb-3" />
             <p className="text-lg font-medium text-slate-900">
-              No payroll records found
+              {(payrolls || []).length === 0
+                ? "No payroll records found"
+                : "No employees match your search"}
             </p>
             <p className="text-sm mt-1">
-              Run the payroll engine to generate salaries for {selectedMonth}/
-              {selectedYear}.
+              {(payrolls || []).length === 0
+                ? `Run the payroll engine to generate salaries for ${selectedMonth}/${selectedYear}.`
+                : `Nothing matches "${adminSearch}" — clear the search box to see everyone.`}
             </p>
           </div>
         ) : (
@@ -1321,7 +1383,7 @@ export default function HRPayrollDashboard() {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {payrolls?.map((record: any) => (
+              {filteredPayrolls.map((record: any) => (
                 <TableRow
                   key={record.id}
                   className="hover:bg-slate-50/80 cursor-pointer"
@@ -1514,8 +1576,7 @@ export default function HRPayrollDashboard() {
                   <div className="flex justify-between">
                     <span className="text-slate-500">Designation:</span>{" "}
                     <span className="font-semibold text-slate-900">
-                      {selectedPayslip.employee?.designation ||
-                        "Software Engineer"}
+                      {selectedPayslip.employee?.designation?.name || "N/A"}
                     </span>
                   </div>
                 </div>
@@ -1552,55 +1613,68 @@ export default function HRPayrollDashboard() {
                     <span>Earnings</span>
                     <span>Amount</span>
                   </div>
-                  <div className="p-3 border-r border-b border-slate-200 flex justify-between text-sm">
-                    <span className="text-slate-600">Basic</span>
-                    <span className="font-medium text-slate-900">
-                      {formatCurrency(
-                        selectedPayslip.breakdown?.earnings?.basic || 0,
-                      )}
-                    </span>
-                  </div>
-                  <div className="p-3 border-r border-b border-slate-200 flex justify-between text-sm">
-                    <span className="text-slate-600">House Rent Allowance</span>
-                    <span className="font-medium text-slate-900">
-                      {formatCurrency(
-                        selectedPayslip.breakdown?.earnings?.hra || 0,
-                      )}
-                    </span>
-                  </div>
-                  <div className="p-3 border-r border-b border-slate-200 flex justify-between text-sm">
-                    <span className="text-slate-600">Conveyance Allowance</span>
-                    <span className="font-medium text-slate-900">
-                      {formatCurrency(
-                        selectedPayslip.breakdown?.earnings?.conveyance || 0,
-                      )}
-                    </span>
-                  </div>
-                  <div className="p-3 border-r border-b border-slate-200 flex justify-between text-sm">
-                    <span className="text-slate-600">Medical Allowance</span>
-                    <span className="font-medium text-slate-900">
-                      {formatCurrency(
-                        selectedPayslip.breakdown?.earnings?.medical || 0,
-                      )}
-                    </span>
-                  </div>
-                  <div className="p-3 border-r border-b border-slate-200 flex justify-between text-sm">
-                    <span className="text-slate-600">Special Allowance</span>
-                    <span className="font-medium text-slate-900">
-                      {formatCurrency(
-                        selectedPayslip.breakdown?.earnings?.special || 0,
-                      )}
-                    </span>
-                  </div>
-
-                  <div className="p-3 border-r border-b border-slate-200 flex justify-between font-bold bg-slate-50">
-                    <span className="text-slate-900">Total Earnings</span>
-                    <span className="text-emerald-600">
-                      {formatCurrency(
-                        selectedPayslip.breakdown?.earnings?.total || 0,
-                      )}
-                    </span>
-                  </div>
+                  {/* v3.37.0 FIX — data-driven earned rows: the rows now add
+                      up to the Total shown below them (old modal listed 5
+                      hardcoded rows while the total included DA, custom
+                      earnings, overtime, arrears and bonus). */}
+                  {(() => {
+                    const e = selectedPayslip.breakdown?.earnings || {};
+                    const rows: Array<{ label: string; amount: number }> = [];
+                    const push = (label: string, v: any) => {
+                      const n = Number(v);
+                      if (Number.isFinite(n) && n !== 0) rows.push({ label, amount: n });
+                    };
+                    if (e.earnedBasic != null) {
+                      push("Basic Pay", e.earnedBasic);
+                      push("Dearness Allowance", e.earnedDa);
+                      push("House Rent Allowance", e.earnedHra);
+                      push("Conveyance Allowance", e.earnedConveyance);
+                      push("Medical Allowance", e.earnedMedical);
+                      push("Special Allowance", e.earnedSpecial);
+                      push("Other Allowances", e.earnedOtherAllowances);
+                      push("Custom Earnings", e.earnedCustomEarnings);
+                      push("Overtime", e.overtimePay);
+                      push("Arrears", e.arrearsPay);
+                    } else {
+                      // legacy records: contracted breakdown
+                      push("Basic", e.basic);
+                      push("Dearness Allowance", e.dearnessAllowance);
+                      push("House Rent Allowance", e.hra);
+                      push("Conveyance Allowance", e.conveyance);
+                      push("Medical Allowance", e.medical);
+                      push("Special Allowance", e.special);
+                      push("Other Allowances", e.otherAllowances);
+                      push("Custom Earnings", e.customEarnings);
+                      push("Overtime", e.overtimePay);
+                      push("Arrears", e.arrearsPay);
+                    }
+                    push("Bonus", selectedPayslip.breakdown?.bonuses?.total);
+                    return (
+                      <>
+                        {rows.map((r) => (
+                          <div key={r.label} className="p-3 border-r border-b border-slate-200 flex justify-between text-sm">
+                            <span className="text-slate-600">{r.label}</span>
+                            <span className="font-medium text-slate-900">
+                              {formatCurrency(r.amount)}
+                            </span>
+                          </div>
+                        ))}
+                        <div className="p-3 border-r border-b border-slate-200 flex justify-between font-bold bg-slate-50">
+                          <span className="text-slate-900">Total Earnings</span>
+                          <span className="text-emerald-600">
+                            {formatCurrency(
+                              Number(
+                                selectedPayslip.breakdown?.earnings?.earnedGross ??
+                                  selectedPayslip.breakdown?.earnings?.total ??
+                                  0,
+                              ) +
+                                (Number(selectedPayslip.breakdown?.bonuses?.total) || 0),
+                            )}
+                          </span>
+                        </div>
+                      </>
+                    );
+                  })()}
                 </div>
 
                 {/* DEDUCTIONS */}
@@ -1609,60 +1683,59 @@ export default function HRPayrollDashboard() {
                     <span>Deductions</span>
                     <span>Amount</span>
                   </div>
-                  <div className="p-3 border-r border-b border-slate-200 flex justify-between text-sm">
-                    <span className="text-slate-600">EPF contribution</span>
-                    <span className="font-medium text-slate-900">
-                      {formatCurrency(
-                        selectedPayslip.breakdown?.deductions?.pf || 0,
-                      )}
-                    </span>
-                  </div>
-                  <div className="p-3 border-r border-b border-slate-200 flex justify-between text-sm">
-                    <span className="text-slate-600">Income Tax</span>
-                    <span className="font-medium text-slate-900">
-                      {formatCurrency(
-                        selectedPayslip.breakdown?.deductions?.tax || 0,
-                      )}
-                    </span>
-                  </div>
-                  <div className="p-3 border-r border-b border-slate-200 flex justify-between text-sm">
-                    <span className="text-slate-600">Professional Tax</span>
-                    <span className="font-medium text-slate-900">
-                      {formatCurrency(
-                        selectedPayslip.breakdown?.deductions?.profTax || 0,
-                      )}
-                    </span>
-                  </div>
-                  <div className="p-3 border-r border-b border-slate-200 flex justify-between text-sm">
-                    <span className="text-slate-600 flex items-center">
-                      Loss of Pay{" "}
-                      <Badge
-                        variant="outline"
-                        className="ml-2 text-[10px] py-0"
-                      >
-                        {selectedPayslip.unpaidLeaves} days
-                      </Badge>
-                    </span>
-                    <span className="font-medium text-rose-600">
-                      {formatCurrency(
-                        selectedPayslip.breakdown?.deductions?.lop || 0,
-                      )}
-                    </span>
-                  </div>
-                  {/* Empty Spacer to align with Earnings (which has 1 extra row) */}
-                  <div className="p-3 border-r border-b border-slate-200 flex justify-between text-sm text-transparent select-none">
-                    {" "}
-                    Spacer{" "}
-                  </div>
-
-                  <div className="p-3 border-r border-b border-slate-200 flex justify-between font-bold bg-slate-50">
-                    <span className="text-slate-900">Total Deductions</span>
-                    <span className="text-rose-600">
-                      {formatCurrency(
-                        selectedPayslip.breakdown?.deductions?.total || 0,
-                      )}
-                    </span>
-                  </div>
+                  {/* v3.37.0 FIX — data-driven deduction rows (ESI, insurance,
+                      loan and custom deductions were silently missing) and
+                      the leftover invisible "Spacer" text node removed. */}
+                  {(() => {
+                    const d = selectedPayslip.breakdown?.deductions || {};
+                    const rows: Array<{ label: string; amount: number; danger?: boolean }> = [];
+                    const push = (label: string, v: any, danger = false) => {
+                      const n = Number(v);
+                      if (Number.isFinite(n) && n !== 0) rows.push({ label, amount: n, danger });
+                    };
+                    push("EPF contribution", d.pf);
+                    push("ESI", d.employeeEsi);
+                    push("Income Tax (TDS)", d.tax);
+                    push("Professional Tax", d.profTax);
+                    push("Insurance", d.insurance?.total);
+                    push("Loan EMI", d.loanDeduction);
+                    push("Other Deductions", d.customDeductions);
+                    push("Loss of Pay", d.lop, true);
+                    return (
+                      <>
+                        {rows.map((r) => (
+                          <div key={r.label} className="p-3 border-r border-b border-slate-200 flex justify-between text-sm">
+                            <span className="text-slate-600 flex items-center">
+                              {r.label}
+                              {r.danger && selectedPayslip.unpaidLeaves ? (
+                                <Badge
+                                  variant="outline"
+                                  className="ml-2 text-[10px] py-0"
+                                >
+                                  {selectedPayslip.unpaidLeaves} days
+                                </Badge>
+                              ) : null}
+                            </span>
+                            <span
+                              className={`font-medium ${
+                                r.danger ? "text-rose-600" : "text-slate-900"
+                              }`}
+                            >
+                              {formatCurrency(r.amount)}
+                            </span>
+                          </div>
+                        ))}
+                        <div className="p-3 border-r border-b border-slate-200 flex justify-between font-bold bg-slate-50">
+                          <span className="text-slate-900">Total Deductions</span>
+                          <span className="text-rose-600">
+                            {formatCurrency(
+                              selectedPayslip.breakdown?.deductions?.total || 0,
+                            )}
+                          </span>
+                        </div>
+                      </>
+                    );
+                  })()}
                 </div>
               </div>
 

@@ -56,7 +56,7 @@ const ALLOWED_SETTINGS_FIELDS = new Set([
   'city',
   'state',
   'country',
-  'zipCode',
+  'pincode',
   'themeColor',
   // Report auto-email (uses the tenant SMTP config)
   'reportEmailEnabled',

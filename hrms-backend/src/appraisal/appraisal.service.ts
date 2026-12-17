@@ -298,7 +298,7 @@ export class AppraisalService {
         title: data.title.trim(),
         kra: data.kra?.trim() || null,
         description: data.description?.trim() || null,
-        weight: Math.min(Math.max(Number(data.weight) || 20, 0), 100),
+        weight: Math.min(Math.max(Number.isFinite(Number(data.weight)) ? Math.max(0, Math.min(100, Number(data.weight))) : 20, 0), 100),
         target: data.target?.trim() || null,
         dueDate: data.dueDate ? new Date(data.dueDate) : null,
         status: 'DRAFT',
@@ -309,6 +309,19 @@ export class AppraisalService {
       this.notify(req.user.companyId, targetId, 'New goal assigned', `A new goal "${goal.title}" was added for cycle "${cycle.name}".`);
     }
     return goal;
+  }
+
+  // v3.38.0 — helper
+  private async assertCycleOpenForGoals(cycleId: string) {
+    const cycle = await this.prisma.appraisalCycle.findUnique({
+      where: { id: cycleId },
+      select: { status: true },
+    });
+    if (cycle && !['DRAFT', 'ACTIVE'].includes(cycle.status)) {
+      throw new ForbiddenException(
+        'This appraisal cycle is closed — goals can no longer be edited.',
+      );
+    }
   }
 
   async updateGoal(req: any, goalId: string, data: any) {

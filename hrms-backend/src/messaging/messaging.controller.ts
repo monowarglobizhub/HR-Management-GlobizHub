@@ -33,7 +33,9 @@ const MAX_FILE_SIZE = 15 * 1024 * 1024; // 15 MB
 export const MESSAGING_UPLOAD_DIR = join(__dirname, '..', '..', 'uploads', 'messaging');
 
 const ALLOWED_EXT = new Set([
-  '.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.bmp',
+  // v3.38.0 — .svg removed: uploaded SVGs are served inline from /uploads,
+  // so an <script> payload ran JS on the app origin for every viewer.
+  '.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp',
   '.pdf', '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx',
   '.txt', '.csv', '.md', '.json', '.zip', '.rar', '.7z',
   '.mp4', '.mp3', '.wav', '.webm',

@@ -349,10 +349,11 @@ export const payrollApi = {
 
   // Bulk status transitions from the Payroll Console (DRAFT/PENDING → APPROVED,
   // APPROVED → PAID). Backend contract: POST /payroll/bulk-status
-  // { ids: string[], status } → { updated: number, skipped: string[] }
+  // { ids: string[], status } → { updated: number, skipped: { id, reason }[] }
+  // v3.37.0 FIX — skipped rows are objects (id + reason), not strings.
   bulkStatus: async (ids: string[], status: string) => {
     const res = await api.post("/payroll/bulk-status", { ids, status });
-    return res.data as { updated: number; skipped: string[] };
+    return res.data as { updated: number; skipped: Array<{ id: string; reason: string }> };
   },
 
   // Detailed payroll rows as JSON (Reports → Payroll details view) — the
