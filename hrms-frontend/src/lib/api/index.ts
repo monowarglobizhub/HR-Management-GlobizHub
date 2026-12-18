@@ -8,6 +8,7 @@ export { authApi } from "./auth";
 export { designationsApi } from "./designations";
 export { settingsApi } from "./settings";
 export { organizationApi } from "./organization";
+export { scheduleApi } from "./schedule";
 export { auditApi } from "./audit";
 export { surveysApi } from "./surveys";
 export { marqueeApi, platformMarqueeApi } from "./marquee";

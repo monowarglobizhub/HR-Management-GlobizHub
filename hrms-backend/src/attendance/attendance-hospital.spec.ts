@@ -13,6 +13,10 @@ describe('AttendanceService - Cross-Midnight & Multi-Punch Spec', () => {
     prisma = {
       attendance: {
         findFirst: jest.fn(),
+        // v3.40.4 — closeStaleSessions (stale-seal, v3.37.0) queries
+        // attendance.findMany before every punch; default to "no stale
+        // rows" so the seal path no-ops unless a test stubs it.
+        findMany: jest.fn().mockResolvedValue([]),
         create: jest.fn(),
         update: jest.fn(),
       },
@@ -21,6 +25,15 @@ describe('AttendanceService - Cross-Midnight & Multi-Punch Spec', () => {
         create: jest.fn(),
         findMany: jest.fn(),
         update: jest.fn(),
+      },
+      // v3.40.4 — clock-out closes any open break; the mock was missing the
+      // model entirely (undefined.findFirst) for cross-midnight checkouts.
+      attendanceBreak: {
+        findFirst: jest.fn().mockResolvedValue(null),
+        findMany: jest.fn().mockResolvedValue([]),
+        update: jest.fn(),
+        updateMany: jest.fn(),
+        create: jest.fn(),
       },
       companySettings: {
         findUnique: jest.fn(),

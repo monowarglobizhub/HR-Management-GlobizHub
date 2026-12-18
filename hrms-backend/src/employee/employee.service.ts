@@ -852,11 +852,29 @@ export class EmployeeService {
       // org chart and leave approvals follow.
       let mgr: string | null | undefined = row.reportingManagerId;
       if (!mgr && row.departmentId) {
-        const dept = await this.prisma.department.findUnique({
-          where: { id: row.departmentId },
-          select: { headId: true },
-        });
-        if (dept?.headId && dept.headId !== cursor) mgr = dept.headId;
+        // v3.40.2 — branch-specific department head first, then the
+        // department-wide head
+        if (row.branchId) {
+          const perBranch = await this.prisma.departmentBranchHead.findUnique({
+            where: {
+              departmentId_branchId: {
+                departmentId: row.departmentId,
+                branchId: row.branchId,
+              },
+            },
+            select: { headId: true },
+          });
+          if (perBranch?.headId && perBranch.headId !== cursor) {
+            mgr = perBranch.headId;
+          }
+        }
+        if (!mgr) {
+          const dept = await this.prisma.department.findUnique({
+            where: { id: row.departmentId },
+            select: { headId: true },
+          });
+          if (dept?.headId && dept.headId !== cursor) mgr = dept.headId;
+        }
       }
       if (!mgr && row.branchId) {
         const branch = await this.prisma.branch.findUnique({
@@ -875,6 +893,102 @@ export class EmployeeService {
       cursor = mgr;
     }
     return false;
+  }
+
+  /**
+   * v3.40.5 — the branches an HR user manages. Returns:
+   *   null  → NO HrBranchAccess rows → company-wide jurisdiction (all
+   *           branches; covers the "HR head without a branch" setup)
+   *   [...] → the exact branch ids assigned to them
+   */
+  async getHrJurisdictionBranchIds(
+    companyId: string,
+    hrEmployeeId: string,
+  ): Promise<string[] | null> {
+    const rows = await this.prisma.hrBranchAccess.findMany({
+      where: { companyId, employeeId: hrEmployeeId },
+      select: { branchId: true },
+    });
+    return rows.length === 0 ? null : rows.map((r) => r.branchId);
+  }
+
+  /** Replace the whole branch-assignment list for an HR user. */
+  async setHrBranchAccess(
+    companyId: string,
+    hrEmployeeId: string,
+    branchIds: string[],
+    actorId?: string,
+  ) {
+    const hr = await this.prisma.employee.findFirst({
+      where: { id: hrEmployeeId, companyId },
+      select: { id: true, role: true, firstName: true, lastName: true },
+    });
+    if (!hr) {
+      throw new NotFoundException('Employee not found in your workspace');
+    }
+    if (hr.role !== 'HR_HEAD') {
+      throw new BadRequestException(
+        'HR branch access can only be assigned to employees with the HR Head role.',
+      );
+    }
+    if (branchIds.length > 0) {
+      const validBranches = await this.prisma.branch.findMany({
+        where: { companyId, id: { in: branchIds } },
+        select: { id: true },
+      });
+      if (validBranches.length !== branchIds.length) {
+        throw new BadRequestException(
+          'One or more selected branches do not exist in your organization.',
+        );
+      }
+    }
+
+    await this.prisma.$transaction([
+      this.prisma.hrBranchAccess.deleteMany({
+        where: { companyId, employeeId: hrEmployeeId },
+      }),
+      ...(branchIds.length > 0
+        ? [
+            this.prisma.hrBranchAccess.createMany({
+              data: branchIds.map((branchId) => ({
+                companyId,
+                employeeId: hrEmployeeId,
+                branchId,
+              })),
+            }),
+          ]
+        : []),
+    ]);
+
+    await this.auditService.logAction(
+      companyId,
+      actorId || null,
+      'UPDATE',
+      'HrBranchAccess',
+      hrEmployeeId,
+      null,
+      { hrEmployeeId, branchIds },
+    );
+
+    return {
+      hrEmployeeId,
+      hrName: `${hr.firstName} ${hr.lastName}`,
+      branchIds,
+      // empty list = no restriction = manages every branch
+      companyWide: branchIds.length === 0,
+    };
+  }
+
+  async getHrBranchAccess(companyId: string, hrEmployeeId: string) {
+    const rows = await this.prisma.hrBranchAccess.findMany({
+      where: { companyId, employeeId: hrEmployeeId },
+      select: { branchId: true },
+    });
+    return {
+      hrEmployeeId,
+      branchIds: rows.map((r) => r.branchId),
+      companyWide: rows.length === 0,
+    };
   }
 
   async updateEmployee(
@@ -904,10 +1018,27 @@ export class EmployeeService {
         actor?.role === 'OWNER' || actor?.role === 'SUPER_ADMIN';
       // v3.26.0 — HR may only set the DOJ of employees BELOW them in the
       // reporting hierarchy (any depth), never their own record.
-      const isHrEditingSubordinate =
-        actor?.role === 'HR_HEAD' &&
-        actorId !== employeeId &&
-        (await this.isInReportingSubtree(companyId, actorId, employeeId));
+      // v3.40.5 — branch jurisdiction: an HR_HEAD also governs the
+      // employees of their assigned branches; with NO branch assignments
+      // the jurisdiction is the whole company (the "HR head without a
+      // branch manages all branches" rule).
+      let isHrEditingSubordinate = false;
+      if (actor?.role === 'HR_HEAD' && actorId !== employeeId) {
+        if (await this.isInReportingSubtree(companyId, actorId, employeeId)) {
+          isHrEditingSubordinate = true;
+        } else {
+          const hrBranches = await this.getHrJurisdictionBranchIds(
+            companyId,
+            actorId,
+          );
+          if (hrBranches === null) {
+            // no assignments → company-wide jurisdiction
+            isHrEditingSubordinate = true;
+          } else if (employee.branchId && hrBranches.includes(employee.branchId)) {
+            isHrEditingSubordinate = true;
+          }
+        }
+      }
       if (!isOwner && !isHrEditingSubordinate) {
         throw new ForbiddenException(
           'Date of Joining is managed by the owner and by HR only for employees below them in the reporting hierarchy — and never for their own record.',
@@ -2167,6 +2298,18 @@ export class EmployeeService {
         .map((b) => [b.id, b.headEmployeeId as string]),
     );
 
+    // v3.40.2 — per-branch DEPARTMENT heads: the same department can have a
+    // different head per branch; the branch-specific head wins for members
+    // working in that branch.
+    const deptBranchHeads = await this.prisma.departmentBranchHead.findMany({
+      where: { companyId },
+      select: { departmentId: true, branchId: true, headId: true },
+    });
+    const deptBranchHeadMap = new Map(
+      deptBranchHeads.map((r) => [`${r.departmentId}:${r.branchId}`, r.headId]),
+    );
+    const employeesAsBranchDeptHeads = new Set(deptBranchHeads.map((r) => r.headId));
+
     const empMap = new Map<string, any>();
     const childrenMap = new Map<string, string[]>();
 
@@ -2200,8 +2343,24 @@ export class EmployeeService {
       if (emp.reportingManagerId && empMap.has(emp.reportingManagerId) && emp.reportingManagerId !== emp.id) {
         return emp.reportingManagerId;
       }
-      if (emp.department?.headId && empMap.has(emp.department.headId) && emp.department.headId !== emp.id) {
-        return emp.department.headId;
+      if (emp.department) {
+        // v3.40.2 — branch-specific department head first, then the
+        // department-wide head
+        const empBranch =
+          emp.branchId || (emp.department as any)?.branchId || null;
+        const perBranch = empBranch
+          ? deptBranchHeadMap.get(`${emp.department.id}:${empBranch}`)
+          : undefined;
+        if (
+          perBranch &&
+          empMap.has(perBranch) &&
+          perBranch !== emp.id
+        ) {
+          return perBranch;
+        }
+        if (emp.department.headId && empMap.has(emp.department.headId) && emp.department.headId !== emp.id) {
+          return emp.department.headId;
+        }
       }
       const bh = emp.branchId ? branchHeadByBranch.get(emp.branchId) : null;
       if (bh && empMap.has(bh) && bh !== emp.id) return bh;
@@ -2217,19 +2376,58 @@ export class EmployeeService {
 
     const rootIds: string[] = [];
 
+    // v3.40.2 — cycle-safe hierarchy. Fallback edges (department head /
+    // branch head) can form loops ACROSS departments (A → B → C → A), which
+    // left the chart with zero roots — it rendered empty and the department
+    // filter showed 0. Any employee whose parent chain loops back onto
+    // itself is promoted to a root and detached from its parent, so the
+    // chart ALWAYS renders.
+    const parentOf = new Map<string, string | null>();
     employees.forEach((emp) => {
-      const parent = effectiveParentOf(emp);
-      if (parent) {
+      parentOf.set(emp.id, effectiveParentOf(emp));
+    });
+
+    const inCycle = new Set<string>();
+    const walkChain = (startId: string) => {
+      const seen = new Set<string>();
+      let cursor: string | null = startId;
+      while (cursor) {
+        if (seen.has(cursor)) {
+          // loop detected — mark every member of the loop
+          let loopNode: string | null = cursor;
+          do {
+            inCycle.add(loopNode);
+            loopNode = parentOf.get(loopNode) ?? null;
+          } while (loopNode && loopNode !== cursor && !inCycle.has(loopNode));
+          return;
+        }
+        seen.add(cursor);
+        cursor = parentOf.get(cursor) ?? null;
+      }
+    };
+    employees.forEach((emp) => walkChain(emp.id));
+
+    employees.forEach((emp) => {
+      if (inCycle.has(emp.id)) {
+        rootIds.push(emp.id);
+        return;
+      }
+      const parent = parentOf.get(emp.id) || null;
+      if (parent && empMap.has(parent) && !inCycle.has(parent)) {
         childrenMap.get(parent)!.push(emp.id);
       } else {
         rootIds.push(emp.id);
       }
     });
 
-    const buildNode = (id: string, depth = 1): any => {
+    const buildNode = (id: string, depth = 1, path = new Set<string>()): any => {
       const emp = empMap.get(id);
       const childIds = childrenMap.get(id) || [];
-      const children = childIds.map((cid) => buildNode(cid, depth + 1));
+      // v3.40.2 — never revisit a node already on the current path (defensive
+      // cycle guard; normal cycles are already broken above)
+      const safeChildIds = childIds.filter((cid) => !path.has(cid));
+      const childPath = new Set(path).add(id);
+      const children = safeChildIds.map((cid) => buildNode(cid, depth + 1, childPath));
       const totalSubordinates = children.reduce(
         (sum: number, c: any) => sum + 1 + c.totalSubordinatesCount,
         0,
@@ -2244,7 +2442,8 @@ export class EmployeeService {
         // v3.40.1 — multiple roles + hierarchy badges
         extraRoles: emp.extraRoles || [],
         isDepartmentHead: !!(
-          emp.department?.headId && emp.department.headId === emp.id
+          (emp.department?.headId && emp.department.headId === emp.id) ||
+          employeesAsBranchDeptHeads.has(emp.id)
         ),
         isBranchHead: !!(
           emp.branchId &&

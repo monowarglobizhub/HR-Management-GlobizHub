@@ -29,8 +29,10 @@ import {
   ClipboardCheck,
   ChevronDown,
   Clock3,
+  LayoutTemplate, Copy,
 } from "lucide-react";
 import { attendanceApi } from "@/lib/api/attendance";
+import { scheduleApi } from "@/lib/api/schedule";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -53,7 +55,7 @@ const ROLES_ASSIGNABLE = [
 
 export default function EnterpriseScheduleManager() {
   const queryClient = useQueryClient();
-  const [activeTab, setActiveTab] = useState<"matrix" | "bulk" | "templates">("matrix");
+  const [activeTab, setActiveTab] = useState<"matrix" | "bulk" | "templates" | "patterns">("matrix");
 
   // --- Date Range for Roster Matrix (Default current week Mon-Sun) ---
   const getInitialWeek = () => {
@@ -87,6 +89,26 @@ export default function EnterpriseScheduleManager() {
 
   // Bulk Assignment Form
   const [bulkMode, setBulkMode] = useState<"RANGE" | "ROTATION">("RANGE");
+  // v3.41.0 — weekly-pattern shift templates (save once, apply to any set of
+  // employees over a date range) + copy-week for the roster grid.
+  const [patternForm, setPatternForm] = useState<{
+    name: string;
+    description: string;
+    slots: (string | null)[];
+  }>({ name: "", description: "", slots: Array(7).fill(null) });
+  const [applyTplId, setApplyTplId] = useState<string | null>(null);
+  const [applyTplForm, setApplyTplForm] = useState<{
+    startDate: string;
+    weeks: number;
+    employeeIds: string[];
+    overwriteExisting: boolean;
+  }>({ startDate: "", weeks: 1, employeeIds: [], overwriteExisting: false });
+  const [isCopyWeekOpen, setIsCopyWeekOpen] = useState(false);
+  const [copyWeekForm, setCopyWeekForm] = useState<{
+    fromWeekStart: string;
+    toWeekStart: string;
+    overwriteExisting: boolean;
+  }>({ fromWeekStart: "", toWeekStart: "", overwriteExisting: false });
   const [bulkForm, setBulkForm] = useState({
     // Who gets the shift: a whole department, a whole branch, everyone with a
     // given org role, or individually picked employees.
@@ -500,6 +522,50 @@ export default function EnterpriseScheduleManager() {
   });
 
   // Week Navigator Handlers
+  // ── v3.41.0 weekly-pattern templates + copy-week ────────────────────────
+  const { data: patternTemplates, isLoading: templatesLoading } = useQuery({
+    queryKey: ["shiftTemplates"],
+    queryFn: scheduleApi.getTemplates,
+  });
+
+  const createTemplateMutation = useMutation({
+    mutationFn: scheduleApi.createTemplate,
+    onSuccess: (data: any) => {
+      queryClient.invalidateQueries({ queryKey: ["shiftTemplates"] });
+      setPatternForm({ name: "", description: "", slots: Array(7).fill(null) });
+      alert(`Template "${data?.name || "pattern"}" saved.`);
+    },
+    onError: (err: any) => alert(err.response?.data?.message || "Failed to save template"),
+  });
+
+  const deleteTemplateMutation = useMutation({
+    mutationFn: (id: string) => scheduleApi.deleteTemplate(id),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["shiftTemplates"] }),
+    onError: (err: any) => alert(err.response?.data?.message || "Failed to delete template"),
+  });
+
+  const applyTemplateMutation = useMutation({
+    mutationFn: ({ id, data }: { id: string; data: any }) =>
+      scheduleApi.applyTemplate(id, data),
+    onSuccess: (data: any) => {
+      queryClient.invalidateQueries({ queryKey: ["rosterMatrix"] });
+      queryClient.invalidateQueries({ queryKey: ["shiftTemplates"] });
+      alert(data?.message || "Template applied.");
+      setApplyTplId(null);
+    },
+    onError: (err: any) => alert(err.response?.data?.message || "Failed to apply template"),
+  });
+
+  const copyWeekMutation = useMutation({
+    mutationFn: scheduleApi.copyWeek,
+    onSuccess: (data: any) => {
+      queryClient.invalidateQueries({ queryKey: ["rosterMatrix"] });
+      alert(data?.message || "Week copied.");
+      setIsCopyWeekOpen(false);
+    },
+    onError: (err: any) => alert(err.response?.data?.message || "Failed to copy week"),
+  });
+
   // ── Unified bulk-assign preview ──────────────────────────────────────────
   // Active employees matching the selected department / branch / role, or the
   // individually picked set. Drives the live "who gets this shift" summary.
@@ -765,6 +831,14 @@ export default function EnterpriseScheduleManager() {
             }`}
           >
             <Clock className="w-3.5 h-3.5 text-amber-500" /> Shift Templates
+          </button>
+          <button
+            onClick={() => setActiveTab("patterns")}
+            className={`flex items-center gap-2 px-3.5 py-1.5 text-xs font-semibold rounded-md transition-all ${
+              activeTab === "patterns" ? "bg-white text-slate-900 shadow-sm" : "text-slate-600 hover:text-slate-900"
+            }`}
+          >
+            <LayoutTemplate className="w-3.5 h-3.5 text-violet-500" /> Weekly Patterns
           </button>
         </div>
       </div>
@@ -1153,6 +1227,19 @@ export default function EnterpriseScheduleManager() {
                     <ChevronRight className="w-4 h-4 text-slate-600" />
                   </Button>
                 </div>
+
+                {/* v3.41.0 — copy this week's roster to another week */}
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="h-7 text-[11px]"
+                  onClick={() => {
+                    setCopyWeekForm({ fromWeekStart: matrixStartDate || "", toWeekStart: "", overwriteExisting: false });
+                    setIsCopyWeekOpen(true);
+                  }}
+                >
+                  <Copy className="w-3.5 h-3.5 mr-1 text-violet-500" /> Copy week
+                </Button>
 
                 <div className="flex items-center gap-2">
                   <Filter className="w-3.5 h-3.5 text-slate-400" />
@@ -1853,6 +1940,225 @@ export default function EnterpriseScheduleManager() {
       )}
 
       {/* ============================================================ */}
+      {/* TAB 4: WEEKLY PATTERN TEMPLATES (v3.41.0)                     */}
+      {/* Save a Mon→Sun plan once, apply it to any set of employees    */}
+      {/* over a date range; or copy a whole roster week forward.       */}
+      {/* ============================================================ */}
+      {activeTab === "patterns" && (
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+          {/* Builder */}
+          <Card className="lg:col-span-1 border-slate-200 shadow-sm">
+            <CardHeader className="bg-slate-50/75 border-b border-slate-100">
+              <CardTitle className="text-base font-semibold">New weekly pattern</CardTitle>
+              <CardDescription className="text-xs">
+                Pick a shift (or a day off) for each weekday, save it, then apply it to employees for any number of weeks.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="p-4 space-y-3">
+              <Input
+                value={patternForm.name}
+                onChange={(e) => setPatternForm({ ...patternForm, name: e.target.value })}
+                placeholder="Pattern name (e.g. 3-shift rotation)"
+                className="text-xs"
+              />
+              <Input
+                value={patternForm.description}
+                onChange={(e) => setPatternForm({ ...patternForm, description: e.target.value })}
+                placeholder="Description (optional)"
+                className="text-xs"
+              />
+              {["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((day, i) => (
+                <div key={day} className="flex items-center gap-2">
+                  <span className="w-9 text-[11px] font-semibold text-slate-600">{day}</span>
+                  <select
+                    value={patternForm.slots[i] ?? ""}
+                    onChange={(e) => {
+                      const slots = [...patternForm.slots];
+                      slots[i] = e.target.value || null;
+                      setPatternForm({ ...patternForm, slots });
+                    }}
+                    className="flex-1 rounded-md border border-slate-200 bg-white px-2 py-1.5 text-xs"
+                  >
+                    <option value="">Day off</option>
+                    {shifts?.map((s: any) => (
+                      <option key={s.id} value={s.id}>
+                        {s.name} ({s.startTime}-{s.endTime})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              ))}
+              <Button
+                className="w-full bg-violet-600 hover:bg-violet-700 text-white"
+                disabled={
+                  !patternForm.name.trim() ||
+                  patternForm.slots.every((s) => !s) ||
+                  createTemplateMutation.isPending
+                }
+                onClick={() =>
+                  createTemplateMutation.mutate({
+                    name: patternForm.name,
+                    description: patternForm.description,
+                    slots: patternForm.slots.map((shiftId, weekday) => ({
+                      weekday,
+                      shiftId,
+                      isDayOff: !shiftId,
+                    })),
+                  })
+                }
+              >
+                {createTemplateMutation.isPending ? (
+                  <Loader2 className="w-4 h-4 animate-spin mr-2" />
+                ) : (
+                  <LayoutTemplate className="w-4 h-4 mr-2" />
+                )}
+                Save weekly pattern
+              </Button>
+            </CardContent>
+          </Card>
+
+          {/* Saved patterns */}
+          <div className="lg:col-span-2 space-y-3">
+            {templatesLoading ? (
+              <Card className="border-slate-200 shadow-sm"><CardContent className="p-6 text-center text-xs text-slate-500">Loading templates…</CardContent></Card>
+            ) : !patternTemplates || patternTemplates.length === 0 ? (
+              <Card className="border-slate-200 shadow-sm">
+                <CardContent className="p-8 text-center">
+                  <LayoutTemplate className="w-8 h-8 mx-auto text-slate-300 mb-2" />
+                  <p className="text-sm font-medium text-slate-700">No weekly patterns yet</p>
+                  <p className="text-xs text-slate-500 mt-1">Build your first pattern on the left — e.g. Morning/Morning/Off/Evening/Evening/Night/Off.</p>
+                </CardContent>
+              </Card>
+            ) : (
+              patternTemplates.map((t: any) => (
+                <Card key={t.id} className="border-slate-200 shadow-sm">
+                  <CardContent className="p-4 space-y-3">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="text-sm font-semibold text-slate-900">{t.name}</p>
+                        {t.description && (
+                          <p className="text-xs text-slate-500 truncate">{t.description}</p>
+                        )}
+                      </div>
+                      <div className="flex gap-1 shrink-0">
+                        <Button
+                          size="sm" variant="outline" className="h-7 text-[11px]"
+                          onClick={() => {
+                            setApplyTplId(applyTplId === t.id ? null : t.id);
+                            setApplyTplForm({ startDate: matrixStartDate || "", weeks: 1, employeeIds: [], overwriteExisting: false });
+                          }}
+                        >
+                          {applyTplId === t.id ? "Close" : "Apply…"}
+                        </Button>
+                        <Button
+                          size="sm" variant="ghost"
+                          className="h-7 text-[11px] text-destructive hover:bg-destructive/10"
+                          onClick={() => {
+                            if (window.confirm(`Delete template "${t.name}"?`)) deleteTemplateMutation.mutate(t.id);
+                          }}
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </Button>
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-7 gap-1">
+                      {["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((day, i) => {
+                        const slot = (t.slots || []).find((s: any) => s.weekday === i);
+                        return (
+                          <div
+                            key={day}
+                            className={`rounded-md px-1 py-1.5 text-center text-[10px] font-semibold border ${
+                              slot?.shift?.colorCode
+                                ? "text-white border-transparent"
+                                : slot?.shift
+                                  ? "bg-indigo-50 text-indigo-800 border-indigo-100"
+                                  : "bg-slate-100 text-slate-400 border-slate-200"
+                            }`}
+                            style={slot?.shift?.colorCode ? { background: slot.shift.colorCode } : undefined}
+                          >
+                            <div className="opacity-70">{day}</div>
+                            <div className="truncate">{slot?.shift?.name ?? "OFF"}</div>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    {/* Inline apply form */}
+                    {applyTplId === t.id && (
+                      <div className="rounded-lg border border-violet-200 bg-violet-50/50 p-3 space-y-3">
+                        <div className="grid grid-cols-2 gap-2">
+                          <div>
+                            <label className="text-[11px] font-semibold text-slate-600 block mb-1">Start date</label>
+                            <Input
+                              type="date"
+                              value={applyTplForm.startDate}
+                              onChange={(e) => setApplyTplForm({ ...applyTplForm, startDate: e.target.value })}
+                              className="text-xs"
+                            />
+                          </div>
+                          <div>
+                            <label className="text-[11px] font-semibold text-slate-600 block mb-1">Weeks</label>
+                            <Input
+                              type="number" min={1} max={52}
+                              value={applyTplForm.weeks}
+                              onChange={(e) => setApplyTplForm({ ...applyTplForm, weeks: Math.max(1, parseInt(e.target.value, 10) || 1) })}
+                              className="text-xs"
+                            />
+                          </div>
+                        </div>
+                        <div>
+                          <label className="text-[11px] font-semibold text-slate-600 block mb-1">
+                            Employees ({applyTplForm.employeeIds.length} selected)
+                          </label>
+                          {renderEmployeePicker(applyTplForm.employeeIds, (ids) =>
+                            setApplyTplForm({ ...applyTplForm, employeeIds: ids })
+                          )}
+                        </div>
+                        <label className="flex items-center gap-2 text-xs text-slate-600">
+                          <input
+                            type="checkbox"
+                            checked={applyTplForm.overwriteExisting}
+                            onChange={(e) => setApplyTplForm({ ...applyTplForm, overwriteExisting: e.target.checked })}
+                          />
+                          Replace existing schedules in the range
+                        </label>
+                        <Button
+                          className="w-full bg-violet-600 hover:bg-violet-700 text-white"
+                          disabled={
+                            applyTemplateMutation.isPending ||
+                            !applyTplForm.startDate ||
+                            applyTplForm.employeeIds.length === 0
+                          }
+                          onClick={() =>
+                            applyTemplateMutation.mutate({
+                              id: t.id,
+                              data: {
+                                employeeIds: applyTplForm.employeeIds,
+                                startDate: applyTplForm.startDate,
+                                weeks: applyTplForm.weeks,
+                                overwriteExisting: applyTplForm.overwriteExisting,
+                              },
+                            })
+                          }
+                        >
+                          {applyTemplateMutation.isPending ? (
+                            <Loader2 className="w-4 h-4 animate-spin mr-2" />
+                          ) : (
+                            <CheckCircle2 className="w-4 h-4 mr-2" />
+                          )}
+                          Apply “{t.name}” to {applyTplForm.employeeIds.length} employee(s) × {applyTplForm.weeks} week(s)
+                        </Button>
+                      </div>
+                    )}
+                  </CardContent>
+                </Card>
+              ))
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ============================================================ */}
       {/* TAB 3: SHIFT TEMPLATES MANAGEMENT */}
       {/* ============================================================ */}
       {activeTab === "templates" && (
@@ -2026,6 +2332,68 @@ export default function EnterpriseScheduleManager() {
       {/* ============================================================ */}
       {/* MODAL 2: STATUTORY COMPLIANCE CONFLICT OVERRIDE DIALOG */}
       {/* ============================================================ */}
+      {/* v3.41.0 — Copy week dialog */}
+      <Dialog open={isCopyWeekOpen} onOpenChange={setIsCopyWeekOpen}>
+        <DialogContent className="sm:max-w-sm">
+          <DialogHeader>
+            <DialogTitle className="text-base">Copy roster week</DialogTitle>
+            <DialogDescription className="text-xs">
+              Clone the source week's shifts and day-offs onto the target week (same weekday alignment).
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3 py-2">
+            <div>
+              <label className="text-[11px] font-semibold text-slate-600 block mb-1">From week (source)</label>
+              <Input
+                type="date"
+                value={copyWeekForm.fromWeekStart}
+                onChange={(e) => setCopyWeekForm({ ...copyWeekForm, fromWeekStart: e.target.value })}
+                className="text-xs"
+              />
+            </div>
+            <div>
+              <label className="text-[11px] font-semibold text-slate-600 block mb-1">To week (target)</label>
+              <Input
+                type="date"
+                value={copyWeekForm.toWeekStart}
+                onChange={(e) => setCopyWeekForm({ ...copyWeekForm, toWeekStart: e.target.value })}
+                className="text-xs"
+              />
+            </div>
+            <label className="flex items-center gap-2 text-xs text-slate-600">
+              <input
+                type="checkbox"
+                checked={copyWeekForm.overwriteExisting}
+                onChange={(e) => setCopyWeekForm({ ...copyWeekForm, overwriteExisting: e.target.checked })}
+              />
+              Replace existing schedules in the target week
+            </label>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" size="sm" onClick={() => setIsCopyWeekOpen(false)}>
+              Cancel
+            </Button>
+            <Button
+              size="sm"
+              className="bg-violet-600 hover:bg-violet-700 text-white"
+              disabled={
+                copyWeekMutation.isPending ||
+                !copyWeekForm.fromWeekStart ||
+                !copyWeekForm.toWeekStart
+              }
+              onClick={() => copyWeekMutation.mutate(copyWeekForm)}
+            >
+              {copyWeekMutation.isPending ? (
+                <Loader2 className="w-4 h-4 animate-spin mr-2" />
+              ) : (
+                <Copy className="w-4 h-4 mr-2" />
+              )}
+              Copy week
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
       <Dialog open={isConflictModalOpen} onOpenChange={setIsConflictModalOpen}>
         <DialogContent className="max-w-lg">
           <DialogHeader>

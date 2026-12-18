@@ -52,11 +52,23 @@ export class AttendanceController {
   }
 
   @Post('clock-out')
-  async clockOut(@Request() req, @Body() dto: ClockOutDto) {
+  async clockOut(@Request() req, @Ip() ip: string, @Body() dto: ClockOutDto) {
     return this.attendanceService.clockOut(
       req.user.sub,
       req.user.companyId,
       dto,
+      ip,
+    );
+  }
+
+  // v3.40.6 — the employee answered the shift-end overtime prompt with
+  // "continue working": record the acknowledgement so the 10-minute auto
+  // shift-end does not fire while they keep working.
+  @Post('overtime/acknowledge')
+  async acknowledgeOvertime(@Request() req) {
+    return this.attendanceService.acknowledgeOvertime(
+      req.user.sub,
+      req.user.companyId,
     );
   }
 
@@ -166,6 +178,11 @@ export class AttendanceController {
       requestedCheckOut: dto.requestedCheckOut
         ? new Date(dto.requestedCheckOut)
         : undefined,
+      // v3.40.5 — typed timing requests (late arrival / early leave /
+      // permission to step out for a few hours)
+      type: dto.type,
+      fromTime: dto.fromTime ? new Date(dto.fromTime) : undefined,
+      toTime: dto.toTime ? new Date(dto.toTime) : undefined,
       reason: dto.reason,
     });
   }

@@ -8,10 +8,19 @@ export const APPROVER_TYPES = [
   'REPORTING_MANAGER',
   'DEPARTMENT_HEAD',
   'BRANCH_HEAD',
+  // v3.42.0 — per-branch HR head (Branch.hrHead from v3.41.0)
+  'BRANCH_HR_HEAD',
   'SPECIFIC_EMPLOYEE',
   'ROLE',
   'DESIGNATION',
   'POWER_RANK',
+  // v3.42.0 — always resolves to the company OWNER(s): the end of every
+  // fallback path ("connect to main owner").
+  'COMPANY_OWNER',
+  // v3.42.0 — link to ANOTHER workflow (e.g. a department chain's last step
+  // hands off to the "HQ escalation chain"); resolved recursively with a
+  // cycle guard.
+  'CHAIN',
 ] as const;
 export type ApproverType = (typeof APPROVER_TYPES)[number];
 
@@ -40,6 +49,8 @@ export interface ResolvedChain {
   workflowName: string;
   scopeType: string;
   steps: ResolvedStep[];
+  /** v3.42.0 — set when the scoped chain was dead and the COMPANY chain took over. */
+  fallbackApplied?: string | null;
 }
 
 /**
@@ -125,7 +136,7 @@ export class ApprovalWorkflowsService {
       if (!Number.isInteger(lvl) || lvl < 1) throw new BadRequestException('Step level must be >= 1');
       if (seen.has(lvl)) throw new BadRequestException(`Duplicate step level ${lvl}`);
       seen.add(lvl);
-      if (['SPECIFIC_EMPLOYEE', 'ROLE', 'DESIGNATION', 'POWER_RANK'].includes(String(s.approverType).toUpperCase()) && !s.approverValue) {
+      if (['SPECIFIC_EMPLOYEE', 'ROLE', 'DESIGNATION', 'POWER_RANK', 'CHAIN'].includes(String(s.approverType).toUpperCase()) && !s.approverValue) {
         throw new BadRequestException(`${s.approverType} steps require approverValue`);
       }
     }
@@ -161,6 +172,8 @@ export class ApprovalWorkflowsService {
       eventType: string;
       scopeType?: string;
       scopeId?: string | null;
+      // v3.42.0 — fall back to the company-wide chain when this scoped chain is dead
+      fallbackToCompany?: boolean;
       steps: Array<{ level: number; label: string; approverType: string; approverValue?: string | null; isFinal?: boolean }>,
     },
   ) {
@@ -180,6 +193,7 @@ export class ApprovalWorkflowsService {
         scopeType,
         scopeId: scopeType === 'COMPANY' ? null : body.scopeId ?? null,
         isActive: true,
+        fallbackToCompany: body.fallbackToCompany !== false,
         steps: {
           create: steps.map((s) => ({
             level: Number(s.level),
@@ -203,6 +217,7 @@ export class ApprovalWorkflowsService {
       scopeType?: string;
       scopeId?: string | null;
       isActive?: boolean;
+      fallbackToCompany?: boolean;
       steps?: Array<{ level: number; label: string; approverType: string; approverValue?: string | null; isFinal?: boolean }>;
     },
   ) {
@@ -218,6 +233,7 @@ export class ApprovalWorkflowsService {
       data.scopeId = body.scopeId;
     }
     if (body.isActive !== undefined) data.isActive = !!body.isActive;
+    if (body.fallbackToCompany !== undefined) data.fallbackToCompany = !!body.fallbackToCompany;
 
     return this.prisma.$transaction(async (tx) => {
       await tx.approvalWorkflow.update({ where: { id }, data });
@@ -245,7 +261,7 @@ export class ApprovalWorkflowsService {
   }
 
   async getPickers(companyId: string) {
-    const [branches, departments, roles, designations, users, powerRanks] = await Promise.all([
+    const [branches, departments, roles, designations, users, powerRanks, workflows] = await Promise.all([
       this.prisma.branch.findMany({ where: { companyId }, select: { id: true, name: true }, orderBy: { name: 'asc' } }),
       this.prisma.department.findMany({ where: { companyId }, select: { id: true, name: true, headId: true }, orderBy: { name: 'asc' } }),
       this.prisma.role.findMany({ where: { companyId }, select: { id: true, name: true }, orderBy: { name: 'asc' } }),
@@ -257,8 +273,14 @@ export class ApprovalWorkflowsService {
         take: 500,
       }),
       this.getPowerRanks(companyId),
+      // v3.42.0 — chains linkable from a CHAIN step (any other workflow)
+      this.prisma.approvalWorkflow.findMany({
+        where: { companyId },
+        select: { id: true, name: true, eventType: true, scopeType: true, isActive: true },
+        orderBy: { createdAt: 'asc' },
+      }),
     ]);
-    return { branches, departments, roles, designations, users, powerRanks };
+    return { branches, departments, roles, designations, users, powerRanks, workflows };
   }
 
   // ── Chain resolution ─────────────────────────────────────────────────────
@@ -308,8 +330,15 @@ export class ApprovalWorkflowsService {
 
   /**
    * Resolve a workflow into a concrete ordered chain for an applicant.
-   * Unresolvable steps are marked with empty approverIds; the caller decides
-   * whether to skip them or escalate to the OWNER.
+   *
+   * v3.42.0 — chain linking + fallback:
+   *  • a CHAIN step hands off to another workflow, resolved recursively
+   *    against the same applicant (cycle-guarded, max depth 5)
+   *  • if the winning scoped chain resolves to NO live approver and
+   *    fallbackToCompany is on, the active COMPANY chain for the same event
+   *    takes over ("connect a branch chain to the main company chain")
+   *  • if everything is dead, a final COMPANY_OWNER step is appended so the
+   *    request always reaches the owner ("connect to main owner")
    */
   async resolveChain(
     companyId: string,
@@ -319,17 +348,100 @@ export class ApprovalWorkflowsService {
       branchId?: string | null;
       departmentId?: string | null;
       department?: { headId?: string | null } | null;
-      branch?: { headEmployeeId?: string | null } | null;
+      branch?: { headEmployeeId?: string | null; hrHeadEmployeeId?: string | null } | null;
       roleId?: string | null;
       designationId?: string | null;
     },
   ): Promise<ResolvedChain | null> {
     const wf = await this.resolveWorkflow(companyId, eventType, employee);
-    if (!wf || wf.steps.length === 0) return null;
+    if (!wf) return null;
 
-    // Resolve role/group → eligible employees in one go.
+    const visited = new Set<string>([wf.id]);
+    let steps = await this.resolveStepsFor(companyId, wf, employee, visited, 0);
+    let fallbackApplied: string | null = null;
+
+    // 1. Scoped chain dead → try the active COMPANY chain ("main company chain")
+    if (!steps.some((s) => s.approverIds.length > 0) && wf.fallbackToCompany !== false && wf.scopeType !== 'COMPANY') {
+      const companyWf = (await this.prisma.approvalWorkflow.findFirst({
+        where: { companyId, eventType, isActive: true, scopeType: 'COMPANY' },
+        include: { steps: { orderBy: { level: 'asc' } } },
+      })) as any;
+      if (companyWf && !visited.has(companyWf.id)) {
+        visited.add(companyWf.id);
+        const companySteps = await this.resolveStepsFor(companyId, companyWf, employee, visited, 0);
+        if (companySteps.some((s) => s.approverIds.length > 0)) {
+          steps = companySteps;
+          fallbackApplied = companyWf.name;
+        }
+      }
+    }
+
+    // 2. Still dead → escalate straight to the OWNER(s) ("main owner")
+    if (!steps.some((s) => s.approverIds.length > 0)) {
+      const owners = await this.resolveCompanyOwners(companyId);
+      if (owners.approverIds.length > 0) {
+        steps = [
+          ...steps,
+          {
+            level: (steps[steps.length - 1]?.level ?? 0) + 1,
+            label: 'Owner (escalation)',
+            approverType: 'COMPANY_OWNER',
+            approverValue: null,
+            isFinal: true,
+            ...owners,
+          },
+        ];
+        fallbackApplied = fallbackApplied ?? 'Owner escalation';
+      }
+    }
+
+    return {
+      workflowId: wf.id,
+      workflowName: wf.name,
+      scopeType: wf.scopeType,
+      steps,
+      fallbackApplied,
+    };
+  }
+
+  /** All active OWNER-role employees — the last-resort approvers. */
+  private async resolveCompanyOwners(companyId: string): Promise<{ approverIds: string[]; approverNames: string[] }> {
+    const owners = await this.prisma.employee.findMany({
+      where: { companyId, role: 'OWNER', employmentStatus: { in: ['ACTIVE', 'NOTICE_PERIOD'] as any[] } },
+      select: { id: true, firstName: true, lastName: true, employeeCode: true },
+      take: 20,
+    });
+    // Some companies keep the owner under SUPER_ADMIN instead
+    if (owners.length === 0) {
+      const admins = await this.prisma.employee.findMany({
+        where: { companyId, role: 'SUPER_ADMIN', employmentStatus: { in: ['ACTIVE', 'NOTICE_PERIOD'] as any[] } },
+        select: { id: true, firstName: true, lastName: true, employeeCode: true },
+        take: 20,
+      });
+      return { approverIds: admins.map((e) => e.id), approverNames: admins.map((e) => this.nameOf(e)) };
+    }
+    return { approverIds: owners.map((e) => e.id), approverNames: owners.map((e) => this.nameOf(e)) };
+  }
+
+  /** Resolve every step of ONE workflow for the applicant (CHAIN steps recurse). */
+  private async resolveStepsFor(
+    companyId: string,
+    wf: { id: string; steps: Array<{ id: string; level: number; label: string; approverType: string; approverValue: string | null; isFinal: boolean }> },
+    employee: {
+      id: string;
+      branchId?: string | null;
+      departmentId?: string | null;
+      department?: { headId?: string | null } | null;
+      branch?: { headEmployeeId?: string | null; hrHeadEmployeeId?: string | null } | null;
+      roleId?: string | null;
+      designationId?: string | null;
+    },
+    visited: Set<string>,
+    depth: number,
+  ): Promise<ResolvedStep[]> {
     const activeWhere = { companyId, employmentStatus: { in: ['ACTIVE', 'NOTICE_PERIOD'] as any[] } };
     const steps: ResolvedStep[] = [];
+    if (depth > 5) return steps; // chain-cycle / depth guard
 
     for (const s of wf.steps) {
       let approverIds: string[] = [];
@@ -367,6 +479,7 @@ export class ApprovalWorkflowsService {
         }
         case 'BRANCH_HEAD': {
           if (s.approverValue) {
+            // Cross-branch: the value may point at ANY branch's head employee
             const head = await this.prisma.employee.findFirst({ where: { id: s.approverValue, ...activeWhere } });
             if (head) { approverIds = [head.id]; approverNames = [this.nameOf(head)]; }
           } else if (employee.branchId) {
@@ -374,6 +487,20 @@ export class ApprovalWorkflowsService {
             if (branch?.headEmployeeId) {
               const head = await this.prisma.employee.findFirst({ where: { id: branch.headEmployeeId, ...activeWhere } });
               if (head) { approverIds = [head.id]; approverNames = [this.nameOf(head)]; }
+            }
+          }
+          break;
+        }
+        case 'BRANCH_HR_HEAD': {
+          // v3.42.0 — per-branch HR head (Branch.hrHeadEmployeeId, v3.41.0)
+          if (s.approverValue) {
+            const hr = await this.prisma.employee.findFirst({ where: { id: s.approverValue, ...activeWhere } });
+            if (hr) { approverIds = [hr.id]; approverNames = [this.nameOf(hr)]; }
+          } else if (employee.branchId) {
+            const branch = await this.prisma.branch.findUnique({ where: { id: employee.branchId } });
+            if (branch?.hrHeadEmployeeId) {
+              const hr = await this.prisma.employee.findFirst({ where: { id: branch.hrHeadEmployeeId, ...activeWhere } });
+              if (hr) { approverIds = [hr.id]; approverNames = [this.nameOf(hr)]; }
             }
           }
           break;
@@ -427,6 +554,28 @@ export class ApprovalWorkflowsService {
           }
           break;
         }
+        case 'COMPANY_OWNER': {
+          const owners = await this.resolveCompanyOwners(companyId);
+          approverIds = owners.approverIds;
+          approverNames = owners.approverNames;
+          break;
+        }
+        case 'CHAIN': {
+          // v3.42.0 — hand off to another workflow, resolved for the SAME
+          // applicant. Cycle-guarded via `visited`; depth-limited to 5 hops.
+          if (s.approverValue && !visited.has(s.approverValue) && depth < 5) {
+            const linked = await this.prisma.approvalWorkflow.findFirst({
+              where: { id: s.approverValue, companyId, isActive: true },
+              include: { steps: { orderBy: { level: 'asc' } } },
+            }) as any;
+            if (linked) {
+              visited.add(linked.id);
+              const linkedSteps = await this.resolveStepsFor(companyId, linked, employee, visited, depth + 1);
+              steps.push(...linkedSteps);
+            }
+          }
+          continue; // the CHAIN marker itself is not an approver row
+        }
       }
 
       steps.push({
@@ -440,28 +589,38 @@ export class ApprovalWorkflowsService {
       });
     }
 
-    return {
-      workflowId: wf.id,
-      workflowName: wf.name,
-      scopeType: wf.scopeType,
-      steps,
-    };
+    return steps;
   }
 
   private nameOf(e: { firstName?: string | null; lastName?: string | null; employeeCode?: string | null }): string {
     return `${e.firstName || ''} ${e.lastName || ''}`.trim() || e.employeeCode || 'Approver';
   }
 
-  /** Preview endpoint support: resolve for an arbitrary employee. */
-  async previewChain(companyId: string, eventType: string, employeeId?: string) {
+  /** Preview endpoint support: resolve for an arbitrary employee, with
+   * optional branch/department overrides so admins can test "what chain
+   * applies if a request comes from THIS branch / THIS department". */
+  async previewChain(
+    companyId: string,
+    eventType: string,
+    employeeId?: string,
+    overrides?: { branchId?: string | null; departmentId?: string | null },
+  ) {
     const type = this.validEventType(eventType);
     const emp = employeeId
-      ? await this.prisma.employee.findFirst({ where: { id: employeeId, companyId }, include: { department: { select: { headId: true } }, branch: { select: { headEmployeeId: true } } } })
-      : await this.prisma.employee.findFirst({ where: { companyId, role: { in: ['OWNER', 'SUPER_ADMIN'] } }, include: { department: { select: { headId: true } }, branch: { select: { headEmployeeId: true } } } });
+      ? await this.prisma.employee.findFirst({ where: { id: employeeId, companyId }, include: { department: { select: { headId: true } }, branch: { select: { headEmployeeId: true, hrHeadEmployeeId: true } } } })
+      : await this.prisma.employee.findFirst({ where: { companyId, role: { in: ['OWNER', 'SUPER_ADMIN'] } }, include: { department: { select: { headId: true } }, branch: { select: { headEmployeeId: true, hrHeadEmployeeId: true } } } });
     if (!emp) throw new BadRequestException('No employee found to preview');
-    const chain = await this.resolveChain(companyId, type, emp as any);
+    const anyEmp: any = emp as any;
+    if (overrides?.branchId !== undefined) anyEmp.branchId = overrides.branchId;
+    if (overrides?.departmentId !== undefined) anyEmp.departmentId = overrides.departmentId;
+    const chain = await this.resolveChain(companyId, type, anyEmp);
     return {
-      employee: { id: emp.id, name: this.nameOf(emp as any) },
+      employee: { id: anyEmp.id, name: this.nameOf(anyEmp) },
+      // what the preview simulated, so the UI can label it
+      simulated: {
+        branchId: anyEmp.branchId ?? null,
+        departmentId: anyEmp.departmentId ?? null,
+      },
       workflow: chain,
     };
   }

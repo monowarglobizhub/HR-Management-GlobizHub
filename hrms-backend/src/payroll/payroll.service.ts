@@ -1880,6 +1880,158 @@ export class PayrollService {
   // ==========================================
   // HR/ADMIN: SET SALARY STRUCTURE (S-17)
   // ==========================================
+  // =====================================================================
+  // v3.40.3 — SALARY SHEET (Excel-like all-employee grid)
+  // =====================================================================
+
+  /** Every non-exited employee + their full salary structure, one call. */
+  async getSalarySheet(companyId: string) {
+    const employees = await this.prisma.employee.findMany({
+      where: {
+        companyId,
+        employmentStatus: { notIn: ['RESIGNED', 'TERMINATED'] },
+      },
+      orderBy: [{ firstName: 'asc' }, { lastName: 'asc' }],
+      select: {
+        id: true,
+        employeeCode: true,
+        firstName: true,
+        lastName: true,
+        email: true,
+        role: true,
+        employmentStatus: true,
+        employmentType: true,
+        branchId: true,
+        departmentId: true,
+        designationId: true,
+        branch: { select: { id: true, name: true } },
+        department: { select: { id: true, name: true } },
+        designation: { select: { id: true, name: true } },
+        salaryStructure: true,
+      },
+    });
+
+    return {
+      employees: employees.map((e) => {
+        const s: any = e.salaryStructure || null;
+        const gross = s
+          ? Math.round(
+              (Number(s.basicSalary) || 0) +
+                (Number(s.dearnessAllowance) || 0) +
+                (Number(s.hra) || 0) +
+                (Number(s.conveyanceAllowance) || 0) +
+                (Number(s.medicalAllowance) || 0) +
+                (Number(s.specialAllowance) || 0) +
+                (Number(s.otherAllowances) || 0) +
+                (Number(s.retainerFee) || 0),
+            )
+          : 0;
+        const deductions = s
+          ? Math.round(
+              (Number(s.employeePf) || Number(s.pfContribution) || 0) +
+                (Number(s.esicEmployee) || 0) +
+                (Number(s.professionalTax) || 0) +
+                (Number(s.loanDeduction) || 0) +
+                (Number(s.taxDeduction) || 0),
+            )
+          : 0;
+        return {
+          ...e,
+          computed: {
+            monthlyGross: gross,
+            totalDeductions: deductions,
+            monthlyNet: gross - deductions,
+            annualCTC: gross ? gross * 12 : 0,
+            hasStructure: !!s,
+          },
+        };
+      }),
+      count: employees.length,
+      withStructure: employees.filter((e) => e.salaryStructure).length,
+    };
+  }
+
+  /**
+   * Bulk-save rows edited in the salary sheet. Each row goes through the
+   * SAME upsertSalaryStructure path as a single edit, so revision history,
+   * arrears triggers and audit logs behave identically.
+   */
+  async saveSalarySheet(
+    companyId: string,
+    rows: Array<{ employeeId: string; [key: string]: any }>,
+    actorId?: string,
+  ) {
+    if (!Array.isArray(rows) || rows.length === 0) {
+      throw new BadRequestException('No rows to save.');
+    }
+    if (rows.length > 250) {
+      throw new BadRequestException(
+        'Save at most 250 rows at a time — split larger sheets.',
+      );
+    }
+
+    const results: Array<{
+      employeeId: string;
+      ok: boolean;
+      error?: string;
+      structure?: any;
+    }> = [];
+    let saved = 0;
+
+    for (const row of rows) {
+      const employeeId = String(row.employeeId || '');
+      if (!employeeId) {
+        results.push({ employeeId: '', ok: false, error: 'Missing employeeId' });
+        continue;
+      }
+      try {
+        const { employeeId: _eid, ...structureData } = row;
+        const structure = await this.upsertSalaryStructure(
+          companyId,
+          employeeId,
+          structureData,
+          actorId,
+        );
+        saved += 1;
+        results.push({ employeeId, ok: true, structure });
+      } catch (err: any) {
+        results.push({
+          employeeId,
+          ok: false,
+          error: err?.response?.message || err?.message || 'Save failed',
+        });
+      }
+    }
+
+    return { saved, failed: results.filter((r) => !r.ok).length, results };
+  }
+
+  /**
+   * Preview what a salary template produces for a given annual CTC — the
+   * salary sheet fills the row with these numbers when a template is
+   * assigned (server-side math, no client-side duplication of the rules).
+   */
+  async previewTemplateStructure(
+    companyId: string,
+    templateId: string,
+    annualCtc: number,
+  ) {
+    const template = await this.prisma.salaryTemplate.findFirst({
+      where: { id: templateId, companyId },
+    });
+    if (!template) {
+      throw new NotFoundException('Salary template not found.');
+    }
+    const ctc = Number(annualCtc);
+    if (!ctc || ctc <= 0) {
+      throw new BadRequestException(
+        'Enter the employee annual CTC before assigning a template.',
+      );
+    }
+    const derived = buildStructureFromSalaryTemplate(template, ctc);
+    return { templateId, templateName: template.name, annualCTC: ctc, derived };
+  }
+
   async upsertSalaryStructure(
     companyId: string,
     employeeId: string,
@@ -1911,6 +2063,33 @@ export class PayrollService {
       pfContribution: Number(structureData.pfContribution) || 0,
       taxDeduction: Number(structureData.taxDeduction) || 0,
       professionalTax: Number(structureData.professionalTax) || 0,
+      // v3.40.3 — salary-sheet bulk edits also carry these optional fields
+      // (only touched when the caller actually sent them, same contract as
+      // the v3.37.0 customComponents fix)
+      ...(structureData.dearnessAllowance !== undefined
+        ? { dearnessAllowance: Number(structureData.dearnessAllowance) || 0 }
+        : {}),
+      ...(structureData.employeePf !== undefined
+        ? { employeePf: Number(structureData.employeePf) || 0 }
+        : {}),
+      ...(structureData.esicEmployee !== undefined
+        ? { esicEmployee: Number(structureData.esicEmployee) || 0 }
+        : {}),
+      ...(structureData.esicEmployer !== undefined
+        ? { esicEmployer: Number(structureData.esicEmployer) || 0 }
+        : {}),
+      ...(structureData.loanDeduction !== undefined
+        ? { loanDeduction: Number(structureData.loanDeduction) || 0 }
+        : {}),
+      ...(structureData.retainerFee !== undefined
+        ? { retainerFee: Number(structureData.retainerFee) || 0 }
+        : {}),
+      ...(structureData.opdConsultationRate !== undefined
+        ? { opdConsultationRate: Number(structureData.opdConsultationRate) || 0 }
+        : {}),
+      ...(structureData.surgeriesSharePercentage !== undefined
+        ? { surgeriesSharePercentage: Number(structureData.surgeriesSharePercentage) || 0 }
+        : {}),
       // v3.37.0 FIX — only touch customComponents when the caller actually
       // sent them: the console's routine Basic/HRA edit omitted the key and
       // silently wiped custom earnings/deductions on every save.

@@ -109,6 +109,8 @@ model Company {
 
   // ✅ Add these
   branches         Branch[]
+  shiftTemplates   ShiftTemplate[]
+  departmentBranchHeads DepartmentBranchHead[]
   leavePolicies    LeavePolicy[]
   salaryStructures SalaryStructure[]
   notifications    Notification[]
@@ -117,6 +119,8 @@ model Company {
   payrollRecords   PayrollRecord[]
   leaveBalances    LeaveBalance[]
   salaryTemplates  SalaryTemplate[]
+  // v3.40.5 — HR branch jurisdiction rows
+  hrBranchAccess   HrBranchAccess[]
   documents        Document[]
   announcements Announcement[]
   tasks         Task[]
@@ -268,8 +272,12 @@ model Employee {
   bonusAwards      BonusAward[]
   // Branches where this employee is the Branch Head (approves leaves etc.)
   managedBranches Branch[] @relation("BranchHead")
+  // v3.41.0 — per-branch HR head + shift-wise supervisor back-relations
+  hrHeadOfBranches Branch[] @relation("BranchHrHead")
+  supervisedShifts Shift[]  @relation("ShiftSupervisor")
   // v3.40.1 - departments this employee heads (default reporting manager)
   headedDepartments Department[] @relation("DepartmentHead")
+  headedDepartmentBranches DepartmentBranchHead[] @relation("DepartmentBranchHeads")
   // Outsource placements: client companies this employee is deployed to
   outsourcePlacements OutsourcePlacement[] @relation("OutsourcePlacementEmployee")
   createdAt   DateTime     @default(now())
@@ -307,6 +315,8 @@ model Employee {
 
   auditLogs       AuditLog[]
   salaryStructure SalaryStructure?
+  // v3.40.5 — branches this HR user manages (empty list = whole company)
+  hrBranchAccess  HrBranchAccess[]  @relation("HrBranchAccess")
   payrollRecords  PayrollRecord[]
   documents       Document[]
   statutoryProfiles      EmployeeStatutoryProfile[]
@@ -481,6 +491,27 @@ model Employee {
 }
 
 // 4. Departments (Auto-generated during registration)
+// v3.40.2 — per-branch department heads: the SAME department can exist in
+// several branches, each with its own head (the department's default
+// reporting manager for that branch). Resolution order for an employee:
+// departmentBranchHead[dept, employee branch] -> Department.headId.
+model DepartmentBranchHead {
+  id           String     @id @default(uuid())
+  companyId    String
+  company      Company    @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  departmentId String
+  department   Department @relation(fields: [departmentId], references: [id], onDelete: Cascade)
+  branchId     String
+  branch       Branch     @relation(fields: [branchId], references: [id], onDelete: Cascade)
+  headId       String
+  head         Employee   @relation("DepartmentBranchHeads", fields: [headId], references: [id], onDelete: Cascade)
+  createdAt    DateTime   @default(now())
+
+  @@unique([departmentId, branchId])
+  @@index([companyId])
+  @@index([headId])
+}
+
 model Department {
   id        String  @id @default(uuid())
   companyId String
@@ -490,6 +521,7 @@ model Department {
   // an explicit manager report to them, and they anchor the org chart.
   headId String?
   head   Employee? @relation("DepartmentHead", fields: [headId], references: [id], onDelete: SetNull)
+  branchHeads DepartmentBranchHead[]
 
   branchId String?
   branch   Branch? @relation(fields: [branchId], references: [id])
@@ -805,6 +837,9 @@ model Attendance {
   shiftSwapRequest   ShiftSwapRequest?  @relation(fields: [shiftSwapRequestId], references: [id])
 
   isCrossMidnight    Boolean            @default(false)
+  // v3.40.6 — the employee acknowledged the shift-end overtime prompt
+  // ("continue working") so the 10-minute auto shift-end does not fire.
+  overtimeAcknowledgedAt DateTime?
   shiftDate          DateTime?
   sessions           AttendanceSession[]
 
@@ -956,6 +991,18 @@ model Shift {
   isNightShift Boolean    @default(false)
   allowMultiPunch Boolean @default(false) // Whether split shifts or multiple sessions are allowed
   isSplitShift    Boolean @default(false)
+  // v3.41.0 — advanced shift template: shift-wise supervisor + their
+  // responsibilities, colour coding for the roster grid, and shift-level
+  // overrides of the company-wide attendance rules (null = company default).
+  supervisorId              String?
+  supervisor                Employee? @relation("ShiftSupervisor", fields: [supervisorId], references: [id], onDelete: SetNull)
+  supervisorResponsibilities String[]  @default([])
+  colorCode                 String?
+  gracePeriodMinutes        Int?
+  breakMinutes              Int?
+  overtimeAfterMinutes      Int?
+  isActive                  Boolean   @default(true)
+  templates                 ShiftTemplateSlot[]
   schedules    Schedule[]
   createdAt    DateTime   @default(now())
   updatedAt    DateTime   @updatedAt
@@ -1003,6 +1050,39 @@ model Schedule {
   @@unique([employeeId, date]) // An employee can only have one schedule record per day
 }
 
+// v3.41.0 — reusable shift template: a named weekly pattern (Mon→Sun,
+// each day maps to a shift or a day off) that HR can save once and apply
+// to any set of employees over a date range. slots are the 7 weekday
+// entries; a slot with shiftId = null is a day off.
+model ShiftTemplate {
+  id          String  @id @default(uuid())
+  companyId   String
+  company     Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  name        String
+  description String?
+  isActive    Boolean @default(true)
+  slots       ShiftTemplateSlot[]
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@unique([companyId, name])
+  @@index([companyId])
+}
+
+model ShiftTemplateSlot {
+  id         String        @id @default(uuid())
+  templateId String
+  template   ShiftTemplate @relation(fields: [templateId], references: [id], onDelete: Cascade)
+  // 0 = Monday … 6 = Sunday (ISO weekday order)
+  weekday    Int
+  shiftId    String?
+  shift      Shift?        @relation(fields: [shiftId], references: [id], onDelete: SetNull)
+  isDayOff   Boolean       @default(false)
+
+  @@unique([templateId, weekday])
+  @@index([templateId])
+}
+
 // --- NEW ORGANIZATIONAL MODELS ---
 
 model Branch {
@@ -1046,11 +1126,19 @@ model Branch {
   // Branch Head — approves leaves / administrative requests for this branch.
   headEmployeeId String?
   headEmployee   Employee? @relation("BranchHead", fields: [headEmployeeId], references: [id], onDelete: SetNull)
+  // v3.41.0 — Branch HR Head: the HR point-of-contact for THIS branch
+  // (per-branch HR, answers branch HR queries and joins branch approval
+  // chains alongside the Branch Head).
+  hrHeadEmployeeId String?
+  hrHead           Employee? @relation("BranchHrHead", fields: [hrHeadEmployeeId], references: [id], onDelete: SetNull)
+  departmentBranchHeads DepartmentBranchHead[]
 
   // Branch-specific holidays (plus org-wide ones with branchId = null)
   holidays Holiday[] @relation("BranchHolidays")
   departments Department[]
   employees   Employee[]
+  // v3.40.5 — HR users granted authority over this branch
+  hrAccess    HrBranchAccess[] @relation("HrBranchAccess")
   currentPositionChanges  EmployeePositionChange[] @relation("CurrentBranchPositionChanges")
   proposedPositionChanges EmployeePositionChange[] @relation("ProposedBranchPositionChanges")
   attendances Attendance[] @relation("AttendanceBranch")
@@ -1198,6 +1286,14 @@ model AttendanceCorrection {
   requestedCheckIn  DateTime?
   requestedCheckOut DateTime?
   reason            String // e.g., "Forgot to clock in, phone died"
+
+  // v3.40.5 — typed timing requests. CHECK_IN_OUT is the legacy full
+  // correction; LATE_ARRIVAL patches only the check-in time, EARLY_LEAVE
+  // only the check-out time, and OUT_PERMISSION authorises a short
+  // from/to window away from work WITHOUT touching the attendance clock.
+  type     String    @default("CHECK_IN_OUT")
+  fromTime DateTime?
+  toTime   DateTime?
 
   status String @default("PENDING") // PENDING, APPROVED, REJECTED
 
@@ -1667,6 +1763,25 @@ model LeaveRequest {
 // ==========================================
 // --- SALARY TEMPLATE MODULE ---
 // ==========================================
+// v3.40.5 — HR branch jurisdiction. Rows grant an HR user (an Employee
+// with role HR_HEAD) management authority over the employees of the listed
+// branches. NO rows for an HR user means company-wide jurisdiction (they
+// manage every branch) — the "HR head without a branch manages all" rule.
+model HrBranchAccess {
+  id        String   @id @default(uuid())
+  companyId String
+  company   Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  employeeId String
+  employee  Employee @relation("HrBranchAccess", fields: [employeeId], references: [id], onDelete: Cascade)
+  branchId  String
+  branch    Branch   @relation("HrBranchAccess", fields: [branchId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now())
+
+  @@unique([employeeId, branchId])
+  @@index([companyId])
+}
+
 model SalaryTemplate {
   id                  String   @id @default(uuid())
   companyId           String
@@ -4812,6 +4927,11 @@ model ApprovalWorkflow {
   scopeType     String                 @default("COMPANY")
   scopeId       String?
   isActive      Boolean                @default(true)
+  // v3.42.0 — chain fallback: when this scoped chain resolves to NO live
+  // approver (dept/branch chain with empty roles), fall back to the active
+  // COMPANY chain for the same event; if that is dead too, the request
+  // escalates straight to the OWNER(s).
+  fallbackToCompany Boolean            @default(true)
   createdAt     DateTime               @default(now())
   steps         ApprovalWorkflowStep[]
 
@@ -4824,7 +4944,7 @@ model ApprovalWorkflowStep {
   workflow      ApprovalWorkflow @relation(fields: [workflowId], references: [id], onDelete: Cascade)
   level         Int // 1..n in approval order
   label         String
-  /// REPORTING_MANAGER | DEPARTMENT_HEAD | BRANCH_HEAD | SPECIFIC_EMPLOYEE | ROLE | DESIGNATION | POWER_RANK
+  /// REPORTING_MANAGER | DEPARTMENT_HEAD | BRANCH_HEAD | BRANCH_HR_HEAD | SPECIFIC_EMPLOYEE | ROLE | DESIGNATION | POWER_RANK | COMPANY_OWNER | CHAIN
   approverType  String
   /// employeeId / roleId / designationId / rank number (as string)
   approverValue String?

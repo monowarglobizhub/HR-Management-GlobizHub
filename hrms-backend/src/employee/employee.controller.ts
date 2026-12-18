@@ -26,6 +26,7 @@ import { UpdateEmployeeDto } from './dto/update-employee.dto';
 import { QueryEmployeesDto } from './dto/query-employees.dto';
 import { BulkImportEmployeesDto } from './dto/bulk-import-employee.dto';
 import { BulkAssignDepartmentDto } from './dto/bulk-assign-department.dto';
+import { SetHrBranchAccessDto } from './dto/hr-branch-access.dto';
 // v3.39.0 — bulk deactivation from the employees directory multi-select
 import { BulkDeactivateEmployeesDto } from './dto/bulk-deactivate-employees.dto';
 // S-01: typed DTO that whitelists only self-editable profile fields
@@ -125,6 +126,29 @@ export class EmployeeController {
       dto.departmentId ?? null,
       req.user.sub,
       req.user.effectiveRoles ?? req.user.role,
+    );
+  }
+
+  // v3.40.5 — HR branch jurisdiction: view / replace the branch list an
+  // HR Head manages. Empty list = company-wide (all branches).
+  @Get(':id/hr-branch-access')
+  @RequirePermissions('employee.edit')
+  async getHrBranchAccess(@Request() req, @Param('id') id: string) {
+    return this.employeeService.getHrBranchAccess(req.user.companyId, id);
+  }
+
+  @Put(':id/hr-branch-access')
+  @RequirePermissions('employee.edit')
+  async setHrBranchAccess(
+    @Request() req,
+    @Param('id') id: string,
+    @Body() dto: SetHrBranchAccessDto,
+  ) {
+    return this.employeeService.setHrBranchAccess(
+      req.user.companyId,
+      id,
+      dto.branchIds || [],
+      req.user.sub,
     );
   }
 

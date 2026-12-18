@@ -498,6 +498,42 @@ export class PayrollController {
     );
   }
 
+  // v3.40.3 — SALARY SHEET: all employees with their full structures
+  @Get('salary-sheet')
+  @RequirePermissions('payroll.view')
+  async getSalarySheet(@Request() req) {
+    return this.payrollService.getSalarySheet(req.user.companyId);
+  }
+
+  // v3.40.3 — SALARY SHEET: bulk-save edited rows (same upsert path per row)
+  @Post('salary-sheet/save')
+  @RequirePermissions('payroll.manage')
+  async saveSalarySheet(
+    @Request() req,
+    @Body() body: { rows: Array<{ employeeId: string; [key: string]: any }> },
+  ) {
+    return this.payrollService.saveSalarySheet(
+      req.user.companyId,
+      body?.rows || [],
+      req.user.sub,
+    );
+  }
+
+  // v3.40.3 — SALARY SHEET: preview a template's derived structure for an
+  // annual CTC (assigning a template fills the row with these numbers)
+  @Post('salary-sheet/preview-template')
+  @RequirePermissions('payroll.view')
+  async previewTemplateStructure(
+    @Request() req,
+    @Body() body: { templateId: string; annualCtc: number },
+  ) {
+    return this.payrollService.previewTemplateStructure(
+      req.user.companyId,
+      body?.templateId,
+      Number(body?.annualCtc) || 0,
+    );
+  }
+
   // HR/Admin: Update payroll status (DRAFT -> APPROVED -> PAID)
   @Patch(':id/status')
   @RequirePermissions('payroll.manage')

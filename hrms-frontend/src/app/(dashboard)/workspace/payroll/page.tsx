@@ -4,6 +4,7 @@ import ModuleGate from "@/components/ModuleGate";
 
 import { useMemo, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import api from "@/lib/api";
 import { payrollApi } from "@/lib/api/payroll";
@@ -22,6 +23,7 @@ import {
   Loader2,
   ShieldCheck,
   HeartPulse,
+  Sheet as SheetIcon,
 } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -54,6 +56,7 @@ const isPayable = (status: string) => status === "APPROVED";
 
 function PayrollDashboardInner() {
   const queryClient = useQueryClient();
+  const router = useRouter();
   const { toast } = useToast();
   const [month, setMonth] = useState(new Date().getMonth() + 1);
   const [year, setYear] = useState(new Date().getFullYear());
@@ -552,6 +555,17 @@ function PayrollDashboardInner() {
         <p className="max-w-sm text-[11px] text-slate-400">
           Period drives payroll generation, the Review &amp; Approve table and the Excel downloads above.
         </p>
+      </div>
+
+      {/* v3.40.3 — entry point to the Excel-like all-employee salary sheet */}
+      <div className="flex justify-end">
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => router.push("/workspace/payroll/salary-sheet")}
+        >
+          <SheetIcon className="w-4 h-4 mr-1.5" /> Salary Sheet (Excel view)
+        </Button>
       </div>
 
       <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">

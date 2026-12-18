@@ -15,7 +15,10 @@ export interface Branch {
   isHeadquarters?: boolean;
   headEmployeeId?: string | null;
   headEmployee?: { id: string; firstName: string; lastName: string; email: string } | null;
-  _count?: { departments: number };
+  // v3.41.0 — per-branch HR head
+  hrHeadEmployeeId?: string | null;
+  hrHead?: { id: string; firstName: string; lastName: string; email: string } | null;
+  _count?: { departments: number; employees?: number };
   // v3.24.0 — statutory/contact + per-branch employee ID template
   gstNumber?: string | null;
   panNumber?: string | null;
@@ -46,6 +49,15 @@ export interface Department {
   name: string;
   branchId?: string;
   branch?: Branch;
+  // v3.40.1/v3.41.0 — department head + per-branch heads + member count
+  headId?: string | null;
+  head?: { id: string; firstName: string; lastName: string } | null;
+  branchHeads?: {
+    branchId: string;
+    branch?: { id: string; name: string } | null;
+    head: { id: string; firstName: string; lastName: string } | null;
+  }[];
+  _count?: { employees: number };
 }
 
 export interface Role {
@@ -59,6 +71,12 @@ export const organizationApi = {
   // Branches
   getBranches: async (): Promise<Branch[]> => {
     const res = await api.get("/organization/branches");
+    return res.data;
+  },
+
+  // v3.41.0 — full reporting hierarchy (branch → departments → heads/members)
+  getHierarchy: async (): Promise<any> => {
+    const res = await api.get("/organization/hierarchy");
     return res.data;
   },
   // v3.25.0 — setup checklist counts for the getting-started guide
@@ -76,6 +94,8 @@ export const organizationApi = {
     clockOutRadiusEnforced?: boolean | null;
     isHeadquarters?: boolean;
     headEmployeeId?: string | null;
+    // v3.41.0 — per-branch HR head
+    hrHeadEmployeeId?: string | null;
     // v3.9.9: per-branch attendance network policy
     wifiSsids?: string[];
     officeIpAddress?: string | null;
@@ -102,6 +122,8 @@ export const organizationApi = {
       clockOutRadiusEnforced?: boolean | null;
       isHeadquarters?: boolean;
       headEmployeeId?: string | null;
+      // v3.41.0 — per-branch HR head
+      hrHeadEmployeeId?: string | null;
       wifiSsids?: string[];
       officeIpAddress?: string | null;
       isIpRestrictionOn?: boolean;
@@ -129,9 +151,9 @@ export const organizationApi = {
   },
   createDepartment: async (data: {
     name: string;
-    branchId?: string;
+    branchId?: string | null;
     // v3.40.1 - department head assigned directly on creation
-    headId?: string;
+    headId?: string | null;
   }): Promise<Department> => {
     const res = await api.post("/organization/departments", data);
     return res.data;
@@ -156,6 +178,28 @@ export const organizationApi = {
     const res = await api.post(`/organization/departments/${id}/employees`, {
       employeeIds,
     });
+    return res.data;
+  },
+  // v3.40.2 - per-branch department heads (same department, different head
+  // per branch); headId null clears the mapping.
+  setDepartmentBranchHead: async (
+    id: string,
+    branchId: string,
+    headId: string | null,
+  ): Promise<any> => {
+    const res = await api.post(`/organization/departments/${id}/branch-heads`, {
+      branchId,
+      headId,
+    });
+    return res.data;
+  },
+  removeDepartmentBranchHead: async (
+    id: string,
+    branchId: string,
+  ): Promise<any> => {
+    const res = await api.delete(
+      `/organization/departments/${id}/branch-heads/${branchId}`,
+    );
     return res.data;
   },
   removeDepartmentMember: async (

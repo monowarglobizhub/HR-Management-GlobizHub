@@ -1,6 +1,8 @@
 "use client";
 
 import api, { resolveAssetUrl, settingsApi, organizationApi, employeesApi } from "@/lib/api";
+// v3.41.0 — searchable employee pickers for branch head / HR head
+import EmployeeSearchSelect from "@/components/ui/employee-search-select";
 import { MapsLinkField } from "@/components/settings/MapsLinkField";
 
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -203,6 +205,8 @@ function SettingsPageInner() {
     allowedRadiusMeters: "",
     isHeadquarters: false,
     headEmployeeId: "",
+    // v3.41.0 — per-branch HR head
+    hrHeadEmployeeId: "",
     // v3.9.9: per-branch attendance network policy
     wifiSsids: "",
     officeIpAddress: "",
@@ -217,6 +221,13 @@ function SettingsPageInner() {
   // v3.40.1 — department head on creation + department-wise roster management
   const [newDeptHeadId, setNewDeptHeadId] = useState("");
   const [newDeptBranchId, setNewDeptBranchId] = useState("");
+  // v3.40.2 — full department CRUD: inline edit (rename / re-branch / head)
+  const [editingDeptId, setEditingDeptId] = useState<string | null>(null);
+  const [editingDept, setEditingDept] = useState<{
+    name: string;
+    branchId: string;
+    headId: string;
+  } | null>(null);
   const [expandedDeptId, setExpandedDeptId] = useState<string | null>(null);
   const [addingMemberDept, setAddingMemberDept] = useState<string | null>(null);
   const [memberPick, setMemberPick] = useState<string>("");
@@ -241,6 +252,8 @@ function SettingsPageInner() {
       allowedRadiusMeters?: number | null;
       isHeadquarters?: boolean;
       headEmployeeId?: string | null;
+      // v3.41.0 — per-branch HR head
+      hrHeadEmployeeId?: string | null;
       // v3.9.9: per-branch attendance network policy
       wifiSsids?: string[];
       officeIpAddress?: string | null;
@@ -265,6 +278,7 @@ function SettingsPageInner() {
         allowedRadiusMeters: "",
         isHeadquarters: false,
         headEmployeeId: "",
+        hrHeadEmployeeId: "",
       });
     },
     onError: (err: any) => {
@@ -345,6 +359,44 @@ function SettingsPageInner() {
     },
     onError: (err: any) => {
       alert(err.response?.data?.message || "Failed to set the department head");
+    },
+  });
+
+  // v3.40.2 — department edit (rename / branch / head) via PATCH
+  const updateDeptMutation = useMutation({
+    mutationFn: ({
+      id,
+      data,
+    }: {
+      id: string;
+      data: { name?: string; branchId?: string | null; headId?: string | null };
+    }) => organizationApi.updateDepartment(id, data),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["departments"] });
+      setEditingDeptId(null);
+      setEditingDept(null);
+    },
+    onError: (err: any) => {
+      alert(err.response?.data?.message || "Failed to update department");
+    },
+  });
+
+  // v3.40.2 — per-branch department heads
+  const setBranchHeadMutation = useMutation({
+    mutationFn: ({
+      deptId,
+      branchId,
+      headId,
+    }: {
+      deptId: string;
+      branchId: string;
+      headId: string | null;
+    }) => organizationApi.setDepartmentBranchHead(deptId, branchId, headId),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["departments"] });
+    },
+    onError: (err: any) => {
+      alert(err.response?.data?.message || "Failed to set the branch-wise head");
     },
   });
 
@@ -1669,6 +1721,7 @@ function SettingsPageInner() {
                                 : null,
                             isHeadquarters: newBranch.isHeadquarters,
                             headEmployeeId: newBranch.headEmployeeId || null,
+                            hrHeadEmployeeId: newBranch.hrHeadEmployeeId || null,
                             // v3.9.9: per-branch attendance network policy
                             wifiSsids: newBranch.wifiSsids
                               ? String(newBranch.wifiSsids)
@@ -1818,18 +1871,32 @@ function SettingsPageInner() {
                         </label>
                       </div>
                     </div>
-                    <select
-                      value={newBranch.headEmployeeId}
-                      onChange={(e) => setNewBranch((p: any) => ({ ...p, headEmployeeId: e.target.value }))}
-                      className="w-full h-8 text-sm rounded-md border border-input bg-background px-2"
-                    >
-                      <option value="">Branch Head (optional)</option>
-                      {allEmployees.map((emp: any) => (
-                        <option key={emp.id} value={emp.id}>
-                          {emp.firstName} {emp.lastName} {emp.role !== "EMPLOYEE" ? `(${emp.role})` : ""}
-                        </option>
-                      ))}
-                    </select>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <div>
+                        <label className="text-[10px] font-semibold uppercase tracking-wide text-slate-500 block mb-1">
+                          Branch Head (optional)
+                        </label>
+                        <EmployeeSearchSelect
+                          employees={allEmployees}
+                          value={newBranch.headEmployeeId || null}
+                          onChange={(id) => setNewBranch((p: any) => ({ ...p, headEmployeeId: id || "" }))}
+                          placeholder="Search employee by name…"
+                          emptyLabel="No branch head"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[10px] font-semibold uppercase tracking-wide text-slate-500 block mb-1">
+                          Branch HR Head (optional)
+                        </label>
+                        <EmployeeSearchSelect
+                          employees={allEmployees}
+                          value={newBranch.hrHeadEmployeeId || null}
+                          onChange={(id) => setNewBranch((p: any) => ({ ...p, hrHeadEmployeeId: id || "" }))}
+                          placeholder="Search employee by name…"
+                          emptyLabel="No HR head"
+                        />
+                      </div>
+                    </div>
                   </div>
                 )}
                 <div className="space-y-3 mt-4">
@@ -1885,10 +1952,24 @@ function SettingsPageInner() {
                                 allowedRadiusMeters: branch.allowedRadiusMeters ?? "",
                                 isHeadquarters: branch.isHeadquarters ?? false,
                                 headEmployeeId: branch.headEmployeeId || "",
+                                hrHeadEmployeeId: branch.hrHeadEmployeeId || "",
+                                // v3.40.2 — prefill EVERYTHING the save sends,
+                                // otherwise an edit wipes these settings
+                                state: branch.state || "",
+                                city: branch.city || "",
                                 // v3.9.9: per-branch attendance network policy
                                 wifiSsids: (branch.wifiSsids ?? []).join(", "),
                                 officeIpAddress: branch.officeIpAddress || "",
                                 isIpRestrictionOn: branch.isIpRestrictionOn ?? false,
+                                // v3.38.1 — per-branch clock-out policy
+                                clockOutRadiusEnforced: branch.clockOutRadiusEnforced ?? true,
+                                // v3.24.0 — statutory/contact + ID template
+                                gstNumber: branch.gstNumber || "",
+                                panNumber: branch.panNumber || "",
+                                contactPhone: branch.contactPhone || "",
+                                contactEmail: branch.contactEmail || "",
+                                employeeIdPrefix: branch.employeeIdPrefix || "",
+                                employeeIdDigits: branch.employeeIdDigits ?? "",
                               });
                             }}
                             title="Edit branch / location / head"
@@ -1979,6 +2060,20 @@ function SettingsPageInner() {
                               Headquarters
                             </label>
                           </div>
+                          {/* v3.40.2 — branch-wise clock-out policy */}
+                          <label className="flex items-start gap-1.5 text-xs text-slate-600">
+                            <input
+                              type="checkbox"
+                              className="mt-0.5"
+                              checked={editingBranch.clockOutRadiusEnforced !== false}
+                              onChange={(e) => setEditingBranch((p: any) => ({ ...p, clockOutRadiusEnforced: e.target.checked }))}
+                            />
+                            <span>
+                              <strong>Clock-out must stay inside the geofence</strong> — when unchecked,
+                              staff at this branch may clock out from any location (coordinates are still recorded).
+                              Clock-IN always verifies the geofence.
+                            </span>
+                          </label>
                           {/* State / City from the bundled geo dataset */}
                           <StateCitySelect
                             state={editingBranch.state || ""}
@@ -2029,18 +2124,32 @@ function SettingsPageInner() {
                               </label>
                             </div>
                           </div>
-                          <select
-                            value={editingBranch.headEmployeeId}
-                            onChange={(e) => setEditingBranch((p: any) => ({ ...p, headEmployeeId: e.target.value }))}
-                            className="w-full h-8 text-sm rounded-md border border-input bg-background px-2"
-                          >
-                            <option value="">Branch Head (none)</option>
-                            {allEmployees.map((emp: any) => (
-                              <option key={emp.id} value={emp.id}>
-                                {emp.firstName} {emp.lastName} {emp.role !== "EMPLOYEE" ? `(${emp.role})` : ""}
-                              </option>
-                            ))}
-                          </select>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            <div>
+                              <label className="text-[10px] font-semibold uppercase tracking-wide text-slate-500 block mb-1">
+                                Branch Head
+                              </label>
+                              <EmployeeSearchSelect
+                                employees={allEmployees}
+                                value={editingBranch.headEmployeeId || null}
+                                onChange={(id) => setEditingBranch((p: any) => ({ ...p, headEmployeeId: id || "" }))}
+                                placeholder="Search employee by name…"
+                                emptyLabel="No branch head"
+                              />
+                            </div>
+                            <div>
+                              <label className="text-[10px] font-semibold uppercase tracking-wide text-slate-500 block mb-1">
+                                Branch HR Head
+                              </label>
+                              <EmployeeSearchSelect
+                                employees={allEmployees}
+                                value={editingBranch.hrHeadEmployeeId || null}
+                                onChange={(id) => setEditingBranch((p: any) => ({ ...p, hrHeadEmployeeId: id || "" }))}
+                                placeholder="Search employee by name…"
+                                emptyLabel="No HR head"
+                              />
+                            </div>
+                          </div>
                           <div className="flex justify-end gap-2">
                             <Button
                               size="sm"
@@ -2061,6 +2170,7 @@ function SettingsPageInner() {
                                 updateBranchMutation.mutate({
                                   id: branch.id,
                                   data: {
+                                    hrHeadEmployeeId: editingBranch.hrHeadEmployeeId || null,
                                     name: editingBranch.name,
                                     address:
                                       [editingBranch.address, editingBranch.city, editingBranch.state]
@@ -2080,6 +2190,11 @@ function SettingsPageInner() {
                                         : null,
                                     isHeadquarters: editingBranch.isHeadquarters,
                                     headEmployeeId: editingBranch.headEmployeeId || null,
+                                    // v3.40.2 — persist state/city + the
+                                    // branch clock-out policy
+                                    state: editingBranch.state || null,
+                                    city: editingBranch.city || null,
+                                    clockOutRadiusEnforced: editingBranch.clockOutRadiusEnforced !== false,
                                     // v3.9.9: per-branch attendance network policy
                                     wifiSsids: editingBranch.wifiSsids
                                       ? String(editingBranch.wifiSsids)
@@ -2220,6 +2335,23 @@ function SettingsPageInner() {
                           >
                             {expandedDeptId === dept.id ? "Hide staff" : "View staff"}
                           </Button>
+                          {/* v3.40.2 — full department CRUD: edit */}
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            className="h-6 w-6 text-slate-500 hover:text-slate-800"
+                            title="Rename / move branch / change head"
+                            onClick={() => {
+                              setEditingDeptId(dept.id === editingDeptId ? null : dept.id);
+                              setEditingDept({
+                                name: dept.name,
+                                branchId: dept.branchId || "",
+                                headId: dept.head?.id || "",
+                              });
+                            }}
+                          >
+                            <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>
+                          </Button>
                           <Button
                             variant="ghost"
                             size="icon"
@@ -2235,15 +2367,82 @@ function SettingsPageInner() {
                           </Button>
                         </div>
                       </div>
+                      {editingDeptId === dept.id && editingDept && (
+                        <div className="border-t border-slate-200 bg-emerald-50/40 p-3 space-y-2">
+                          <Input
+                            placeholder="Department name"
+                            value={editingDept.name}
+                            onChange={(e) => setEditingDept((prev: any) => ({ ...prev, name: e.target.value }))}
+                            className="h-8 text-sm"
+                          />
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            <select
+                              value={editingDept.branchId}
+                              onChange={(e) => setEditingDept((prev: any) => ({ ...prev, branchId: e.target.value }))}
+                              className="h-8 text-sm rounded-md border border-input bg-white px-2"
+                            >
+                              <option value="">Branch: none (company-wide)</option>
+                              {(branches || []).map((b: any) => (
+                                <option key={b.id} value={b.id}>{b.name}</option>
+                              ))}
+                            </select>
+                            <select
+                              value={editingDept.headId}
+                              onChange={(e) => setEditingDept((prev: any) => ({ ...prev, headId: e.target.value }))}
+                              className="h-8 text-sm rounded-md border border-input bg-white px-2"
+                            >
+                              <option value="">Department-wide head: none</option>
+                              {(directoryEmployees || []).map((e: any) => (
+                                <option key={e.id} value={e.id}>
+                                  {e.firstName} {e.lastName} ({String(e.role || "").replace("_", " ").toLowerCase()})
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                          <div className="flex justify-end gap-2">
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              className="h-8"
+                              onClick={() => {
+                                setEditingDeptId(null);
+                                setEditingDept(null);
+                              }}
+                            >
+                              Cancel
+                            </Button>
+                            <Button
+                              size="sm"
+                              className="h-8"
+                              disabled={updateDeptMutation.isPending || !editingDept.name.trim()}
+                              onClick={() =>
+                                updateDeptMutation.mutate({
+                                  id: dept.id,
+                                  data: {
+                                    name: editingDept.name.trim(),
+                                    branchId: editingDept.branchId || null,
+                                    headId: editingDept.headId || null,
+                                  },
+                                })
+                              }
+                            >
+                              Save changes
+                            </Button>
+                          </div>
+                        </div>
+                      )}
                       {expandedDeptId === dept.id && (
                         <DeptRosterPanel
                           deptId={dept.id}
                           deptName={dept.name}
                           headId={dept.head?.id || null}
+                          branchHeads={dept.branchHeads || []}
+                          branches={branches || []}
                           directoryEmployees={directoryEmployees || []}
                           addMembersMutation={addMembersMutation}
                           removeMemberMutation={removeMemberMutation}
                           setDeptHeadMutation={setDeptHeadMutation}
+                          setBranchHeadMutation={setBranchHeadMutation}
                           addingMemberDept={addingMemberDept}
                           setAddingMemberDept={setAddingMemberDept}
                           memberPick={memberPick}
@@ -3377,10 +3576,13 @@ function DeptRosterPanel({
   deptId,
   deptName,
   headId,
+  branchHeads,
+  branches,
   directoryEmployees,
   addMembersMutation,
   removeMemberMutation,
   setDeptHeadMutation,
+  setBranchHeadMutation,
   addingMemberDept,
   setAddingMemberDept,
   memberPick,
@@ -3389,10 +3591,13 @@ function DeptRosterPanel({
   deptId: string;
   deptName: string;
   headId: string | null;
+  branchHeads: { branchId: string; headId: string; head: { id: string; firstName: string; lastName: string }; branch: { id: string; name: string } }[];
+  branches: any[];
   directoryEmployees: any[];
   addMembersMutation: any;
   removeMemberMutation: any;
   setDeptHeadMutation: any;
+  setBranchHeadMutation: any;
   addingMemberDept: string | null;
   setAddingMemberDept: (v: string | null) => void;
   memberPick: string;
@@ -3436,6 +3641,51 @@ function DeptRosterPanel({
           Members without their own reporting manager report to this person; leave approvals follow the same line.
         </span>
       </div>
+
+      {/* v3.40.2 — branch-wise department heads: the SAME department can
+          have a DIFFERENT head per branch. It wins over the dept-wide head
+          for members working in that branch, then falls back to the branch
+          head, so reporting flows correctly across multi-branch teams. */}
+      {branches.length > 1 && (
+        <div>
+          <p className="text-xs font-semibold text-slate-600 mb-1.5">
+            Branch-wise heads of {deptName} {branchHeads.length > 0 ? `(${branchHeads.length} set)` : ""}
+          </p>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            {branches.map((b: any) => {
+              const mapping = (branchHeads || []).find((bh) => bh.branchId === b.id);
+              return (
+                <div key={b.id} className="flex items-center gap-1.5">
+                  <span className="text-[11px] text-slate-500 w-24 shrink-0 truncate" title={b.name}>
+                    {b.name}
+                  </span>
+                  <select
+                    value={mapping?.headId || ""}
+                    onChange={(e) =>
+                      setBranchHeadMutation.mutate({
+                        deptId,
+                        branchId: b.id,
+                        headId: e.target.value || null,
+                      })
+                    }
+                    className="h-7 flex-1 min-w-0 text-xs rounded-md border border-input bg-white px-1.5"
+                  >
+                    <option value="">Default (department head)</option>
+                    {(members || []).map((m: any) => (
+                      <option key={m.id} value={m.id}>
+                        {m.firstName} {m.lastName}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              );
+            })}
+          </div>
+          <p className="text-[10px] text-slate-400 mt-1">
+            Department members working in a branch report to that branch's department head (if set), then the department-wide head, then the branch head. Leave approvals follow the same line.
+          </p>
+        </div>
+      )}
 
       {/* Current members */}
       <div>

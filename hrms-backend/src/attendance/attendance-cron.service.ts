@@ -475,6 +475,24 @@ export class AttendanceCronService {
   // configured reminder window (shiftReminderMinutes, default 15).
   // Deduped: one reminder per employee per tenant day (fixed title).
   // ==========================================
+  // v3.40.6 — shift-end overtime auto-close, every 10 minutes: ends every
+  // open, unacknowledged session whose shift ended ≥10 minutes ago.
+  @Cron('*/10 * * * *')
+  async handleOvertimeAutoEnd() {
+    try {
+      const ended = await this.attendanceService.sweepUnacknowledgedOvertime();
+      if (ended > 0) {
+        console.log(
+          `[attendance-cron] auto-ended ${ended} unacknowledged overtime session(s)`,
+        );
+      }
+    } catch (err: any) {
+      console.warn(
+        `[attendance-cron] overtime auto-end sweep failed: ${err?.message}`,
+      );
+    }
+  }
+
   @Cron('*/10 * * * *')
   async handleShiftStartReminders() {
     try {

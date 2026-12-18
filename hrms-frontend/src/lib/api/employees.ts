@@ -156,6 +156,19 @@ export const employeesApi = {
   },
 
   // v3.40.1 - bulk "assign a department" from the directory multi-select
+  // v3.40.5 — HR branch jurisdiction (empty branchIds = company-wide)
+  getHrBranchAccess: async (employeeId: string): Promise<any> => {
+    const res = await api.get(`/employees/${employeeId}/hr-branch-access`);
+    return res.data;
+  },
+
+  setHrBranchAccess: async (employeeId: string, branchIds: string[]): Promise<any> => {
+    const res = await api.put(`/employees/${employeeId}/hr-branch-access`, {
+      branchIds,
+    });
+    return res.data;
+  },
+
   bulkAssignDepartment: async (
     employeeIds: string[],
     departmentId: string | null,

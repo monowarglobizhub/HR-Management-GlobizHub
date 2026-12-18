@@ -50,6 +50,16 @@ export class ClockOutDto {
   @IsOptional()
   @IsNumber()
   longitude?: number;
+
+  // v3.40.6 — device-reported Wi-Fi SSID / accuracy so clock-out runs the
+  // same GPS-or-WiFi verification chain as clock-in.
+  @IsOptional()
+  @IsString()
+  wifiSsid?: string;
+
+  @IsOptional()
+  @IsNumber()
+  accuracy?: number;
 }
 
 /** v3.23.1 — optional label for a break ("Tea break", "Lunch break", …);

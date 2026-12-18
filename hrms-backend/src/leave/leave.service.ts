@@ -49,7 +49,15 @@ export class LeaveService {
         OR: [
           { reportingManagerId: managerId },
           { reportingManagerLinks: { some: { managerId } } },
-          { department: { headId: managerId } },
+          {
+            department: {
+              OR: [
+                { headId: managerId },
+                // v3.40.2 — per-branch department heads
+                { branchHeads: { some: { headId: managerId } } },
+              ],
+            },
+          },
           { branch: { headEmployeeId: managerId } },
         ],
       },
@@ -76,6 +84,24 @@ export class LeaveService {
     });
     if (additional?.managerId) return additional.managerId;
     if (applicant.departmentId) {
+      // v3.40.2 — branch-specific department head first, then the
+      // department-wide head
+      const applicantBranch =
+        applicant.branchId || applicant.department?.branchId || null;
+      if (applicantBranch) {
+        const perBranch = await this.prisma.departmentBranchHead.findUnique({
+          where: {
+            departmentId_branchId: {
+              departmentId: applicant.departmentId,
+              branchId: applicantBranch,
+            },
+          },
+          select: { headId: true },
+        });
+        if (perBranch?.headId && perBranch.headId !== applicant.id) {
+          return perBranch.headId;
+        }
+      }
       const dept = await this.prisma.department.findUnique({
         where: { id: applicant.departmentId },
         select: { headId: true },

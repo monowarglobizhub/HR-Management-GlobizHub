@@ -26,6 +26,30 @@ export const payrollApi = {
     }
   },
 
+  // v3.40.3 — SALARY SHEET (Excel-like all-employee grid)
+  getSalarySheet: async (): Promise<any> => {
+    const res = await api.get("/payroll/salary-sheet");
+    return res.data;
+  },
+
+  saveSalarySheet: async (
+    rows: Array<{ employeeId: string; [key: string]: any }>,
+  ): Promise<any> => {
+    const res = await api.post("/payroll/salary-sheet/save", { rows });
+    return res.data;
+  },
+
+  previewSalaryTemplate: async (
+    templateId: string,
+    annualCtc: number,
+  ): Promise<any> => {
+    const res = await api.post("/payroll/salary-sheet/preview-template", {
+      templateId,
+      annualCtc,
+    });
+    return res.data;
+  },
+
   getSalaryStructure: async (employeeId: string) => {
     const res = await api.get(`/payroll/salary-structure/${employeeId}`);
     return res.data;

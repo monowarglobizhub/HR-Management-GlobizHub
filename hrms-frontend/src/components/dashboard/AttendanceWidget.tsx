@@ -185,8 +185,8 @@ export function AttendanceWidget() {
 
   // Mutation for Clocking Out
   const clockOutMutation = useMutation({
-    mutationFn: (coords: { latitude?: number | null; longitude?: number | null }) =>
-      attendanceApi.clockOut(coords),
+    mutationFn: (coords: { latitude?: number | null; longitude?: number | null; wifiSsid?: string }) =>
+      attendanceApi.clockOut({ ...(wifiSsid ? { wifiSsid } : {}), ...coords }),
     onSuccess: (data) => {
       setSuccessMessage(data.message || "Successfully clocked out!");
       setLocationError("");
@@ -306,6 +306,18 @@ export function AttendanceWidget() {
       { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
     );
   };
+
+  // v3.40.6 — "Continue overtime" on the shift-end prompt
+  const acknowledgeOvertimeMutation = useMutation({
+    mutationFn: () => attendanceApi.acknowledgeOvertime(),
+    onSuccess: () => {
+      setSuccessMessage("Overtime acknowledged — continue working and clock out when you finish.");
+      queryClient.invalidateQueries({ queryKey: ["myDashboardStats"] });
+    },
+    onError: (error: any) => {
+      setLocationError(error.response?.data?.message || "Failed to acknowledge overtime.");
+    },
+  });
 
   const handleClockOut = () => {
     setLocationError("");
@@ -604,6 +616,50 @@ export function AttendanceWidget() {
                 </option>
               ))}
             </select>
+          </div>
+        )}
+
+        {/* v3.40.6 — shift-end overtime prompt: the shift has ended and the
+            session is still open. Continue (acknowledged) or end the shift
+            now — otherwise the shift auto-ends at the shift-end time when
+            the 10-minute deadline passes. */}
+        {(stats as any)?.overtimePrompt && isClockedIn && (
+          <div className="w-full rounded-lg border border-amber-300 bg-amber-50 text-amber-900 p-3 mt-1">
+            <p className="text-xs font-bold flex items-center gap-1.5">
+              <Clock className="h-3.5 w-3.5" /> Your shift ended
+              {` ${new Date((stats as any).overtimePrompt.shiftEndAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`}
+              — still working?
+            </p>
+            <p className="text-[11px] mt-1">
+              Choose "Continue overtime" to keep working, or end your shift.
+              With no answer by{" "}
+              {new Date((stats as any).overtimePrompt.autoEndAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+              , the shift closes automatically at the shift-end time (no
+              unapproved overtime is counted).
+            </p>
+            <div className="grid grid-cols-2 gap-2 mt-2">
+              <Button
+                size="sm"
+                onClick={() => acknowledgeOvertimeMutation.mutate()}
+                disabled={acknowledgeOvertimeMutation.isPending}
+                className="bg-amber-600 hover:bg-amber-700 text-white h-8 text-xs"
+              >
+                {acknowledgeOvertimeMutation.isPending ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  "Continue overtime"
+                )}
+              </Button>
+              <Button
+                size="sm"
+                onClick={handleClockOut}
+                disabled={clockOutMutation.isPending}
+                variant="outline"
+                className="h-8 text-xs border-amber-500 text-amber-900 hover:bg-amber-100"
+              >
+                End shift now
+              </Button>
+            </div>
           </div>
         )}
 

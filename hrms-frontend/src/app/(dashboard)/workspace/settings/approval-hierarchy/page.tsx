@@ -37,10 +37,13 @@ const APPROVER_TYPES = [
   { key: "REPORTING_MANAGER", label: "Reporting Manager", needsValue: false },
   { key: "DEPARTMENT_HEAD", label: "Department Head", needsValue: false },
   { key: "BRANCH_HEAD", label: "Branch Head", needsValue: false },
+  { key: "BRANCH_HR_HEAD", label: "Branch HR Head", needsValue: false },
   { key: "SPECIFIC_EMPLOYEE", label: "Specific Employee", needsValue: true },
   { key: "ROLE", label: "Custom Role holders", needsValue: true },
   { key: "DESIGNATION", label: "Designation holders", needsValue: true },
   { key: "POWER_RANK", label: "Power Level", needsValue: true },
+  { key: "COMPANY_OWNER", label: "Main Owner (always)", needsValue: false },
+  { key: "CHAIN", label: "Hand off to another chain…", needsValue: true },
 ];
 
 const SCOPE_TYPES = ["COMPANY", "BRANCH", "DEPARTMENT", "ROLE", "DESIGNATION"];
@@ -69,6 +72,7 @@ interface Workflow {
   scopeType: string;
   scopeId: string | null;
   isActive: boolean;
+  fallbackToCompany?: boolean;
   steps: WfStep[];
 }
 
@@ -142,8 +146,15 @@ export default function ApprovalHierarchyPage() {
   const [scopeId, setScopeId] = useState("");
   const [steps, setSteps] = useState<WfStep[]>([{ level: 1, label: "Reporting Manager", approverType: "REPORTING_MANAGER", approverValue: "", isFinal: false }]);
   const [creating, setCreating] = useState(false);
+  // v3.42.0 — when this scoped chain resolves to nobody, fall back to the
+  // company-wide chain, then to the owner.
+  const [fallbackToCompany, setFallbackToCompany] = useState(true);
   const [preview, setPreview] = useState<any>(null);
   const [previewing, setPreviewing] = useState(false);
+  // v3.42.0 — preview overrides: simulate a request from any branch/department
+  const [previewEmployeeId, setPreviewEmployeeId] = useState("");
+  const [previewBranchId, setPreviewBranchId] = useState("");
+  const [previewDeptId, setPreviewDeptId] = useState("");
 
   const scopeTargets = useMemo(() => {
     if (!pickers) return [];
@@ -175,6 +186,11 @@ export default function ApprovalHierarchyPage() {
     if (approverType === "ROLE") return (pickers.roles || []).map((r: any) => ({ id: r.id, name: r.name }));
     if (approverType === "DESIGNATION") return (pickers.designations || []).map((d: any) => ({ id: d.id, name: d.name }));
     if (approverType === "POWER_RANK") return (pickers.powerRanks || []).map((r: any) => ({ id: String(r.rank), name: `Level ${r.rank} — ${r.label}` }));
+    if (approverType === "CHAIN")
+      return (pickers.workflows || []).map((w: any) => ({
+        id: w.id,
+        name: `${w.name} (${w.eventType} · ${w.scopeType})`,
+      }));
     return [];
   };
 
@@ -187,6 +203,7 @@ export default function ApprovalHierarchyPage() {
         eventType,
         scopeType,
         scopeId: scopeType === "COMPANY" ? null : scopeId,
+        fallbackToCompany,
         steps: steps.map((st) => ({
           level: st.level,
           label: st.label,
@@ -227,7 +244,13 @@ export default function ApprovalHierarchyPage() {
   const runPreview = async () => {
     setPreviewing(true);
     try {
-      const r = await api.post("/approval-hierarchy/preview", { eventType });
+      const r = await api.post("/approval-hierarchy/preview", {
+        eventType,
+        employeeId: previewEmployeeId || undefined,
+        // empty select = no override (use the employee's own assignment)
+        branchId: previewEmployeeId ? previewBranchId || undefined : undefined,
+        departmentId: previewEmployeeId ? previewDeptId || undefined : undefined,
+      });
       setPreview(r.data);
     } catch (e) {
       setMsg(err(e, "Preview failed"));
@@ -396,6 +419,11 @@ export default function ApprovalHierarchyPage() {
                       <span className="rounded-full border border-border bg-muted px-2 py-0.5 text-[10px] text-muted-foreground">
                         {scopeNameOf(w)}
                       </span>
+                      {w.scopeType !== "COMPANY" && w.fallbackToCompany !== false && (
+                        <span className="rounded-full border border-violet-500/30 bg-violet-500/10 px-2 py-0.5 text-[10px] font-semibold text-violet-600">
+                          ↳ falls back to company chain
+                        </span>
+                      )}
                       <button
                         onClick={() => toggleWorkflow(w)}
                         className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
@@ -473,6 +501,22 @@ export default function ApprovalHierarchyPage() {
                 </select>
               )}
             </div>
+
+            {scopeType !== "COMPANY" && (
+              <label className="flex items-center gap-2 text-xs text-muted-foreground">
+                <input
+                  type="checkbox"
+                  className="h-3.5 w-3.5 accent-violet-600"
+                  checked={fallbackToCompany}
+                  onChange={(e) => setFallbackToCompany(e.target.checked)}
+                />
+                <span>
+                  <span className="font-semibold text-foreground">Chain fallback:</span> if nobody in this
+                  chain is resolvable, hand the request to the company-wide chain, and finally to the
+                  main owner — no request ever gets stuck.
+                </span>
+              </label>
+            )}
 
             <div className="space-y-2">
               {steps.map((st, idx) => {
@@ -552,11 +596,59 @@ export default function ApprovalHierarchyPage() {
               </Button>
             </div>
 
+            {/* v3.42.0 — preview simulator: pick an employee and optionally
+                override the branch/department to test cross-branch chains */}
+            <div className="flex flex-wrap gap-2 rounded-lg border border-border bg-muted/30 p-2.5">
+              <select
+                className="h-8 max-w-56 rounded-md border bg-background px-2 text-xs"
+                value={previewEmployeeId}
+                onChange={(e) => setPreviewEmployeeId(e.target.value)}
+              >
+                <option value="">Simulate as: sample owner</option>
+                {(pickers?.users || []).map((u: any) => (
+                  <option key={u.id} value={u.id}>
+                    {`${u.firstName || ""} ${u.lastName || ""}`.trim()}
+                  </option>
+                ))}
+              </select>
+              <select
+                className="h-8 max-w-48 rounded-md border bg-background px-2 text-xs"
+                value={previewBranchId}
+                onChange={(e) => setPreviewBranchId(e.target.value)}
+                disabled={!previewEmployeeId}
+                title="Simulate the request coming from this branch"
+              >
+                <option value="">Branch: employee's own</option>
+                {(pickers?.branches || []).map((b: any) => (
+                  <option key={b.id} value={b.id}>{b.name}</option>
+                ))}
+              </select>
+              <select
+                className="h-8 max-w-48 rounded-md border bg-background px-2 text-xs"
+                value={previewDeptId}
+                onChange={(e) => setPreviewDeptId(e.target.value)}
+                disabled={!previewEmployeeId}
+                title="Simulate the request coming from this department"
+              >
+                <option value="">Department: employee's own</option>
+                {(pickers?.departments || []).map((d: any) => (
+                  <option key={d.id} value={d.id}>{d.name}</option>
+                ))}
+              </select>
+            </div>
+
             {preview && (
               <div className="rounded-lg border border-border bg-muted/30 p-3 text-xs">
-                <p className="font-semibold text-foreground">
-                  Sample resolution — {preview.employee?.name}
-                </p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <p className="font-semibold text-foreground">
+                    Sample resolution — {preview.employee?.name}
+                  </p>
+                  {preview.workflow?.fallbackApplied && (
+                    <span className="rounded-full border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[10px] font-semibold text-amber-600">
+                      fallback → {preview.workflow.fallbackApplied}
+                    </span>
+                  )}
+                </div>
                 {preview.workflow ? (
                   <ol className="mt-1.5 space-y-1 text-muted-foreground">
                     {preview.workflow.steps.map((st: WfStep) => (

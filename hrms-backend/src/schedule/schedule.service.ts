@@ -155,6 +155,17 @@ export class ScheduleService {
     return this.prisma.shift.findMany({
       where: { companyId },
       orderBy: { createdAt: 'desc' },
+      // v3.41.0 — shift-wise supervisor + responsibilities for the roster
+      include: {
+        supervisor: {
+          select: {
+            id: true,
+            firstName: true,
+            lastName: true,
+            designation: { select: { name: true } },
+          },
+        },
+      },
     });
   }
 
@@ -1830,5 +1841,378 @@ export class ScheduleService {
         shift: true,
       },
     });
+  }
+
+  // ==========================================
+  // v3.41.0 — SHIFT TEMPLATES (named weekly patterns)
+  // A template is Mon→Sun: each weekday maps to a shift or a day off.
+  // HR saves it once and applies it to any set of employees over a date
+  // range — the roster grid then shows the whole plan at a glance.
+  // ==========================================
+
+  async getShiftTemplates(companyId: string) {
+    return this.prisma.shiftTemplate.findMany({
+      where: { companyId },
+      orderBy: { createdAt: 'desc' },
+      include: {
+        slots: {
+          orderBy: { weekday: 'asc' },
+          include: {
+            shift: {
+              select: {
+                id: true,
+                name: true,
+                startTime: true,
+                endTime: true,
+                colorCode: true,
+                isNightShift: true,
+              },
+            },
+          },
+        },
+      },
+    });
+  }
+
+  async createShiftTemplate(
+    companyId: string,
+    dto: {
+      name: string;
+      description?: string;
+      slots: { weekday: number; shiftId?: string | null; isDayOff?: boolean }[];
+    },
+    userRole: string,
+  ) {
+    if (!['SUPER_ADMIN', 'HR_HEAD', 'OWNER'].includes(userRole)) {
+      throw new ForbiddenException(
+        'Only Admins and HR Heads can create shift templates.',
+      );
+    }
+    if (!dto.name?.trim()) {
+      throw new BadRequestException('Template name is required.');
+    }
+    if (!dto.slots || dto.slots.length === 0) {
+      throw new BadRequestException(
+        'A template needs at least one weekday slot (Mon=0 … Sun=6).',
+      );
+    }
+    const badSlot = dto.slots.find((s) => s.weekday < 0 || s.weekday > 6);
+    if (badSlot) {
+      throw new BadRequestException('Weekday must be 0 (Mon) … 6 (Sun).');
+    }
+    // every non-day-off slot must reference a shift of this company
+    const shiftIds = [
+      ...new Set(
+        dto.slots
+          .filter((s) => !s.isDayOff && s.shiftId)
+          .map((s) => s.shiftId as string),
+      ),
+    ];
+    if (shiftIds.length > 0) {
+      const found = await this.prisma.shift.count({
+        where: { id: { in: shiftIds }, companyId },
+      });
+      if (found !== shiftIds.length) {
+        throw new BadRequestException(
+          'One or more shifts in the pattern do not exist in this company.',
+        );
+      }
+    }
+    return this.prisma.shiftTemplate.create({
+      data: {
+        companyId,
+        name: dto.name.trim(),
+        description: dto.description?.trim() || null,
+        slots: {
+          create: dto.slots.map((s) => ({
+            weekday: s.weekday,
+            shiftId: s.isDayOff ? null : (s.shiftId ?? null),
+            isDayOff: !!s.isDayOff || !s.shiftId,
+          })),
+        },
+      },
+      include: {
+        slots: {
+          orderBy: { weekday: 'asc' },
+          include: {
+            shift: { select: { name: true, startTime: true, endTime: true } },
+          },
+        },
+      },
+    });
+  }
+
+  async updateShiftTemplate(
+    templateId: string,
+    companyId: string,
+    dto: {
+      name?: string;
+      description?: string | null;
+      isActive?: boolean;
+      slots?: { weekday: number; shiftId?: string | null; isDayOff?: boolean }[];
+    },
+    userRole: string,
+  ) {
+    if (!['SUPER_ADMIN', 'HR_HEAD', 'OWNER'].includes(userRole)) {
+      throw new ForbiddenException(
+        'Only Admins and HR Heads can edit shift templates.',
+      );
+    }
+    const template = await this.prisma.shiftTemplate.findFirst({
+      where: { id: templateId, companyId },
+    });
+    if (!template) throw new NotFoundException('Shift template not found.');
+
+    const data: any = {};
+    if (dto.name !== undefined) data.name = dto.name.trim();
+    if (dto.description !== undefined) data.description = dto.description;
+    if (dto.isActive !== undefined) data.isActive = dto.isActive;
+
+    await this.prisma.shiftTemplate.update({ where: { id: templateId }, data });
+
+    if (dto.slots) {
+      const badSlot = dto.slots.find((s) => s.weekday < 0 || s.weekday > 6);
+      if (badSlot) {
+        throw new BadRequestException('Weekday must be 0 (Mon) … 6 (Sun).');
+      }
+      const shiftIds = [
+        ...new Set(
+          dto.slots
+            .filter((s) => !s.isDayOff && s.shiftId)
+            .map((s) => s.shiftId as string),
+        ),
+      ];
+      if (shiftIds.length > 0) {
+        const found = await this.prisma.shift.count({
+          where: { id: { in: shiftIds }, companyId },
+        });
+        if (found !== shiftIds.length) {
+          throw new BadRequestException(
+            'One or more shifts in the pattern do not exist in this company.',
+          );
+        }
+      }
+      await this.prisma.shiftTemplateSlot.deleteMany({ where: { templateId } });
+      await this.prisma.shiftTemplateSlot.createMany({
+        data: dto.slots.map((s) => ({
+          templateId,
+          weekday: s.weekday,
+          shiftId: s.isDayOff ? null : (s.shiftId ?? null),
+          isDayOff: !!s.isDayOff || !s.shiftId,
+        })),
+      });
+    }
+
+    return this.prisma.shiftTemplate.findUnique({
+      where: { id: templateId },
+      include: {
+        slots: {
+          orderBy: { weekday: 'asc' },
+          include: {
+            shift: { select: { name: true, startTime: true, endTime: true } },
+          },
+        },
+      },
+    });
+  }
+
+  async deleteShiftTemplate(
+    templateId: string,
+    companyId: string,
+    userRole: string,
+  ) {
+    if (!['SUPER_ADMIN', 'HR_HEAD', 'OWNER'].includes(userRole)) {
+      throw new ForbiddenException(
+        'Only Admins and HR Heads can delete shift templates.',
+      );
+    }
+    const template = await this.prisma.shiftTemplate.findFirst({
+      where: { id: templateId, companyId },
+    });
+    if (!template) throw new NotFoundException('Shift template not found.');
+    await this.prisma.shiftTemplate.delete({ where: { id: templateId } });
+    return { message: `Template "${template.name}" deleted.` };
+  }
+
+  /**
+   * Apply a template to a set of employees over a date range: each date's
+   * ISO weekday picks the matching slot (shift or day off). Existing
+   * schedules are kept unless overwriteExisting is set.
+   */
+  async applyShiftTemplate(
+    templateId: string,
+    companyId: string,
+    dto: {
+      employeeIds: string[];
+      startDate: string;
+      weeks: number;
+      overwriteExisting?: boolean;
+    },
+    userRole: string,
+    actorId?: string,
+  ) {
+    if (!['SUPER_ADMIN', 'HR_HEAD', 'OWNER', 'MANAGER'].includes(userRole)) {
+      throw new ForbiddenException(
+        'Only Admins, HR Heads and Managers can apply shift templates.',
+      );
+    }
+    const template = await this.prisma.shiftTemplate.findFirst({
+      where: { id: templateId, companyId },
+      include: { slots: true },
+    });
+    if (!template) throw new NotFoundException('Shift template not found.');
+    if (template.slots.length === 0) {
+      throw new BadRequestException('This template has no weekday slots.');
+    }
+    if (!dto.employeeIds?.length) {
+      throw new BadRequestException('Select at least one employee.');
+    }
+    const weeks = Math.max(1, Math.min(52, Math.round(dto.weeks || 1)));
+    const employees = await this.prisma.employee.findMany({
+      where: { id: { in: dto.employeeIds }, companyId },
+      select: { id: true },
+    });
+    if (employees.length === 0) {
+      throw new BadRequestException('No valid employees selected.');
+    }
+
+    const start = new Date(`${dto.startDate}T00:00:00.000Z`);
+    if (isNaN(start.getTime())) {
+      throw new BadRequestException('Invalid start date.');
+    }
+    const slotByWeekday = new Map(template.slots.map((s) => [s.weekday, s]));
+
+    let created = 0;
+    let skipped = 0;
+    const totalDays = weeks * 7;
+    for (let i = 0; i < totalDays; i++) {
+      const day = new Date(start.getTime() + i * 24 * 3600000);
+      // ISO weekday: Mon=0 … Sun=6
+      const isoWeekday = (day.getUTCDay() + 6) % 7;
+      const slot = slotByWeekday.get(isoWeekday);
+      if (!slot) continue;
+      for (const emp of employees) {
+        const existing = await this.prisma.schedule.findUnique({
+          where: { employeeId_date: { employeeId: emp.id, date: day } },
+          select: { id: true },
+        });
+        if (existing && !dto.overwriteExisting) {
+          skipped++;
+          continue;
+        }
+        await this.prisma.schedule.upsert({
+          where: { employeeId_date: { employeeId: emp.id, date: day } },
+          create: {
+            employeeId: emp.id,
+            companyId,
+            date: day,
+            shiftId: slot.isDayOff ? null : slot.shiftId,
+            isDayOff: slot.isDayOff,
+          },
+          update: {
+            shiftId: slot.isDayOff ? null : slot.shiftId,
+            isDayOff: slot.isDayOff,
+          },
+        });
+        created++;
+      }
+    }
+
+    await this.auditService.logAction(
+      companyId,
+      actorId || null,
+      'CREATE',
+      'Schedule',
+      templateId,
+      null,
+      {
+        action: 'APPLY_SHIFT_TEMPLATE',
+        template: template.name,
+        employees: employees.length,
+        days: totalDays,
+        created,
+        skipped,
+      },
+    );
+
+    return {
+      message: `Template "${template.name}" applied to ${employees.length} employee(s) for ${weeks} week(s): ${created} schedule day(s) written, ${skipped} existing kept.`,
+      created,
+      skipped,
+    };
+  }
+
+  /**
+   * v3.41.0 — copy a week of the roster to another week (same ISO weekday
+   * alignment): shift + day-off flags are cloned per employee. Existing
+   * schedules in the target week are kept unless overwriteExisting.
+   */
+  async copyRosterWeek(
+    companyId: string,
+    dto: {
+      fromWeekStart: string;
+      toWeekStart: string;
+      employeeIds?: string[];
+      overwriteExisting?: boolean;
+    },
+    userRole: string,
+  ) {
+    if (!['SUPER_ADMIN', 'HR_HEAD', 'OWNER', 'MANAGER'].includes(userRole)) {
+      throw new ForbiddenException(
+        'Only Admins, HR Heads and Managers can copy roster weeks.',
+      );
+    }
+    const from = new Date(`${dto.fromWeekStart}T00:00:00.000Z`);
+    const to = new Date(`${dto.toWeekStart}T00:00:00.000Z`);
+    if (isNaN(from.getTime()) || isNaN(to.getTime())) {
+      throw new BadRequestException('Invalid week dates.');
+    }
+    const where: any = {
+      companyId,
+      date: { gte: from, lt: new Date(from.getTime() + 7 * 24 * 3600000) },
+    };
+    if (dto.employeeIds?.length) {
+      where.employeeId = { in: dto.employeeIds };
+    }
+    const source = await this.prisma.schedule.findMany({ where });
+    if (source.length === 0) {
+      throw new BadRequestException('No schedules found in the source week.');
+    }
+
+    let created = 0;
+    let skipped = 0;
+    const offset = to.getTime() - from.getTime();
+    for (const s of source) {
+      const targetDate = new Date(s.date.getTime() + offset);
+      const existing = await this.prisma.schedule.findUnique({
+        where: {
+          employeeId_date: { employeeId: s.employeeId, date: targetDate },
+        },
+        select: { id: true },
+      });
+      if (existing && !dto.overwriteExisting) {
+        skipped++;
+        continue;
+      }
+      await this.prisma.schedule.upsert({
+        where: {
+          employeeId_date: { employeeId: s.employeeId, date: targetDate },
+        },
+        create: {
+          employeeId: s.employeeId,
+          companyId,
+          date: targetDate,
+          shiftId: s.shiftId,
+          isDayOff: s.isDayOff,
+        },
+        update: { shiftId: s.shiftId, isDayOff: s.isDayOff },
+      });
+      created++;
+    }
+    return {
+      message: `Copied ${created} schedule day(s) to the target week (${skipped} existing kept).`,
+      created,
+      skipped,
+    };
   }
 }

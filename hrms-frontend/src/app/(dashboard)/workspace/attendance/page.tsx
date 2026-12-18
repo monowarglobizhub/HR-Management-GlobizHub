@@ -248,6 +248,12 @@ export default function AttendanceHubPage() {
   const [requestedCheckIn, setRequestedCheckIn] = useState("09:00");
   const [requestedCheckOut, setRequestedCheckOut] = useState("18:00");
   const [regularizeReason, setRegularizeReason] = useState("");
+  // v3.40.5 — typed timing requests
+  const [correctionType, setCorrectionType] = useState<
+    "CHECK_IN_OUT" | "LATE_ARRIVAL" | "EARLY_LEAVE" | "OUT_PERMISSION"
+  >("CHECK_IN_OUT");
+  const [permissionFrom, setPermissionFrom] = useState("14:00");
+  const [permissionTo, setPermissionTo] = useState("16:00");
   const [regularizeError, setRegularizeError] = useState("");
   const [regularizeSuccess, setRegularizeSuccess] = useState("");
 
@@ -390,6 +396,9 @@ export default function AttendanceHubPage() {
       date: string;
       requestedCheckIn?: string;
       requestedCheckOut?: string;
+      type?: string;
+      fromTime?: string;
+      toTime?: string;
       reason: string;
     }) => attendanceApi.requestCorrection(payload),
     onSuccess: () => {
@@ -420,20 +429,47 @@ export default function AttendanceHubPage() {
       return;
     }
 
-    // Build ISO dates for check-in and check-out
+    // v3.40.5 — build the ISO payload per request type
     const checkInIso = requestedCheckIn
       ? `${regularizeDate}T${requestedCheckIn}:00`
       : undefined;
     const checkOutIso = requestedCheckOut
       ? `${regularizeDate}T${requestedCheckOut}:00`
       : undefined;
+    const fromIso = `${regularizeDate}T${permissionFrom}:00`;
+    const toIso = `${regularizeDate}T${permissionTo}:00`;
 
-    regularizeMutation.mutate({
-      date: regularizeDate,
-      requestedCheckIn: checkInIso,
-      requestedCheckOut: checkOutIso,
-      reason: regularizeReason.trim(),
-    });
+    const payload: {
+      date: string;
+      requestedCheckIn?: string;
+      requestedCheckOut?: string;
+      type?: string;
+      fromTime?: string;
+      toTime?: string;
+      reason: string;
+    } = { date: regularizeDate, reason: regularizeReason.trim() };
+
+    if (correctionType === "CHECK_IN_OUT") {
+      payload.type = "CHECK_IN_OUT";
+      payload.requestedCheckIn = checkInIso;
+      payload.requestedCheckOut = checkOutIso;
+    } else if (correctionType === "LATE_ARRIVAL") {
+      payload.type = "LATE_ARRIVAL";
+      payload.requestedCheckIn = checkInIso;
+    } else if (correctionType === "EARLY_LEAVE") {
+      payload.type = "EARLY_LEAVE";
+      payload.requestedCheckOut = checkOutIso;
+    } else {
+      if (permissionTo <= permissionFrom) {
+        setRegularizeError("The away window must end after it starts.");
+        return;
+      }
+      payload.type = "OUT_PERMISSION";
+      payload.fromTime = fromIso;
+      payload.toTime = toIso;
+    }
+
+    regularizeMutation.mutate(payload);
   };
 
   // Admin: set attendance for one employee (create or replace the day's record)
@@ -735,7 +771,10 @@ export default function AttendanceHubPage() {
         <div className="flex flex-wrap items-center gap-2.5">
           <Button
             variant="outline"
-            onClick={() => setIsRegularizeOpen(true)}
+            onClick={() => {
+                      setCorrectionType("CHECK_IN_OUT");
+                      setIsRegularizeOpen(true);
+                    }}
             className="flex items-center gap-1.5 shadow-sm"
           >
             <CalendarDays className="w-4 h-4 text-primary" />
@@ -1937,31 +1976,97 @@ export default function AttendanceHubPage() {
               />
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
-              <div className="space-y-1.5">
-                <label className="text-xs font-semibold text-foreground uppercase tracking-wider">
-                  Check-In Time
-                </label>
-                <Input
-                  type="time"
-                  value={requestedCheckIn}
-                  onChange={(e) => setRequestedCheckIn(e.target.value)}
-                  className="text-sm font-mono"
-                />
-              </div>
-
-              <div className="space-y-1.5">
-                <label className="text-xs font-semibold text-foreground uppercase tracking-wider">
-                  Check-Out Time
-                </label>
-                <Input
-                  type="time"
-                  value={requestedCheckOut}
-                  onChange={(e) => setRequestedCheckOut(e.target.value)}
-                  className="text-sm font-mono"
-                />
+            {/* v3.40.5 — request type */}
+            <p className="text-[11px] text-muted-foreground">
+              Apply in advance or after the fact — e.g. pick
+              <span className="font-semibold"> Late arrival</span> this morning
+              before you reach the office. Once HR approves, no shift time or
+              salary is deducted for it.{" "}
+              <span className="font-semibold">Permission (go out)</span> never
+              touches your clock at all.
+            </p>
+            <div className="space-y-1.5">
+              <label className="text-xs font-semibold text-foreground uppercase tracking-wider">
+                Request Type
+              </label>
+              <div className="grid grid-cols-2 gap-2">
+                {[
+                  { value: "CHECK_IN_OUT", label: "Fix clock times" },
+                  { value: "LATE_ARRIVAL", label: "Late arrival" },
+                  { value: "EARLY_LEAVE", label: "Early leave" },
+                  { value: "OUT_PERMISSION", label: "Permission (go out)" },
+                ].map((t) => (
+                  <button
+                    key={t.value}
+                    type="button"
+                    onClick={() => setCorrectionType(t.value as any)}
+                    className={`text-xs rounded-md border px-2 py-1.5 font-medium transition-colors ${
+                      correctionType === t.value
+                        ? "border-primary bg-primary/10 text-primary"
+                        : "border-input text-muted-foreground hover:bg-muted"
+                    }`}
+                  >
+                    {t.label}
+                  </button>
+                ))}
               </div>
             </div>
+
+            {correctionType === "OUT_PERMISSION" ? (
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1.5">
+                  <label className="text-xs font-semibold text-foreground uppercase tracking-wider">
+                    Going Out At
+                  </label>
+                  <Input
+                    type="time"
+                    value={permissionFrom}
+                    onChange={(e) => setPermissionFrom(e.target.value)}
+                    className="text-sm font-mono"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <label className="text-xs font-semibold text-foreground uppercase tracking-wider">
+                    Back By
+                  </label>
+                  <Input
+                    type="time"
+                    value={permissionTo}
+                    onChange={(e) => setPermissionTo(e.target.value)}
+                    className="text-sm font-mono"
+                  />
+                </div>
+              </div>
+            ) : (
+              <div className="grid grid-cols-2 gap-3">
+                {correctionType !== "EARLY_LEAVE" && (
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-semibold text-foreground uppercase tracking-wider">
+                      {correctionType === "LATE_ARRIVAL" ? "Actual Check-In Time" : "Check-In Time"}
+                    </label>
+                    <Input
+                      type="time"
+                      value={requestedCheckIn}
+                      onChange={(e) => setRequestedCheckIn(e.target.value)}
+                      className="text-sm font-mono"
+                    />
+                  </div>
+                )}
+                {correctionType !== "LATE_ARRIVAL" && (
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-semibold text-foreground uppercase tracking-wider">
+                      {correctionType === "EARLY_LEAVE" ? "Actual Check-Out Time" : "Check-Out Time"}
+                    </label>
+                    <Input
+                      type="time"
+                      value={requestedCheckOut}
+                      onChange={(e) => setRequestedCheckOut(e.target.value)}
+                      className="text-sm font-mono"
+                    />
+                  </div>
+                )}
+              </div>
+            )}
 
             <div className="space-y-1.5">
               <label className="text-xs font-semibold text-foreground uppercase tracking-wider">

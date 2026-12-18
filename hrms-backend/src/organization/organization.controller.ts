@@ -59,6 +59,8 @@ export class OrganizationController {
       allowedRadiusMeters?: number | null;
       isHeadquarters?: boolean;
       headEmployeeId?: string | null;
+      // v3.41.0 — per-branch HR head
+      hrHeadEmployeeId?: string | null;
       // v3.9.9: per-branch attendance network policy
       wifiSsids?: string[] | null;
       officeIpAddress?: string | null;
@@ -93,6 +95,8 @@ export class OrganizationController {
       allowedRadiusMeters?: number | null;
       isHeadquarters?: boolean;
       headEmployeeId?: string | null;
+      // v3.41.0 — per-branch HR head
+      hrHeadEmployeeId?: string | null;
       // v3.9.9: per-branch attendance network policy
       wifiSsids?: string[] | null;
       officeIpAddress?: string | null;
@@ -118,6 +122,13 @@ export class OrganizationController {
   }
 
   // --- DEPARTMENTS ---
+  // v3.41.0 — full reporting hierarchy: branch (branch head + HR head)
+  // → departments (dept head + per-branch heads + member counts) → members.
+  @Get('hierarchy')
+  async getOrgHierarchy(@Request() req) {
+    return this.organizationService.getOrgHierarchy(req.user.companyId);
+  }
+
   @Get('departments')
   async getDepartments(@Request() req) {
     return this.organizationService.getDepartments(req.user.companyId);
@@ -172,6 +183,37 @@ export class OrganizationController {
       req.user.companyId,
       id,
       body.employeeIds || [],
+    );
+  }
+
+  // v3.40.2 — per-branch department heads (same department, different head
+  // per branch). Set/clear with branchId + optional headId.
+  @Post('departments/:id/branch-heads')
+  async setDepartmentBranchHead(
+    @Request() req,
+    @Param('id') id: string,
+    @Body() body: { branchId: string; headId?: string | null },
+  ) {
+    this.checkAdminAccess(req.user.effectiveRoles ?? req.user.role);
+    return this.organizationService.setDepartmentBranchHead(
+      req.user.companyId,
+      id,
+      body.branchId,
+      body.headId ?? null,
+    );
+  }
+
+  @Delete('departments/:id/branch-heads/:branchId')
+  async removeDepartmentBranchHead(
+    @Request() req,
+    @Param('id') id: string,
+    @Param('branchId') branchId: string,
+  ) {
+    this.checkAdminAccess(req.user.effectiveRoles ?? req.user.role);
+    return this.organizationService.removeDepartmentBranchHead(
+      req.user.companyId,
+      id,
+      branchId,
     );
   }
 

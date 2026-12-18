@@ -238,7 +238,16 @@ export class AttendanceService {
         employeeId,
         companyId,
         checkOutTime: null,
-        date: { lt: todayStart },
+        // v3.40.4 — stale is defined by TIME, not by the date column: a
+        // record whose CHECK-IN happened before today is a previous day's
+        // session even if its `date` column was bumped to today by a
+        // cross-midnight split. Without the checkInTime arm, yesterday's
+        // forgotten punch could still hold today's clock-in hostage
+        // ("already clocked in") whenever the date column drifted.
+        OR: [
+          { date: { lt: todayStart } },
+          { checkInTime: { lt: todayStart } },
+        ],
       },
       include: {
         shift: true,
@@ -291,7 +300,11 @@ export class AttendanceService {
         where: {
           companyId: company.id,
           checkOutTime: null,
-          date: { lt: todayStart },
+          // v3.40.4 — mirror the time-based rule (see closeStaleSessions)
+          OR: [
+            { date: { lt: todayStart } },
+            { checkInTime: { lt: todayStart } },
+          ],
         },
         select: { employeeId: true, date: true },
       });
@@ -316,10 +329,35 @@ export class AttendanceService {
   /** Seal one stale record: close its open sessions/breaks at that day's end. */
   private async sealStaleRecord(rec: any) {
     const timeZone = await this.getCompanyTimeZone(rec.companyId);
+    // v3.40.4 — seal at the day the session actually STARTED. When the
+    // date column drifted (cross-midnight row carrying today's date),
+    // rec.date would seal at TODAY's end and grossly inflate the hours.
+    const checkInDay =
+      rec.checkInTime && rec.checkInTime < rec.date ? rec.checkInTime : rec.date;
     const { endOfDay: recordDayEnd } = this.getTenantDayBounds(
       timeZone,
-      rec.date,
+      checkInDay,
     );
+    // Cross-midnight sessions run PAST the check-in day's end — don't cut
+    // them off at 23:59. Seal at the shift's expected end (check-in +
+    // shift duration, grace excluded) when the shift is known, otherwise a
+    // full day later; always capped at now so the seal can't land in the
+    // future.
+    let sealAt = recordDayEnd;
+    if (rec.isCrossMidnight) {
+      let durationMs = 24 * 3600_000;
+      if (rec.shift?.startTime && rec.shift?.endTime) {
+        const [sh, sm] = String(rec.shift.startTime).split(':').map(Number);
+        const [eh, em] = String(rec.shift.endTime).split(':').map(Number);
+        const startH = sh + sm / 60;
+        let endH = eh + em / 60;
+        if (rec.shift.isNightShift || endH < startH) endH += 24;
+        durationMs = Math.max(1, endH - startH) * 3600_000;
+      }
+      const startAt = rec.checkInTime ?? checkInDay;
+      sealAt = new Date(Math.min(startAt.getTime() + durationMs, Date.now()));
+      if (sealAt < recordDayEnd) sealAt = recordDayEnd;
+    }
 
     // Close the open session(s): a session ends when the next one starts,
     // the last one at the record's day end.
@@ -348,7 +386,7 @@ export class AttendanceService {
     if (openBreak) {
       const minutes = Math.max(
         1,
-        Math.round((recordDayEnd.getTime() - openBreak.startedAt.getTime()) / 60000),
+        Math.round((sealAt.getTime() - openBreak.startedAt.getTime()) / 60000),
       );
       await this.prisma.attendanceBreak.update({
         where: { id: openBreak.id },
@@ -394,6 +432,73 @@ export class AttendanceService {
       adminId: rec.employeeId,
       note: 'Session sealed automatically at day end',
     }).catch(() => undefined);
+  }
+
+  /**
+   * v3.40.6 — was there an APPROVED timing request of one of `types` for
+   * the tenant day containing `refDate`? Drives the "approved = excused,
+   * no salary deduction" rule for late arrivals, early leaves and
+   * out-permissions.
+   */
+  private async hasApprovedTimingRequest(
+    companyId: string,
+    employeeId: string,
+    refDate: Date,
+    types: string[],
+  ): Promise<boolean> {
+    const timeZone = await this.getCompanyTimeZone(companyId);
+    const { startOfDay, endOfDay } = this.getTenantDayBounds(timeZone, refDate);
+    const hit = await this.prisma.attendanceCorrection.findFirst({
+      // NOTE: AttendanceCorrection has no companyId column — employeeId is
+      // globally unique so the company scope holds implicitly.
+      where: {
+        employeeId,
+        status: 'APPROVED',
+        type: { in: types },
+        date: { gte: startOfDay, lte: endOfDay },
+      },
+      select: { id: true },
+    });
+    return !!hit;
+  }
+
+  /**
+   * v3.40.6 — the instant the shift ends for an open attendance record:
+   * the assigned shift's end time placed on the check-in's tenant-local
+   * calendar day (night shifts end the following day). Null when no shift
+   * is linked — the prompt/auto-end then never fires (no expectation).
+   */
+  private computeShiftEndInstant(
+    record: {
+      shift?: { startTime: string; endTime: string; isNightShift?: boolean } | null;
+      checkInTime: Date | null;
+    },
+    timeZone: string,
+  ): Date | null {
+    if (!record.shift || !record.checkInTime) return null;
+    const [startH, startM] = String(record.shift.startTime)
+      .split(':')
+      .map(Number);
+    const [endH, endM] = String(record.shift.endTime).split(':').map(Number);
+    const startMinutes = startH * 60 + startM;
+    let endMinutes = endH * 60 + endM;
+    const crossesMidnight =
+      record.shift.isNightShift || endMinutes <= startMinutes;
+    if (crossesMidnight) endMinutes += 24 * 60;
+    const parts = this.getTenantDateParts(record.checkInTime, timeZone);
+    const offsetMs = this.getTenantUtcOffsetMs(record.checkInTime, timeZone);
+    return new Date(
+      new Date(
+        Date.UTC(
+          parts.year,
+          parts.month - 1,
+          parts.day,
+          Math.floor(endMinutes / 60),
+          endMinutes % 60,
+          0,
+        ),
+      ).getTime() - offsetMs,
+    );
   }
 
   async clockIn(
@@ -813,6 +918,19 @@ export class AttendanceService {
       settings.gracePeriodMinutes ?? 15,
     );
 
+    // v3.40.6 — "I will arrive late today" was applied IN ADVANCE and
+    // approved by HR: the late mark is excused entirely (status PRESENT,
+    // no late minutes) so no shift time / salary is deducted.
+    const lateArrivalExcused = await this.hasApprovedTimingRequest(
+      companyId,
+      employeeId,
+      today,
+      ['LATE_ARRIVAL'],
+    );
+    const effectiveLateArrival = lateArrivalExcused
+      ? { isLate: false as const, lateMinutes: null }
+      : lateArrival;
+
     // FIELD / DEPUTATION ATTENDANCE: the punch is captured but does NOT count
     // as present yet — it awaits HR / Dept-Head acceptance.
     const fieldApprovalStatus = isFieldClockIn ? 'PENDING' : 'NOT_REQUIRED';
@@ -825,9 +943,9 @@ export class AttendanceService {
         date: today,
         shiftDate: today,
         checkInTime: now,
-        status: fieldApprovalStatus === 'PENDING' ? 'PENDING' : lateArrival.isLate ? 'LATE' : 'PRESENT',
-        isLate: lateArrival.isLate,
-        lateMinutes: lateArrival.lateMinutes,
+        status: fieldApprovalStatus === 'PENDING' ? 'PENDING' : effectiveLateArrival.isLate ? 'LATE' : 'PRESENT',
+        isLate: effectiveLateArrival.isLate,
+        lateMinutes: effectiveLateArrival.lateMinutes,
         verificationMethod,
         shiftId,
         shiftSwapRequestId,
@@ -898,6 +1016,7 @@ export class AttendanceService {
     employeeId: string,
     companyId: string,
     dto?: ClockOutDto,
+    userIp?: string,
   ) {
     const now = new Date();
     // Search within 28 hours to cover cross-midnight night shifts (e.g., 20:00 yesterday to 08:00 today)
@@ -927,6 +1046,10 @@ export class AttendanceService {
             longitude: true,
             allowedRadiusMeters: true,
             clockOutRadiusEnforced: true,
+            // v3.40.6 — network policy for the GPS-or-WiFi check
+            wifiSsids: true,
+            officeIpAddress: true,
+            isIpRestrictionOn: true,
           },
         },
       },
@@ -1019,6 +1142,51 @@ export class AttendanceService {
       }
     }
 
+    // ── v3.40.6 GPS-or-WiFi at clock-out ("check gps or wifi each time") ──
+    // Same verification chain as clock-in: a pass on EITHER the branch
+    // geofence OR the office network (IP/WiFi-IP/SSID) verifies the punch.
+    // When the branch/company enforces network verification and NEITHER
+    // passes, clock-out is rejected — HR can always clock the employee out
+    // manually. Field staff (with the exemption flag) are never blocked.
+    const outNetworkEnforced =
+      !fieldStaffExempt &&
+      (record.branch?.isIpRestrictionOn ?? settings?.isIpRestrictionOn) ===
+        true;
+    const outGpsPass =
+      checkOutDistanceMeters != null &&
+      (!outRadius || checkOutDistanceMeters <= outRadius);
+    let outNetworkPass = false;
+    if (outNetworkEnforced) {
+      const outIps = [
+        ...(record.branch?.officeIpAddress ? [record.branch.officeIpAddress] : []),
+        ...(record.branch?.wifiSsids?.length ? record.branch.wifiSsids : []),
+        ...(!record.branch?.officeIpAddress &&
+        !record.branch?.wifiSsids?.length &&
+        settings?.officeIpAddress
+          ? [settings.officeIpAddress]
+          : []),
+      ].filter((x) => !!x);
+      const outSsids = [
+        ...(record.branch?.wifiSsids?.length ? record.branch.wifiSsids : []),
+        ...(!record.branch?.wifiSsids?.length && settings?.officeWifiSsids?.length
+          ? settings.officeWifiSsids
+          : []),
+      ];
+      const punchIp = (userIp || '').toString();
+      const punchSsidOut = dto?.wifiSsid?.trim().toLowerCase();
+      outNetworkPass =
+        outIps.some((x) => !!x && punchIp.includes(x)) ||
+        (!!punchSsidOut &&
+          outSsids.some((s) => s.trim().toLowerCase() === punchSsidOut));
+      if (!outGpsPass && !outNetworkPass) {
+        throw new BadRequestException(
+          `Clock-out rejected: neither your GPS location nor the office network (Wi-Fi/IP) could be verified${
+            record.branch ? ` at ${record.branch.name}` : ''
+          }. Connect to the office Wi-Fi or move inside the branch area and try again.`,
+        );
+      }
+    }
+
     let sessionHours = 0;
 
     // 1. Close active session if exists
@@ -1104,10 +1272,26 @@ export class AttendanceService {
       record.fieldApprovalStatus === 'REJECTED';
 
     if (record.status !== 'PROXY_SHIFT_SWAP' && !isFieldApprovalGated) {
-      if (totalWorkingHours > 0 && totalWorkingHours < minFullDay) {
+      // v3.40.6 — an APPROVED early-leave or out-permission request for
+      // this day excuses the short-day penalty: no HALF_DAY, so payroll
+      // does not deduct salary for the approved absence window.
+      const approvedExcuse = await this.hasApprovedTimingRequest(
+        companyId,
+        employeeId,
+        record.date,
+        ['EARLY_LEAVE', 'OUT_PERMISSION'],
+      );
+      if (
+        totalWorkingHours > 0 &&
+        totalWorkingHours < minFullDay &&
+        !approvedExcuse
+      ) {
         finalStatus = 'HALF_DAY';
         isHalfDay = true;
       } else if (totalWorkingHours >= minFullDay) {
+        finalStatus = record.isLate ? 'LATE' : 'PRESENT';
+        isHalfDay = false;
+      } else if (approvedExcuse) {
         finalStatus = record.isLate ? 'LATE' : 'PRESENT';
         isHalfDay = false;
       }
@@ -1696,7 +1880,52 @@ export class AttendanceService {
     // v3.37.0 — stale sessions from previous days are sealed first, so the
     // widget never shows "already clocked in" for a forgotten yesterday punch.
     await this.closeStaleSessions(employeeId, companyId, today);
-    const openSessionRecord = await this.findOpenSession(employeeId, companyId);
+    // v3.40.6 — shift ended ≥10 min ago with no clock-out and no overtime
+    // acknowledgement → auto shift-end fires here (widget self-heal) and in
+    // the 10-minute cron for employees who never open the app.
+    const autoEnded = await this.autoEndUnacknowledgedOvertime(
+      employeeId,
+      companyId,
+    );
+    const openSessionRecord = autoEnded
+      ? null
+      : await this.findOpenSession(employeeId, companyId);
+
+    // v3.40.6 — overtime prompt for the widget banner: the shift has ended
+    // but the session is still open and unacknowledged → the employee must
+    // choose "continue overtime" or "end shift" before the 10-minute
+    // deadline, otherwise the shift auto-ends at the shift-end time.
+    let overtimePrompt: { shiftEndAt: string; autoEndAt: string } | null =
+      null;
+    if (openSessionRecord) {
+      const withShift = await this.prisma.attendance.findUnique({
+        where: { id: openSessionRecord.id },
+        select: {
+          checkInTime: true,
+          overtimeAcknowledgedAt: true,
+          shift: {
+            select: { startTime: true, endTime: true, isNightShift: true },
+          },
+        },
+      });
+      const shiftEnd = withShift
+        ? this.computeShiftEndInstant(
+            withShift,
+            settings?.timeZone || 'UTC',
+          )
+        : null;
+      if (
+        withShift &&
+        shiftEnd &&
+        new Date() > shiftEnd &&
+        !withShift.overtimeAcknowledgedAt
+      ) {
+        overtimePrompt = {
+          shiftEndAt: shiftEnd.toISOString(),
+          autoEndAt: new Date(shiftEnd.getTime() + 10 * 60_000).toISOString(),
+        };
+      }
+    }
 
     return {
       todayStatus: todayRecord ? todayRecord.status : 'PENDING',
@@ -1734,6 +1963,9 @@ export class AttendanceService {
       absentDays,
       attendancePercentage,
 
+      // v3.40.6 — shift-end overtime prompt (widget banner)
+      overtimePrompt,
+
       // Field / deputation attendance extras
       todayFieldApprovalStatus: todayRecord?.fieldApprovalStatus ?? null,
       todayDeputationPoint: todayRecord?.deputationPoint ?? null,
@@ -1755,15 +1987,256 @@ export class AttendanceService {
     };
   }
 
+  // ==========================================
+  // v3.40.6 — SHIFT-END OVERTIME PROMPT + AUTO SHIFT-END
+  // When the shift ends and the session is still open:
+  //   • the widget shows "continue overtime or end shift?" (overtimePrompt)
+  //   • "continue" → acknowledgeOvertime() → the auto-end is cancelled
+  //   • no response within 10 minutes → the shift AUTO-ENDS at the shift
+  //     end time (unapproved overtime is NOT counted), audit-trailed and
+  //     notified. Runs on widget load (my-stats) and in the 10-min cron.
+  // ==========================================
+
+  /**
+   * Auto-ends an open session whose shift ended ≥10 minutes ago without an
+   * overtime acknowledgement. Returns true when a record was closed.
+   */
+  async autoEndUnacknowledgedOvertime(
+    employeeId: string,
+    companyId: string,
+  ): Promise<boolean> {
+    const now = new Date();
+    const record = await this.prisma.attendance.findFirst({
+      where: {
+        employeeId,
+        companyId,
+        checkOutTime: null,
+        createdAt: { gte: new Date(now.getTime() - 28 * 3600_000) },
+      },
+      include: {
+        shift: { select: { startTime: true, endTime: true, isNightShift: true } },
+        sessions: { where: { checkOutTime: null } },
+      },
+    });
+    if (!record || record.overtimeAcknowledgedAt) return false;
+
+    const timeZone = await this.getCompanyTimeZone(companyId);
+    const shiftEnd = this.computeShiftEndInstant(record, timeZone);
+    if (!shiftEnd) return false; // no assigned shift → no expectation
+    const autoEndAt = new Date(shiftEnd.getTime() + 10 * 60_000);
+    if (now <= autoEndAt) return false;
+
+    // Close the open session AT the shift-end instant (not now): overtime
+    // without approval is not counted.
+    for (const s of record.sessions) {
+      const hours = Math.max(
+        0,
+        Math.round(
+          ((shiftEnd.getTime() - s.checkInTime.getTime()) / 3600000) * 100,
+        ) / 100,
+      );
+      await this.prisma.attendanceSession.update({
+        where: { id: s.id },
+        data: { checkOutTime: shiftEnd, workingHours: hours },
+      });
+    }
+
+    const allSessions = await this.prisma.attendanceSession.findMany({
+      where: { attendanceId: record.id },
+      select: { workingHours: true },
+    });
+    let totalWorkingHours = allSessions.reduce(
+      (a, s) => a + (s.workingHours || 0),
+      0,
+    );
+
+    // close any open break at the shift end too
+    const openBreak = await this.prisma.attendanceBreak.findFirst({
+      where: { attendanceId: record.id, endedAt: null },
+      orderBy: { startedAt: 'desc' },
+    });
+    let breakMinutesExtra = 0;
+    if (openBreak) {
+      breakMinutesExtra = Math.max(
+        1,
+        Math.round((shiftEnd.getTime() - openBreak.startedAt.getTime()) / 60000),
+      );
+      await this.prisma.attendanceBreak.update({
+        where: { id: openBreak.id },
+        data: {
+          endedAt: shiftEnd,
+          minutes: breakMinutesExtra,
+          endedBy: 'SYSTEM',
+        },
+      });
+    }
+
+    const closedBreaks = await this.prisma.attendanceBreak.findMany({
+      where: { attendanceId: record.id, endedAt: { not: null } },
+      select: { minutes: true },
+    });
+    const totalBreakMinutes = closedBreaks.reduce(
+      (a, b) => a + (b.minutes || 0),
+      0,
+    );
+    totalWorkingHours = Math.max(
+      0,
+      Math.round((totalWorkingHours - totalBreakMinutes / 60) * 100) / 100,
+    );
+
+    const settings = await this.prisma.companySettings.findUnique({
+      where: { companyId },
+    });
+    const minFullDay = settings?.minimumHoursForFullDay ?? 8.0;
+    const finalStatus =
+      totalWorkingHours >= minFullDay
+        ? record.isLate
+          ? 'LATE'
+          : 'PRESENT'
+        : totalWorkingHours > 0
+          ? 'HALF_DAY'
+          : record.status;
+
+    await this.prisma.attendance.update({
+      where: { id: record.id },
+      data: {
+        checkOutTime: shiftEnd,
+        workingHours: totalWorkingHours,
+        totalBreakMinutes,
+        overtimeHours: 0,
+        status: finalStatus,
+      },
+    });
+
+    await this.writeAuditTrail({
+      employeeId,
+      date: record.date,
+      attendanceId: record.id,
+      checkIn: record.checkInTime,
+      checkOut: record.checkOutTime,
+      reason:
+        'Auto shift-end: the shift ended more than 10 minutes ago with no clock-out and no overtime acknowledgement.',
+      adminId: employeeId,
+      note: 'Auto shift-end (overtime prompt unanswered)',
+    }).catch(() => undefined);
+
+    // In-app notification (Notification.userId → Employee.id in this schema)
+    await this.prisma.notification
+      .createMany({
+        data: [
+          {
+            userId: employeeId,
+            companyId,
+            title: 'Shift auto-ended',
+            message:
+              'Your shift ended and no clock-out was recorded. The shift was closed automatically at the shift-end time (no overtime counted). Contact HR if this is wrong.',
+            type: 'ATTENDANCE',
+            link: '/workspace/attendance',
+          },
+        ],
+      })
+      .catch(() => undefined);
+
+    return true;
+  }
+
+  /** The employee answered the overtime prompt with "continue working". */
+  async acknowledgeOvertime(employeeId: string, companyId: string) {
+    const record = await this.prisma.attendance.findFirst({
+      where: {
+        employeeId,
+        companyId,
+        checkOutTime: null,
+        createdAt: { gte: new Date(Date.now() - 28 * 3600_000) },
+      },
+      select: { id: true },
+    });
+    if (!record) {
+      throw new BadRequestException('No active session found.');
+    }
+    await this.prisma.attendance.update({
+      where: { id: record.id },
+      data: { overtimeAcknowledgedAt: new Date() },
+    });
+    return {
+      message:
+        'Overtime acknowledged — continue working and clock out when you finish.',
+    };
+  }
+
+  /**
+   * Nightly/self-heal sweep: auto-end every open, unacknowledged session
+   * whose shift ended ≥10 minutes ago, for every employee of every company.
+   */
+  async sweepUnacknowledgedOvertime(): Promise<number> {
+    const companies = await this.prisma.company.findMany({ select: { id: true } });
+    let ended = 0;
+    for (const company of companies) {
+      const open = await this.prisma.attendance.findMany({
+        where: {
+          companyId: company.id,
+          checkOutTime: null,
+          overtimeAcknowledgedAt: null,
+          createdAt: { gte: new Date(Date.now() - 28 * 3600_000) },
+        },
+        select: { employeeId: true },
+      });
+      const employeeIds = [...new Set(open.map((r) => r.employeeId))];
+      for (const employeeId of employeeIds) {
+        try {
+          const done = await this.autoEndUnacknowledgedOvertime(
+            employeeId,
+            company.id,
+          );
+          if (done) ended++;
+        } catch (err: any) {
+          console.warn(
+            `[attendance] overtime auto-end failed for employee ${employeeId}: ${err?.message}`,
+          );
+        }
+      }
+    }
+    return ended;
+  }
+
   async requestCorrection(
     employeeId: string,
     data: {
       date: Date;
       requestedCheckIn?: Date;
       requestedCheckOut?: Date;
+      // v3.40.5 — typed timing requests
+      type?: 'CHECK_IN_OUT' | 'LATE_ARRIVAL' | 'EARLY_LEAVE' | 'OUT_PERMISSION';
+      fromTime?: Date;
+      toTime?: Date;
       reason: string;
     },
   ) {
+    // v3.40.5 — per-type validation so HR always receives an actionable,
+    // unambiguous request.
+    const type = data.type || 'CHECK_IN_OUT';
+    if (type === 'LATE_ARRIVAL' && !data.requestedCheckIn) {
+      throw new BadRequestException(
+        'A late-arrival request needs the new (actual) clock-in time.',
+      );
+    }
+    if (type === 'EARLY_LEAVE' && !data.requestedCheckOut) {
+      throw new BadRequestException(
+        'An early-leave request needs the new (actual) clock-out time.',
+      );
+    }
+    if (type === 'OUT_PERMISSION') {
+      if (!data.fromTime || !data.toTime) {
+        throw new BadRequestException(
+          'A permission request needs both the from and to times of the away window.',
+        );
+      }
+      if (new Date(data.toTime) <= new Date(data.fromTime)) {
+        throw new BadRequestException(
+          'The away window must end after it starts.',
+        );
+      }
+    }
     const employee = this.prisma.employee?.findUnique
       ? await this.prisma.employee.findUnique({
           where: { id: employeeId },
@@ -1804,6 +2277,10 @@ export class AttendanceService {
           : null,
 
         reason: data.reason,
+        // v3.40.5 — typed timing request fields
+        type,
+        fromTime: data.fromTime ? new Date(data.fromTime) : null,
+        toTime: data.toTime ? new Date(data.toTime) : null,
         status: 'PENDING',
       },
     });
@@ -1875,8 +2352,91 @@ export class AttendanceService {
       },
     });
 
-    // If approved, update/create attendance
-    if (status === 'APPROVED') {
+    // v3.40.5 — approval effect depends on the request TYPE:
+    //   CHECK_IN_OUT   → legacy full override of both clock times
+    //   LATE_ARRIVAL   → patch ONLY the check-in, keep the real check-out,
+    //                    hours recomputed, late penalty excused on approval
+    //   EARLY_LEAVE    → patch ONLY the check-out, keep the real check-in,
+    //                    hours recomputed, early penalty excused on approval
+    //   OUT_PERMISSION → authorisation only — the attendance clock is NOT
+    //                    touched (they clock out/in themselves as usual)
+    if (status === 'APPROVED' && (correction as any).type !== 'OUT_PERMISSION') {
+      const type = ((correction as any).type || 'CHECK_IN_OUT') as
+        | 'CHECK_IN_OUT'
+        | 'LATE_ARRIVAL'
+        | 'EARLY_LEAVE';
+
+      const settings = await this.prisma.companySettings.findUnique({
+        where: { companyId },
+      });
+      const minFullDay = settings?.minimumHoursForFullDay ?? 8.0;
+
+      // Resolve the target attendance row (explicit link, else the record
+      // inside the request's tenant day).
+      let attendance: any = null;
+      if (correction.attendanceId) {
+        attendance = await this.prisma.attendance.findUnique({
+          where: { id: correction.attendanceId },
+        });
+      }
+      if (!attendance) {
+        const timeZone = await this.getCompanyTimeZone(companyId);
+        const { startOfDay, endOfDay } = this.getTenantDayBounds(
+          timeZone,
+          correction.date,
+        );
+        attendance = await this.prisma.attendance.findFirst({
+          where: {
+            employeeId: correction.employeeId,
+            createdAt: { gte: startOfDay, lte: endOfDay },
+          },
+        });
+      }
+
+      if (type === 'LATE_ARRIVAL' || type === 'EARLY_LEAVE') {
+        if (!attendance) {
+          // Nothing to patch yet (e.g. a late-arrival request filed before
+          // clocking in) — approval authorises; the clock stays untouched.
+          return updatedCorrection;
+        }
+        const newCheckIn =
+          type === 'LATE_ARRIVAL'
+            ? correction.requestedCheckIn ?? attendance.checkInTime
+            : attendance.checkInTime;
+        const newCheckOut =
+          type === 'EARLY_LEAVE'
+            ? correction.requestedCheckOut ?? attendance.checkOutTime
+            : attendance.checkOutTime;
+
+        let workingHours = 0;
+        if (newCheckIn && newCheckOut) {
+          workingHours =
+            Math.round(
+              ((newCheckOut.getTime() - newCheckIn.getTime()) / (1000 * 60 * 60) -
+                (attendance.totalBreakMinutes ?? 0) / 60) *
+                100,
+            ) / 100;
+          workingHours = Math.max(0, workingHours);
+        }
+
+        // Approved = excused: the partial-day penalty is waived even when
+        // the recomputed hours fall below the full-day threshold.
+        await this.prisma.attendance.update({
+          where: { id: attendance.id },
+          data: {
+            checkInTime: newCheckIn,
+            checkOutTime: newCheckOut,
+            workingHours,
+            overtimeHours:
+              workingHours > 9 ? Math.round((workingHours - 9) * 100) / 100 : 0,
+            status: 'PRESENT',
+            isHalfDay: false,
+          },
+        });
+        return updatedCorrection;
+      }
+
+      // ---- legacy CHECK_IN_OUT full override ----
       let workingHours = 0;
       let overtimeHours = 0;
 
@@ -1894,10 +2454,6 @@ export class AttendanceService {
         }
       }
 
-      const settings = await this.prisma.companySettings.findUnique({
-        where: { companyId },
-      });
-      const minFullDay = settings?.minimumHoursForFullDay ?? 8.0;
       const isHalfDay = workingHours > 0 && workingHours < minFullDay;
       const finalStatus = isHalfDay ? 'HALF_DAY' : 'PRESENT';
 

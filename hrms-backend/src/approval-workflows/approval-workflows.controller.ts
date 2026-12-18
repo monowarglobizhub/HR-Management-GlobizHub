@@ -85,9 +85,21 @@ export class ApprovalWorkflowsController {
 
   /** Dry-run: preview the resolved chain for a given employee. */
   @Post('preview')
-  async preview(@Request() req, @Body() body: { eventType: string; employeeId?: string }) {
+  async preview(
+    @Request() req,
+    @Body() body: {
+      eventType: string;
+      employeeId?: string;
+      // v3.42.0 — simulate "what if the request came from THIS branch/dept"
+      branchId?: string | null;
+      departmentId?: string | null;
+    },
+  ) {
     this.assertAdmin(req);
-    return this.svc.previewChain(req.user.companyId, body?.eventType, body?.employeeId);
+    return this.svc.previewChain(req.user.companyId, body?.eventType, body?.employeeId, {
+      branchId: body?.branchId,
+      departmentId: body?.departmentId,
+    });
   }
 
   /** Pickers for the builder (branches, departments, roles, designations, users, power ranks). */

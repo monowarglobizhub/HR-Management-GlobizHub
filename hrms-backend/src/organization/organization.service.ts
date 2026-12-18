@@ -78,6 +78,10 @@ export class OrganizationService {
           headEmployee: {
             select: { id: true, firstName: true, lastName: true, email: true },
           },
+          // v3.41.0 — per-branch HR head
+          hrHead: {
+            select: { id: true, firstName: true, lastName: true, email: true },
+          },
           // v3.9.9: employees per branch — drives the seat-usage hover on billing
           _count: { select: { departments: true, employees: true } },
         },
@@ -128,6 +132,8 @@ export class OrganizationService {
       clockOutRadiusEnforced?: boolean | null;
       isHeadquarters?: boolean;
       headEmployeeId?: string | null;
+      // v3.41.0 — per-branch HR head
+      hrHeadEmployeeId?: string | null;
       // v3.9.9: per-branch attendance network policy
       wifiSsids?: string[] | null;
       officeIpAddress?: string | null;
@@ -154,6 +160,18 @@ export class OrganizationService {
       }
       headEmployeeId = head.id;
     }
+    // v3.41.0 — validate the branch HR head belongs to this company too
+    let hrHeadEmployeeId: string | null = null;
+    if (data.hrHeadEmployeeId) {
+      const hrHead = await this.prisma.employee.findFirst({
+        where: { id: data.hrHeadEmployeeId, companyId },
+        select: { id: true },
+      });
+      if (!hrHead) {
+        throw new BadRequestException('Branch HR head must be an employee of this company');
+      }
+      hrHeadEmployeeId = hrHead.id;
+    }
     return this.prisma.branch.create({
       data: {
         companyId,
@@ -168,6 +186,7 @@ export class OrganizationService {
         clockOutRadiusEnforced: data.clockOutRadiusEnforced ?? true,
         isHeadquarters: data.isHeadquarters ?? false,
         headEmployeeId,
+        hrHeadEmployeeId,
         wifiSsids: data.wifiSsids ?? [],
         officeIpAddress: data.officeIpAddress ?? null,
         isIpRestrictionOn: data.isIpRestrictionOn ?? null,
@@ -183,8 +202,109 @@ export class OrganizationService {
         headEmployee: {
           select: { id: true, firstName: true, lastName: true, email: true },
         },
+        hrHead: {
+          select: { id: true, firstName: true, lastName: true, email: true },
+        },
       },
     });
+  }
+
+  /**
+   * v3.41.0 — full reporting hierarchy for the org tree:
+   * branch (branch head + HR head) → departments (dept head + per-branch
+   * heads + member counts) → dept members with their manager chain.
+   */
+  async getOrgHierarchy(companyId: string) {
+    const [branches, floatingEmployees] = await Promise.all([
+      this.prisma.branch.findMany({
+        where: { companyId },
+        orderBy: { createdAt: 'asc' },
+        include: {
+          headEmployee: {
+            select: {
+                    id: true,
+                    firstName: true,
+                    lastName: true,
+                    designation: { select: { name: true } },
+                  },
+          },
+          hrHead: {
+            select: {
+                    id: true,
+                    firstName: true,
+                    lastName: true,
+                    designation: { select: { name: true } },
+                  },
+          },
+          departments: {
+            orderBy: { createdAt: 'asc' },
+            include: {
+              head: {
+                select: {
+                    id: true,
+                    firstName: true,
+                    lastName: true,
+                    designation: { select: { name: true } },
+                  },
+              },
+              branchHeads: {
+                include: {
+                  head: {
+                    select: {
+                    id: true,
+                    firstName: true,
+                    lastName: true,
+                    designation: { select: { name: true } },
+                  },
+                  },
+                  branch: { select: { id: true, name: true } },
+                },
+              },
+              _count: { select: { employees: true } },
+            },
+          },
+          _count: { select: { employees: true } },
+        },
+      }),
+      // Employees with no department — shown under their branch (or company)
+      this.prisma.employee.findMany({
+        where: { companyId, employmentStatus: 'ACTIVE', departmentId: null },
+        select: {
+          id: true,
+          firstName: true,
+          lastName: true,
+          designation: { select: { name: true } },
+          branchId: true,
+        },
+        orderBy: { firstName: 'asc' },
+      }),
+    ]);
+
+    return {
+      branches: branches.map((b) => ({
+        id: b.id,
+        name: b.name,
+        isHeadquarters: b.isHeadquarters,
+        branchHead: b.headEmployee,
+        hrHead: b.hrHead,
+        employeeCount: b._count.employees,
+        departments: b.departments.map((d) => ({
+          id: d.id,
+          name: d.name,
+          head: d.head,
+          branchHeads: d.branchHeads.map((dbh) => ({
+            branchId: dbh.branchId,
+            branchName: dbh.branch.name,
+            head: dbh.head,
+          })),
+          memberCount: d._count.employees,
+        })),
+        membersWithoutDepartment: floatingEmployees.filter(
+          (e) => e.branchId === b.id,
+        ),
+      })),
+      unassignedEmployees: floatingEmployees.filter((e) => !e.branchId),
+    };
   }
 
   async updateBranch(
@@ -203,6 +323,8 @@ export class OrganizationService {
       clockOutRadiusEnforced?: boolean | null;
       isHeadquarters?: boolean;
       headEmployeeId?: string | null;
+      // v3.41.0 — per-branch HR head
+      hrHeadEmployeeId?: string | null;
       // v3.9.9: per-branch attendance network policy
       wifiSsids?: string[] | null;
       officeIpAddress?: string | null;
@@ -238,6 +360,23 @@ export class OrganizationService {
       }
     }
 
+    // v3.41.0 — per-branch HR head (null/'' clears it)
+    let hrHeadEmployeeId: string | null | undefined = undefined;
+    if (data.hrHeadEmployeeId !== undefined) {
+      if (data.hrHeadEmployeeId === null || data.hrHeadEmployeeId === '') {
+        hrHeadEmployeeId = null;
+      } else {
+        const hrHead = await this.prisma.employee.findFirst({
+          where: { id: data.hrHeadEmployeeId, companyId },
+          select: { id: true },
+        });
+        if (!hrHead) {
+          throw new BadRequestException('Branch HR head must be an employee of this company');
+        }
+        hrHeadEmployeeId = hrHead.id;
+      }
+    }
+
     return this.prisma.branch.update({
       where: { id: branchId },
       data: {
@@ -251,6 +390,7 @@ export class OrganizationService {
         allowedRadiusMeters: data.allowedRadiusMeters,
         clockOutRadiusEnforced: data.clockOutRadiusEnforced ?? undefined,
         isHeadquarters: data.isHeadquarters,
+        hrHeadEmployeeId,
         // v3.9.9: per-branch attendance network policy (null wifi → clear list)
         wifiSsids: data.wifiSsids === null ? { set: [] } : data.wifiSsids,
         officeIpAddress: data.officeIpAddress,
@@ -310,6 +450,13 @@ export class OrganizationService {
             email: true,
             role: true,
             profilePhoto: true,
+          },
+        },
+        // v3.40.2 — per-branch heads for the same department
+        branchHeads: {
+          include: {
+            head: { select: { id: true, firstName: true, lastName: true, role: true } },
+            branch: { select: { id: true, name: true } },
           },
         },
         _count: { select: { employees: true } },
@@ -435,6 +582,64 @@ export class OrganizationService {
       data: { departmentId },
     });
     return { departmentId, assigned: ids.length, department: dept.name };
+  }
+
+  // v3.40.2 — per-branch department heads: the same department can have a
+  // DIFFERENT head per branch. The branch head is the department's default
+  // reporting manager for members of that branch, taking priority over the
+  // department-wide head.
+  async setDepartmentBranchHead(
+    companyId: string,
+    departmentId: string,
+    branchId: string,
+    headId: string | null,
+  ) {
+    const dept = await this.prisma.department.findFirst({
+      where: { id: departmentId, companyId },
+      select: { id: true, name: true },
+    });
+    if (!dept) throw new NotFoundException('Department not found');
+    const branch = await this.prisma.branch.findFirst({
+      where: { id: branchId, companyId },
+      select: { id: true, name: true },
+    });
+    if (!branch) throw new NotFoundException('Branch not found');
+
+    if (!headId) {
+      await this.prisma.departmentBranchHead.deleteMany({
+        where: { departmentId, branchId, companyId },
+      });
+      return { departmentId, branchId, headId: null };
+    }
+    const head = await this.prisma.employee.findFirst({
+      where: { id: headId, companyId },
+      select: { id: true },
+    });
+    if (!head) {
+      throw new NotFoundException('Selected head does not exist in your organisation.');
+    }
+    await this.prisma.departmentBranchHead.upsert({
+      where: {
+        departmentId_branchId: { departmentId, branchId },
+      },
+      create: { companyId, departmentId, branchId, headId },
+      update: { headId },
+    });
+    return { departmentId, branchId, headId, department: dept.name, branch: branch.name };
+  }
+
+  async removeDepartmentBranchHead(
+    companyId: string,
+    departmentId: string,
+    branchId: string,
+  ) {
+    const removed = await this.prisma.departmentBranchHead.deleteMany({
+      where: { departmentId, branchId, companyId },
+    });
+    if (removed.count === 0) {
+      throw new NotFoundException('No branch-wise head set for this department/branch pair.');
+    }
+    return { departmentId, branchId, removed: true };
   }
 
   // v3.40.1 — remove one employee from the department (unassign only when

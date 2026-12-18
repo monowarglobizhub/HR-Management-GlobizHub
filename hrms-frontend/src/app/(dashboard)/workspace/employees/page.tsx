@@ -7,6 +7,7 @@ import { AddEmployeeModal } from "@/components/employees/AddEmployeeModal";
 import { BulkImportEmployeesModal } from "@/components/employees/BulkImportEmployeesModal";
 import { BulkAssignTemplateDialog } from "@/components/payroll/BulkAssignTemplateDialog";
 import { BulkAssignDepartmentDialog } from "@/components/employees/BulkAssignDepartmentDialog";
+import { HrBranchAccessDialog } from "@/components/employees/HrBranchAccessDialog";
 import { useEffect, useState, useCallback, useMemo } from "react";
 import { useSearchParams } from "next/navigation";
 import { useQuery } from "@tanstack/react-query";
@@ -26,6 +27,7 @@ import {
   MapPin,
   IdCard,
   MoreHorizontal,
+  Building2,
   Pencil,
   Send,
   Clock,
@@ -122,6 +124,8 @@ function EmployeeDirectoryPageInner() {
   const [joinedFrom, setJoinedFrom] = useState("");
   const [joinedTo, setJoinedTo] = useState("");
   const [viewMode, setViewMode] = useState<"card" | "list">("card");
+  // v3.40.5 — HR branch jurisdiction dialog
+  const [hrAccessEmployee, setHrAccessEmployee] = useState<any>(null);
   const [resendingId, setResendingId] = useState<string | null>(null);
 
   // Bulk actions (CEO req, Dec 2026): row multi-select + bulk bar
@@ -1121,6 +1125,17 @@ function EmployeeDirectoryPageInner() {
                                   </Link>
                                 </div>
                               )}
+                              {/* v3.40.5 — HR branch jurisdiction (HR Heads only) */}
+                              {canEdit && emp.role === "HR_HEAD" && (
+                                <div className="w-full px-0.5 py-0.5" onClick={(e) => e.stopPropagation()}>
+                                  <button
+                                    onClick={() => setHrAccessEmployee(emp)}
+                                    className="w-full flex items-center px-2 py-1.5 text-xs text-foreground hover:bg-muted rounded-md cursor-pointer font-medium transition-colors"
+                                  >
+                                    <Building2 className="h-3.5 w-3.5 mr-2 text-sky-600" /> HR Branches
+                                  </button>
+                                </div>
+                              )}
                               {canDelete && (
                                 <div className="px-1 py-0.5 border-t border-border mt-0.5" onClick={(e) => e.stopPropagation()}>
                                   <Button
@@ -1512,6 +1527,12 @@ function EmployeeDirectoryPageInner() {
       />
 
       {/* v3.40.1 — bulk "assign a department" dialog (multi-select moves) */}
+      {/* v3.40.5 — HR branch jurisdiction */}
+      <HrBranchAccessDialog
+        open={!!hrAccessEmployee}
+        onOpenChange={(o) => !o && setHrAccessEmployee(null)}
+        hrEmployee={hrAccessEmployee}
+      />
       <BulkAssignDepartmentDialog
         open={isBulkDeptOpen}
         onOpenChange={setIsBulkDeptOpen}

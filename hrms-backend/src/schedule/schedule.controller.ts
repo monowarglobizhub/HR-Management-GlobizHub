@@ -182,6 +182,75 @@ export class ScheduleController {
     );
   }
 
+  // ==========================================
+  // v3.41.0 — SHIFT TEMPLATES (named weekly patterns) + copy-week
+  // ==========================================
+  @Get('templates')
+  async getShiftTemplates(@Request() req) {
+    return this.scheduleService.getShiftTemplates(req.user.companyId);
+  }
+
+  @Post('templates')
+  @RequirePermissions('schedule.create')
+  async createShiftTemplate(@Request() req, @Body() dto: any) {
+    return this.scheduleService.createShiftTemplate(
+      req.user.companyId,
+      dto,
+      req.user.role,
+    );
+  }
+
+  @Patch('templates/:id')
+  @RequirePermissions('schedule.edit')
+  async updateShiftTemplate(
+    @Request() req,
+    @Param('id') id: string,
+    @Body() dto: any,
+  ) {
+    return this.scheduleService.updateShiftTemplate(
+      id,
+      req.user.companyId,
+      dto,
+      req.user.role,
+    );
+  }
+
+  @Delete('templates/:id')
+  @RequirePermissions('schedule.delete')
+  async deleteShiftTemplate(@Request() req, @Param('id') id: string) {
+    return this.scheduleService.deleteShiftTemplate(
+      id,
+      req.user.companyId,
+      req.user.role,
+    );
+  }
+
+  @Post('templates/:id/apply')
+  @RequirePermissions('schedule.create')
+  async applyShiftTemplate(
+    @Request() req,
+    @Param('id') id: string,
+    @Body() dto: any,
+  ) {
+    return this.scheduleService.applyShiftTemplate(
+      id,
+      req.user.companyId,
+      dto,
+      req.user.role,
+      req.user.sub,
+    );
+  }
+
+  @Post('copy-week')
+  @RequirePermissions('schedule.create')
+  async copyRosterWeek(@Request() req, @Body() dto: any) {
+    return this.scheduleService.copyRosterWeek(
+      req.user.companyId,
+      dto,
+      req.user.role,
+    );
+  }
+
   @Post('assign')
   @RequirePermissions('schedule.create')
   async assignSchedule(@Request() req, @Body() dto: any) {

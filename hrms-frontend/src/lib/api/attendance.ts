@@ -113,6 +113,13 @@ export const attendanceApi = {
     return res.data;
   },
 
+  // v3.40.6 — answer "continue overtime" on the shift-end prompt so the
+  // 10-minute auto shift-end does not fire.
+  acknowledgeOvertime: async () => {
+    const res = await api.post("/attendance/overtime/acknowledge");
+    return res.data;
+  },
+
   getApprovals: async (params?: any) => {
     const res = await api.get("/attendance/approvals", { params });
     return res.data;

@@ -83,7 +83,21 @@ export default function AttendanceApprovalsPage() {
                         ) : null}
                       </p>
                     </div>
-                    <Badge variant="outline" className="bg-amber-50 text-amber-700 border-amber-200">Pending Review</Badge>
+                    <div className="flex items-center gap-2">
+                      {req.type === "LATE_ARRIVAL" && (
+                        <Badge variant="outline" className="bg-orange-50 text-orange-700 border-orange-200">Late arrival</Badge>
+                      )}
+                      {req.type === "EARLY_LEAVE" && (
+                        <Badge variant="outline" className="bg-purple-50 text-purple-700 border-purple-200">Early leave</Badge>
+                      )}
+                      {req.type === "OUT_PERMISSION" && (
+                        <Badge variant="outline" className="bg-sky-50 text-sky-700 border-sky-200">Permission (out)</Badge>
+                      )}
+                      {(!req.type || req.type === "CHECK_IN_OUT") && (
+                        <Badge variant="outline" className="bg-slate-50 text-slate-700 border-slate-200">Clock fix</Badge>
+                      )}
+                      <Badge variant="outline" className="bg-amber-50 text-amber-700 border-amber-200">Pending Review</Badge>
+                    </div>
                   </div>
 
                   <div className="grid grid-cols-2 sm:grid-cols-3 gap-4 mb-4">
@@ -91,18 +105,29 @@ export default function AttendanceApprovalsPage() {
                       <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider flex items-center"><Calendar className="w-3 h-3 mr-1"/> Date</span>
                       <p className="font-medium">{new Date(req.date).toLocaleDateString()}</p>
                     </div>
-                    <div className="space-y-1">
-                      <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider flex items-center"><Clock className="w-3 h-3 mr-1"/> Clock In (requested)</span>
-                      <p className="font-medium text-emerald-600">
-                        {formatTime(req.requestedCheckIn)}
-                      </p>
-                    </div>
-                    <div className="space-y-1">
-                      <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider flex items-center"><Clock className="w-3 h-3 mr-1"/> Clock Out (requested)</span>
-                      <p className="font-medium text-emerald-600">
-                        {formatTime(req.requestedCheckOut)}
-                      </p>
-                    </div>
+                    {req.type === "OUT_PERMISSION" ? (
+                      <div className="space-y-1">
+                        <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider flex items-center"><Clock className="w-3 h-3 mr-1"/> Away window (permission)</span>
+                        <p className="font-medium text-sky-700">
+                          {formatTime(req.fromTime)} – {formatTime(req.toTime)}
+                        </p>
+                      </div>
+                    ) : (
+                      <>
+                        <div className="space-y-1">
+                          <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider flex items-center"><Clock className="w-3 h-3 mr-1"/> Clock In (requested)</span>
+                          <p className="font-medium text-emerald-600">
+                            {formatTime(req.requestedCheckIn)}
+                          </p>
+                        </div>
+                        <div className="space-y-1">
+                          <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider flex items-center"><Clock className="w-3 h-3 mr-1"/> Clock Out (requested)</span>
+                          <p className="font-medium text-emerald-600">
+                            {formatTime(req.requestedCheckOut)}
+                          </p>
+                        </div>
+                      </>
+                    )}
                     {/* The punch currently on record for that day — shown when
                         the corrections payload carries the original times. */}
                     {(req.originalCheckIn || req.attendance?.checkInTime || req.checkInTime) && (
