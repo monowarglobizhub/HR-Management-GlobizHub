@@ -1,4 +1,5 @@
 import {
+  IsArray,
   IsDateString,
   IsIn,
   IsNotEmpty,
@@ -34,6 +35,30 @@ export class AdminSetAttendanceDto {
   status?: string;
 
   /** Why the admin made this change (stored on the audit trail) */
+  @IsNotEmpty()
+  @IsString()
+  @MaxLength(500)
+  reason: string;
+}
+
+// v3.42.3 — bulk re-issue: void the stuck clock for EVERY active employee
+// ("all": true) or a selected set, so nobody is held hostage by a stale
+// session (e.g. after a timezone fix or a forgotten mass clock-out).
+export class AdminReissueClockBulkDto {
+  /** Explicit employee list. Required when all !== true. */
+  @IsOptional()
+  @IsArray()
+  employeeIds?: string[];
+
+  /** true = every ACTIVE employee of the company. */
+  @IsOptional()
+  all?: boolean;
+
+  /** Defaults to each employee's open session / tenant "today". */
+  @IsOptional()
+  @IsDateString()
+  date?: string;
+
   @IsNotEmpty()
   @IsString()
   @MaxLength(500)

@@ -35,7 +35,7 @@ export class PlatformSubscriptionCron {
    * Runs every 5 minutes: cheap, idempotent transitions so the sandbox demo
    * and short-lived deployments still progress the lifecycle.
    */
-  @Cron(CronExpression.EVERY_5_MINUTES)
+  @Cron(CronExpression.EVERY_5_MINUTES, { timeZone: 'Asia/Kolkata' })
   async handleSubscriptionLifecycle() {
     await this.expireFreemiumAccounts();
     await this.evaluatePastDue();
@@ -46,7 +46,7 @@ export class PlatformSubscriptionCron {
   /**
    * Legacy daily job retained for observability logging.
    */
-  @Cron(CronExpression.EVERY_DAY_AT_MIDNIGHT)
+  @Cron(CronExpression.EVERY_DAY_AT_MIDNIGHT, { timeZone: 'Asia/Kolkata' })
   async handleDailyLifecycle() {
     this.logger.log('Running daily subscription lifecycle sweep...');
     await this.expireFreemiumAccounts();

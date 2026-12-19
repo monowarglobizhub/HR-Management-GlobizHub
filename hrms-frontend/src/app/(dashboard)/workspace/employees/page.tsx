@@ -71,6 +71,7 @@ interface Employee {
   loginUsername?: string | null;
   role: "SUPER_ADMIN" | "HR_HEAD" | "OWNER" | "MANAGER" | "EMPLOYEE";
   employmentStatus?: "INVITED" | "ONBOARDING" | "ACTIVE" | "NOTICE_PERIOD" | "TERMINATED" | "RESIGNED";
+  isActive?: boolean; // v3.42.1 — false = login blocked ("account deactivated")
   branchId?: string | null;
   branch?: { id: string; name: string; isHeadquarters: boolean } | null;
   department?: { id: string; name: string; branch?: { id: string; name: string } | null };
@@ -135,6 +136,8 @@ function EmployeeDirectoryPageInner() {
   const [isBulkDeptOpen, setIsBulkDeptOpen] = useState(false);
   // v3.39.0 — bulk deactivation in flight (POST /employees/bulk-deactivate)
   const [isBulkDeactivating, setIsBulkDeactivating] = useState(false);
+  // v3.42.1 — bulk re-activation in flight (POST /employees/bulk-activate)
+  const [isBulkActivating, setIsBulkActivating] = useState(false);
   // v3.22: company-wide Excel/CSV/PDF export in flight (shared by the export buttons)
   const [isExportingExcel, setIsExportingExcel] = useState(false);
 
@@ -495,6 +498,43 @@ function EmployeeDirectoryPageInner() {
     }
   }
 
+  // --- Bulk re-activation (v3.42.1): POST /employees/bulk-activate ---
+  // Restores login access for employees blocked with "your account is
+  // deactivated by your HR admin" (mobile/app login) — mirrors the bulk
+  // deactivation guardrails and shows the same per-item skip summary.
+  async function handleBulkActivate() {
+    const count = selectedIds.size;
+    const confirmed = window.confirm(
+      `Re-activate ${count} selected employee${count === 1 ? "" : "s"}?\n\n` +
+        "Their login access is restored immediately (app + web). The action is recorded in the audit log.",
+    );
+    if (!confirmed) return;
+    setIsBulkActivating(true);
+    try {
+      const result = await employeesApi.bulkActivate([...selectedIds]);
+      fetchEmployees();
+      setSelectedIds(new Set());
+      const skipped: Array<{ id: string; name: string; reason: string }> =
+        result?.skipped ?? [];
+      const skippedMsg = skipped.length
+        ? `\n\nSkipped:\n${skipped
+            .map((s) => `• ${s.name || s.id}: ${s.reason}`)
+            .join("\n")}`
+        : "";
+      alert(
+        `${result?.activatedCount ?? 0} employee${(result?.activatedCount ?? 0) === 1 ? "" : "s"} re-activated.${skippedMsg}`,
+      );
+    } catch (error: any) {
+      console.error("Bulk activation failed:", error);
+      alert(
+        error?.response?.data?.message ||
+          "Failed to re-activate the selected employees",
+      );
+    } finally {
+      setIsBulkActivating(false);
+    }
+  }
+
   // --- Export Selected (CSV): name / code / dept / DOJ / salary fields ---
   // Exports every selected employee (in directory order), even if a filter
   // change removed them from the current view after selection.
@@ -552,6 +592,11 @@ function EmployeeDirectoryPageInner() {
     () => employees.filter(emp => selectedIds.has(emp.id)),
     [employees, selectedIds]
   );
+
+  // v3.42.1 — how many selected employees are currently deactivated (drives
+  // the "Activate Selected" button visibility)
+  const selectedInactiveCount = selectedEmployees.filter((emp) => emp.isActive === false).length;
+  const selectedActiveCount = selectedEmployees.length - selectedInactiveCount;
 
   // v3.22: name of the branch currently active in the branch filter (null when
   // "All Branches") — passed to the bulk-import modal as the fallback branch
@@ -988,6 +1033,21 @@ function EmployeeDirectoryPageInner() {
             </button>
           </div>
           <div className="flex flex-wrap items-center gap-2 sm:ml-auto">
+            {canManageEmployees && selectedInactiveCount > 0 && (
+              <button
+                className={`${btn.outline} text-emerald-700 hover:bg-emerald-500/10`}
+                onClick={handleBulkActivate}
+                disabled={isBulkActivating}
+                title="Restore login access for every selected deactivated employee (reversible; mobile + web login work again immediately)"
+              >
+                {isBulkActivating ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <UserCheck className="h-4 w-4" />
+                )}
+                {isBulkActivating ? "Activating..." : `Activate Selected (${selectedInactiveCount})`}
+              </button>
+            )}
             {canManageEmployees && (
               <button
                 className={`${btn.outline} text-destructive hover:bg-destructive/10`}
@@ -1093,8 +1153,13 @@ function EmployeeDirectoryPageInner() {
                         className="bg-card border border-border/70 rounded-[20px] apple-shadow-card relative p-5 flex flex-col items-center text-center transition-all hover:scale-[1.01] group"
                       >
                         {/* Status Badge at Top Left */}
-                        <div className="absolute top-4 left-4 z-10">
+                        <div className="absolute top-4 left-4 z-10 flex flex-col items-start gap-1">
                           {getStatusBadge(emp.employmentStatus)}
+                          {emp.isActive === false && (
+                            <span className="inline-flex items-center gap-1 rounded-full border border-slate-400/40 bg-slate-500/15 px-2 py-0.5 text-[10px] font-bold text-slate-600">
+                              <UserX className="h-3 w-3" /> Login blocked
+                            </span>
+                          )}
                         </div>
 
                         {/* Settings Ellipsis Dropdown (Edit / Delete / Resend Invite) */}
@@ -1136,7 +1201,22 @@ function EmployeeDirectoryPageInner() {
                                   </button>
                                 </div>
                               )}
-                              {canDelete && (
+                              {canDelete && emp.isActive === false && (
+                                  <div className="px-1 py-0.5 border-t border-border mt-0.5" onClick={(e) => e.stopPropagation()}>
+                                    <Button
+                                      variant="ghost"
+                                      size="sm"
+                                      className="w-full justify-start text-emerald-700 hover:bg-emerald-500/10 text-left h-8 font-medium text-xs"
+                                      onClick={() => {
+                                        setSelectedIds(new Set([emp.id]));
+                                        setTimeout(() => handleBulkActivate(), 0);
+                                      }}
+                                    >
+                                      <UserCheck className="size-3.5 mr-2" /> Activate login
+                                    </Button>
+                                  </div>
+                                )}
+                                {canDelete && emp.isActive !== false && (
                                 <div className="px-1 py-0.5 border-t border-border mt-0.5" onClick={(e) => e.stopPropagation()}>
                                   <Button
                                     variant="ghost"
@@ -1147,7 +1227,7 @@ function EmployeeDirectoryPageInner() {
                                     <Trash2 className="size-3.5 mr-2" /> Deactivate
                                   </Button>
                                 </div>
-                              )}
+                                )}
                             </DropdownMenuContent>
                           </DropdownMenu>
                         </div>
@@ -1366,7 +1446,14 @@ function EmployeeDirectoryPageInner() {
                         </td>
 
                         <td className={td}>
-                          {getStatusBadge(emp.employmentStatus)}
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {getStatusBadge(emp.employmentStatus)}
+                            {emp.isActive === false && (
+                              <span className="inline-flex items-center gap-1 rounded-full border border-slate-400/40 bg-slate-500/15 px-1.5 py-0.5 text-[10px] font-bold text-slate-600" title="Login blocked — deactivated by an HR admin">
+                                <UserX className="h-3 w-3" /> Login blocked
+                              </span>
+                            )}
+                          </div>
                         </td>
 
                         {/* Employee Type / Phase cell: employment type label +
@@ -1490,7 +1577,19 @@ function EmployeeDirectoryPageInner() {
                                 <Pencil className="h-3.5 w-3.5 text-indigo-600" /> Edit
                               </Link>
                             )}
-                            {canDelete && (
+                            {canDelete && emp.isActive === false && (
+                              <button
+                                className={`${btn.ghost} text-emerald-700 hover:bg-emerald-500/10`}
+                                onClick={() => {
+                                  setSelectedIds(new Set([emp.id]));
+                                  setTimeout(() => handleBulkActivate(), 0);
+                                }}
+                                title="Re-activate login (un-blocks the app login)"
+                              >
+                                <UserCheck className="h-3.5 w-3.5" />
+                              </button>
+                            )}
+                            {canDelete && emp.isActive !== false && (
                               <button
                                 className={btn.danger}
                                 onClick={() => handleDeleteEmployee(emp.id)}

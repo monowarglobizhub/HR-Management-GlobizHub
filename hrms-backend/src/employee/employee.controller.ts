@@ -113,6 +113,23 @@ export class EmployeeController {
     );
   }
 
+  // v3.42.1 — bulk RE-activation: mirror of bulk-deactivate. Declared beside
+  // it so the literal path wins over the :id routes. Un-blocks app logins
+  // that were disabled by a bulk deactivation.
+  @Post('bulk-activate')
+  @RequirePermissions('employee.edit')
+  async bulkActivateEmployees(
+    @Request() req,
+    @Body() dto: BulkDeactivateEmployeesDto,
+  ) {
+    return this.employeeService.bulkActivateEmployees(
+      req.user.companyId,
+      dto.employeeIds,
+      req.user.sub,
+      req.user.effectiveRoles ?? req.user.role,
+    );
+  }
+
   // v3.40.1 — bulk "assign a department" from the directory multi-select.
   @Post('bulk-assign-department')
   @RequirePermissions('employee.edit')

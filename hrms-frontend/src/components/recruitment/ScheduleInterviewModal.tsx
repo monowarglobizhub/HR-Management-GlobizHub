@@ -2,6 +2,7 @@
 
 import api, { API_BASE_URL } from "@/lib/api";
 
+import { istDayKey } from "@/lib/ist";
 import { useState, useEffect } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import axios from "axios";
@@ -87,7 +88,7 @@ export function ScheduleInterviewModal({
       // Default to tomorrow 11:00 AM
       const tomorrow = new Date();
       tomorrow.setDate(tomorrow.getDate() + 1);
-      setScheduledDate(tomorrow.toISOString().split("T")[0]);
+      setScheduledDate(istDayKey(tomorrow));
     }
   }, [open, rounds]);
 
@@ -119,7 +120,15 @@ export function ScheduleInterviewModal({
       if (!scheduledDate || !scheduledTime) throw new Error("Please select scheduled date and time");
       if (selectedInterviewers.length === 0) throw new Error("Please assign at least one interviewer");
 
-      const combinedDateTime = new Date(`${scheduledDate}T${scheduledTime}:00`);
+      // v3.42.3 — build the instant from the CHOSEN timezone, not the device:
+      // the default (Asia/Kolkata) gets an explicit +05:30 so an IST schedule
+      // never shifts with the viewer's device timezone. Other zones keep the
+      // previous device-local behaviour.
+      const combinedDateTime = new Date(
+        timezone === "Asia/Kolkata"
+          ? `${scheduledDate}T${scheduledTime}:00+05:30`
+          : `${scheduledDate}T${scheduledTime}:00`
+      );
       if (isNaN(combinedDateTime.getTime())) {
         throw new Error("Invalid date or time provided");
       }

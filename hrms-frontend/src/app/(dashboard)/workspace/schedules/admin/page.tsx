@@ -1,5 +1,6 @@
 "use client";
 
+import { istDayKey } from "@/lib/ist";
 import { useState, useEffect, useRef, type ReactNode } from "react";
 import api from "@/lib/api";
 import { resolveAssetUrl } from "@/lib/api";
@@ -66,8 +67,8 @@ export default function EnterpriseScheduleManager() {
     const sunday = new Date(monday);
     sunday.setDate(monday.getDate() + 6);
     return {
-      start: monday.toISOString().split("T")[0],
-      end: sunday.toISOString().split("T")[0],
+      start: istDayKey(monday),
+      end: istDayKey(sunday),
     };
   };
 
@@ -733,8 +734,8 @@ export default function EnterpriseScheduleManager() {
     curStart.setDate(curStart.getDate() + offsetDays);
     const curEnd = new Date(curStart);
     curEnd.setDate(curStart.getDate() + 6);
-    setMatrixStartDate(curStart.toISOString().split("T")[0]);
-    setMatrixEndDate(curEnd.toISOString().split("T")[0]);
+    setMatrixStartDate(istDayKey(curStart));
+    setMatrixEndDate(istDayKey(curEnd));
   };
 
   // Conflict Override Confirmation Handler

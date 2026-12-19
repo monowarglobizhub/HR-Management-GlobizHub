@@ -1,4 +1,5 @@
 // src/app/layout.tsx
+import "@/lib/ist-polyfill"; // v3.42.4 — ALL date/time renders default to IST
 import type { Metadata, Viewport } from "next";
 import { Poppins } from "next/font/google";
 import "./globals.css";

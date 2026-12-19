@@ -38,7 +38,10 @@ export default function AttendanceApprovalsPage() {
     if (!dateString) return "—";
     const d = new Date(dateString);
     if (isNaN(d.getTime())) return "—";
+    // v3.42.2 — pinned to IST: this list shows the requested/actual punch
+    // times admins review; device-timezone rendering showed wrong hours.
     return d.toLocaleTimeString("en-US", {
+      timeZone: "Asia/Kolkata",
       hour: "numeric",
       minute: "2-digit",
       hour12: true,

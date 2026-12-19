@@ -304,7 +304,7 @@ export class AttendanceReportXlsxService {
     let m: number;
     try {
       const parts = new Intl.DateTimeFormat('en-US', {
-        timeZone: timeZone || 'UTC',
+        timeZone: timeZone || 'Asia/Kolkata',
         hour: 'numeric',
         minute: '2-digit',
         hour12: false,
@@ -332,19 +332,19 @@ export class AttendanceReportXlsxService {
         where: { companyId },
         select: { timeZone: true },
       });
-      return settings?.timeZone || 'UTC';
+      return settings?.timeZone || 'Asia/Kolkata';
     } catch {
-      return 'UTC';
+      return 'Asia/Kolkata';
     }
   }
 
   private getTenantDayBounds(
-    timeZone: string = 'UTC',
+    timeZone: string = 'Asia/Kolkata',
     refDate: Date = new Date(),
   ): { startOfDay: Date; endOfDay: Date } {
     try {
       const formatter = new Intl.DateTimeFormat('en-CA', {
-        timeZone: timeZone || 'UTC',
+        timeZone: timeZone || 'Asia/Kolkata',
         year: 'numeric',
         month: '2-digit',
         day: '2-digit',
@@ -354,7 +354,7 @@ export class AttendanceReportXlsxService {
       const utcMidnight = new Date(Date.UTC(year, month - 1, day, 0, 0, 0, 0));
 
       const parts = new Intl.DateTimeFormat('en-US', {
-        timeZone: timeZone || 'UTC',
+        timeZone: timeZone || 'Asia/Kolkata',
         hour: '2-digit',
         minute: '2-digit',
         hour12: false,
@@ -383,7 +383,7 @@ export class AttendanceReportXlsxService {
   private tenantDayOfMonth(at: Date, timeZone: string): number {
     try {
       const dayStr = new Intl.DateTimeFormat('en-CA', {
-        timeZone: timeZone || 'UTC',
+        timeZone: timeZone || 'Asia/Kolkata',
         day: '2-digit',
       }).format(at);
       return Number(dayStr);

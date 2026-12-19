@@ -29,6 +29,7 @@ import { ShiftReminderDto } from './dto/shift-reminder.dto';
 import {
   AdminSetAttendanceDto,
   AdminReissueClockDto,
+  AdminReissueClockBulkDto,
 } from './dto/admin-attendance.dto';
 import { FieldApprovalDecisionDto } from './dto/field-approval.dto';
 
@@ -311,6 +312,20 @@ export class AttendanceController {
     @Body() dto: AdminReissueClockDto,
   ) {
     return this.attendanceService.adminReissueClock(
+      req.user.sub,
+      req.user.companyId,
+      dto,
+    );
+  }
+
+  // v3.42.3 — bulk re-issue: every active employee or a selected set.
+  @Post('admin/reissue-clock-bulk')
+  @RequirePermissions('attendance.manage')
+  async adminReissueClockBulk(
+    @Request() req,
+    @Body() dto: AdminReissueClockBulkDto,
+  ) {
+    return this.attendanceService.adminReissueClockBulk(
       req.user.sub,
       req.user.companyId,
       dto,

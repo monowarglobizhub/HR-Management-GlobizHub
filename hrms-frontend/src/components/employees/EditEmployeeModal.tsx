@@ -2,6 +2,7 @@
 
 import api, { employeesApi, organizationApi } from "@/lib/api";
 import type { Branch } from "@/lib/api/organization";
+import { istDayKey } from "@/lib/ist";
 import { useEffect, useState } from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -73,7 +74,7 @@ const BRANCH_AUTO = "auto";
 function toDateInput(d: any): string {
   if (!d) return "";
   try {
-    return new Date(d).toISOString().split("T")[0];
+    return istDayKey(new Date(d));
   } catch {
     return "";
   }

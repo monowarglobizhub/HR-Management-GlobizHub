@@ -25,7 +25,7 @@ export class AttendanceCronService {
   private getWallClockMinutes(date: Date, timeZone: string): number {
     try {
       const parts = new Intl.DateTimeFormat('en-GB', {
-        timeZone: timeZone || 'UTC',
+        timeZone: timeZone || 'Asia/Kolkata',
         hour: '2-digit',
         minute: '2-digit',
         hour12: false,
@@ -62,12 +62,12 @@ export class AttendanceCronService {
    * Helper to compute exact calendar day boundaries in the tenant's configured timezone
    */
   private getTenantDayBounds(
-    timeZone: string = 'UTC',
+    timeZone: string = 'Asia/Kolkata',
     refDate: Date = new Date(),
   ): { today: Date; endOfDay: Date } {
     try {
       const formatter = new Intl.DateTimeFormat('en-CA', {
-        timeZone: timeZone || 'UTC',
+        timeZone: timeZone || 'Asia/Kolkata',
         year: 'numeric',
         month: '2-digit',
         day: '2-digit',
@@ -77,7 +77,7 @@ export class AttendanceCronService {
       const utcMidnight = new Date(Date.UTC(year, month - 1, day, 0, 0, 0, 0));
 
       const parts = new Intl.DateTimeFormat('en-US', {
-        timeZone: timeZone || 'UTC',
+        timeZone: timeZone || 'Asia/Kolkata',
         hour: '2-digit',
         minute: '2-digit',
         hour12: false,
@@ -107,7 +107,7 @@ export class AttendanceCronService {
   // at the end of ITS OWN day, so nobody wakes up blocked with "already
   // clocked in" from yesterday. The per-punch path (clock-in / my-stats)
   // also self-heals; this cron covers employees who never come back.
-  @Cron('10 0 * * *')
+  @Cron('10 0 * * *', { timeZone: 'Asia/Kolkata' })
   async handleStaleSessionSweep() {
     try {
       const closed = await this.attendanceService.sweepAllStaleSessions();
@@ -124,7 +124,7 @@ export class AttendanceCronService {
   }
 
   // This runs automatically every night at 11:59 PM
-  @Cron('59 23 * * *')
+  @Cron('59 23 * * *', { timeZone: 'Asia/Kolkata' })
   async handleDailyAttendanceCalculation() {
     this.logger.log('Starting daily attendance calculation...');
 
@@ -156,7 +156,7 @@ export class AttendanceCronService {
   }
 
   async processSingleEmployeeDailyAttendance(employee: any) {
-    const timeZone = employee.company?.settings?.timeZone || 'UTC';
+    const timeZone = employee.company?.settings?.timeZone || 'Asia/Kolkata';
     const { today, endOfDay } = this.getTenantDayBounds(timeZone, new Date());
 
     // Find their attendance record for today
@@ -477,7 +477,7 @@ export class AttendanceCronService {
   // ==========================================
   // v3.40.6 — shift-end overtime auto-close, every 10 minutes: ends every
   // open, unacknowledged session whose shift ended ≥10 minutes ago.
-  @Cron('*/10 * * * *')
+  @Cron('*/10 * * * *', { timeZone: 'Asia/Kolkata' })
   async handleOvertimeAutoEnd() {
     try {
       const ended = await this.attendanceService.sweepUnacknowledgedOvertime();
@@ -493,7 +493,7 @@ export class AttendanceCronService {
     }
   }
 
-  @Cron('*/10 * * * *')
+  @Cron('*/10 * * * *', { timeZone: 'Asia/Kolkata' })
   async handleShiftStartReminders() {
     try {
       const companies = await this.prisma.company.findMany({
@@ -501,7 +501,7 @@ export class AttendanceCronService {
       });
 
       for (const company of companies) {
-        const timeZone = company.settings?.timeZone || 'UTC';
+        const timeZone = company.settings?.timeZone || 'Asia/Kolkata';
         const { today, endOfDay } = this.getTenantDayBounds(
           timeZone,
           new Date(),

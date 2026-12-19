@@ -2,6 +2,7 @@
 
 import api, { API_BASE_URL } from "@/lib/api";
 
+import { istDayKey } from "@/lib/ist";
 import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import axios from "axios";
@@ -65,7 +66,7 @@ export function CandidateConversionModal({
     offer?.versions?.[0];
 
   const defaultJoiningDate = acceptedVersion?.joiningDate
-    ? new Date(acceptedVersion.joiningDate).toISOString().split("T")[0]
+    ? istDayKey(new Date(acceptedVersion.joiningDate))
     : "";
 
   const [joiningDate, setJoiningDate] = useState(defaultJoiningDate);

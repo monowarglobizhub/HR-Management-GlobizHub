@@ -170,7 +170,7 @@ export class ReportsEmailService {
   }
 
   /** Daily 08:00 sweep — sends according to each company's frequency. */
-  @Cron('0 8 * * *')
+  @Cron('0 8 * * *', { timeZone: 'Asia/Kolkata' })
   async autoSendScheduledReports() {
     const now = new Date();
     try {

@@ -1235,7 +1235,7 @@ export class ScheduleService {
       where: { id: companyId },
       include: { settings: true },
     });
-    const timeZone = company?.settings?.timeZone || 'UTC';
+    const timeZone = company?.settings?.timeZone || 'Asia/Kolkata';
 
     // Tenant "today" — same day-bounds convention the attendance cron uses,
     // so schedule rows and today's attendance records line up.
@@ -1448,7 +1448,7 @@ export class ScheduleService {
       where: { id: companyId },
       include: { settings: true },
     });
-    const timeZone = company?.settings?.timeZone || 'UTC';
+    const timeZone = company?.settings?.timeZone || 'Asia/Kolkata';
 
     // Tenant day bounds for the requested date (defaults to tenant "today").
     // Same resolution convention as the attendance register: the date string
@@ -1770,7 +1770,7 @@ export class ScheduleService {
   // the calendar day in the tenant timezone, then map back to UTC instants.
   private getTenantDayBounds(timeZone: string, refDate: Date = new Date()) {    try {
       const formatter = new Intl.DateTimeFormat('en-CA', {
-        timeZone: timeZone || 'UTC',
+        timeZone: timeZone || 'Asia/Kolkata',
         year: 'numeric',
         month: '2-digit',
         day: '2-digit',
@@ -1780,7 +1780,7 @@ export class ScheduleService {
       const utcMidnight = new Date(Date.UTC(year, month - 1, day, 0, 0, 0, 0));
 
       const parts = new Intl.DateTimeFormat('en-US', {
-        timeZone: timeZone || 'UTC',
+        timeZone: timeZone || 'Asia/Kolkata',
         hour: '2-digit',
         minute: '2-digit',
         hour12: false,
@@ -1809,7 +1809,7 @@ export class ScheduleService {
   private getWallClockMinutes(date: Date, timeZone: string): number {
     try {
       const parts = new Intl.DateTimeFormat('en-GB', {
-        timeZone: timeZone || 'UTC',
+        timeZone: timeZone || 'Asia/Kolkata',
         hour: '2-digit',
         minute: '2-digit',
         hour12: false,

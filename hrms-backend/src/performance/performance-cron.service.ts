@@ -37,7 +37,7 @@ export class PerformanceCronService {
     }
   }
 
-  @Cron('0 9 * * *')
+  @Cron('0 9 * * *', { timeZone: 'Asia/Kolkata' })
   async sendPerformanceReminders() {
     const now = new Date();
     const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());

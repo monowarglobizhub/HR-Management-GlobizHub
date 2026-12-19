@@ -119,7 +119,14 @@ export function EmployeeDashboardView() {
 
   // 6. Time-based Greeting
   const getGreeting = () => {
-    const currentHour = new Date().getHours();
+    // v3.42.4 — greeting follows IST, not the viewer's device timezone
+    const currentHour = Number(
+      new Intl.DateTimeFormat("en-US", {
+        timeZone: "Asia/Kolkata",
+        hour: "numeric",
+        hourCycle: "h23",
+      }).format(new Date())
+    );
     if (currentHour < 12) return "Good morning";
     if (currentHour < 17) return "Good afternoon";
     return "Good evening";

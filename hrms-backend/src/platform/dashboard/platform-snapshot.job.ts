@@ -16,7 +16,7 @@ export class PlatformSnapshotJob implements OnModuleInit {
   /**
    * Nightly cron job running at midnight UTC to take an idempotent platform snapshot
    */
-  @Cron(CronExpression.EVERY_DAY_AT_MIDNIGHT)
+  @Cron(CronExpression.EVERY_DAY_AT_MIDNIGHT, { timeZone: 'Asia/Kolkata' })
   async handleDailySnapshot() {
     this.logger.log(
       'Executing nightly Platform SaaS daily snapshot job (UTC Midnight)...',

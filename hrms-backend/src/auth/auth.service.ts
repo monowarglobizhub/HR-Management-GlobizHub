@@ -1563,7 +1563,9 @@ export class AuthService {
     }
     if (user.isActive === false) {
       throw new UnauthorizedException(
-        'This account has been deactivated by your administrator. Contact your HR admin or the platform support.',
+        // v3.42.1 — point the admin at the exact fix: bulk-activate in the
+        // employees directory restores the login immediately.
+        'This account has been deactivated by your administrator. Ask your HR admin to re-activate you (Employees directory → select → Activate Selected, or your profile row → Activate login).',
       );
     }
     if (!isMatch) throw new UnauthorizedException('Invalid credentials');

@@ -176,6 +176,7 @@ export class EmployeeService {
         phone: true,
         role: true,
         employmentStatus: true, // ✅ Fetch status for card/list view badges
+        isActive: true, // ✅ v3.42.1 — show re-activate controls for deactivated accounts
         profilePhoto: true, // ✅ Fetch profile photo for card/list view
         employeeCode: true, // ✅ Ensure the code is fetched for the frontend list
         gender: true, // ✅ Fetch gender for stats
@@ -3501,6 +3502,94 @@ export class EmployeeService {
       success: true,
       requestedCount: employeeIds.length,
       deactivatedCount,
+      skipped,
+    };
+  }
+
+  // ==========================================================================
+  // v3.42.1 — bulk RE-activation: the mirror of bulkDeactivate. Restores
+  // isActive on the Employee AND the unified User hub row, so mobile/app
+  // logins blocked with "account deactivated" work again.
+  // ==========================================================================
+  async bulkActivateEmployees(
+    companyId: string,
+    employeeIds: string[],
+    actorId?: string,
+    actorRole?: string | string[],
+  ) {
+    if (!Array.isArray(employeeIds) || employeeIds.length === 0) {
+      throw new BadRequestException('No employees selected.');
+    }
+    const actorRoles = Array.isArray(actorRole) ? actorRole : [actorRole];
+    if (!actorRoles.some((r) => ['SUPER_ADMIN', 'OWNER', 'HR_HEAD'].includes(r || ''))) {
+      throw new ForbiddenException(
+        'Only HR/Admins can activate employees.',
+      );
+    }
+
+    const targets = await this.prisma.employee.findMany({
+      where: { id: { in: employeeIds }, companyId },
+      select: { id: true, firstName: true, lastName: true, role: true, isActive: true },
+    });
+    const byId = new Map(targets.map((t) => [t.id, t]));
+
+    const toActivate: string[] = [];
+    const skipped: Array<{ id: string; name: string; reason: string }> = [];
+    for (const id of employeeIds) {
+      const emp = byId.get(id);
+      if (!emp) {
+        skipped.push({ id, name: '', reason: 'Not found in this company' });
+        continue;
+      }
+      const name = `${emp.firstName} ${emp.lastName}`.trim();
+      if (
+        emp.role === 'OWNER' &&
+        !actorRoles.some((r) => ['SUPER_ADMIN', 'OWNER'].includes(r || ''))
+      ) {
+        skipped.push({
+          id,
+          name,
+          reason: 'Only an Owner or Super Admin can activate the company Owner',
+        });
+        continue;
+      }
+      if (emp.isActive) {
+        skipped.push({ id, name, reason: 'Already active' });
+        continue;
+      }
+      toActivate.push(id);
+    }
+
+    let activatedCount = 0;
+    for (const id of toActivate) {
+      const emp = byId.get(id)!;
+      const name = `${emp.firstName} ${emp.lastName}`.trim();
+      await this.prisma.$transaction([
+        this.prisma.employee.update({
+          where: { id },
+          data: { isActive: true },
+        }),
+        this.prisma.user.updateMany({
+          where: { employeeId: id },
+          data: { isActive: true },
+        }),
+      ]);
+      await this.auditService.logAction(
+        companyId,
+        actorId || null,
+        'UPDATE',
+        'Employee',
+        id,
+        null,
+        { action: 'BULK_ACTIVATE', employeeName: name },
+      );
+      activatedCount += 1;
+    }
+
+    return {
+      success: true,
+      requestedCount: employeeIds.length,
+      activatedCount,
       skipped,
     };
   }

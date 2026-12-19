@@ -55,12 +55,12 @@ export class AttendanceService {
    * Calculates the exact UTC date range for a calendar day in the tenant's configured timezone.
    */
   getTenantDayBounds(
-    timeZone: string = 'UTC',
+    timeZone: string = 'Asia/Kolkata',
     refDate: Date = new Date(),
   ): { startOfDay: Date; endOfDay: Date } {
     try {
       const formatter = new Intl.DateTimeFormat('en-CA', {
-        timeZone: timeZone || 'UTC',
+        timeZone: timeZone || 'Asia/Kolkata',
         year: 'numeric',
         month: '2-digit',
         day: '2-digit',
@@ -70,7 +70,7 @@ export class AttendanceService {
       const utcMidnight = new Date(Date.UTC(year, month - 1, day, 0, 0, 0, 0));
 
       const parts = new Intl.DateTimeFormat('en-US', {
-        timeZone: timeZone || 'UTC',
+        timeZone: timeZone || 'Asia/Kolkata',
         hour: '2-digit',
         minute: '2-digit',
         hour12: false,
@@ -101,9 +101,9 @@ export class AttendanceService {
         where: { companyId },
         select: { timeZone: true },
       });
-      return settings?.timeZone || 'UTC';
+      return settings?.timeZone || 'Asia/Kolkata';
     } catch {
-      return 'UTC';
+      return 'Asia/Kolkata';
     }
   }
 
@@ -115,7 +115,7 @@ export class AttendanceService {
   private getWallClockMinutes(date: Date, timeZone: string): number {
     try {
       const parts = new Intl.DateTimeFormat('en-GB', {
-        timeZone: timeZone || 'UTC',
+        timeZone: timeZone || 'Asia/Kolkata',
         hour: '2-digit',
         minute: '2-digit',
         hour12: false,
@@ -133,7 +133,7 @@ export class AttendanceService {
   private formatTenantDate(date: Date, timeZone: string): string {
     try {
       return new Intl.DateTimeFormat('en-CA', {
-        timeZone: timeZone || 'UTC',
+        timeZone: timeZone || 'Asia/Kolkata',
         year: 'numeric',
         month: '2-digit',
         day: '2-digit',
@@ -147,7 +147,7 @@ export class AttendanceService {
   private formatTenantTime(date: Date, timeZone: string): string {
     try {
       const parts = new Intl.DateTimeFormat('en-GB', {
-        timeZone: timeZone || 'UTC',
+        timeZone: timeZone || 'Asia/Kolkata',
         hour: '2-digit',
         minute: '2-digit',
         hour12: false,
@@ -624,7 +624,7 @@ export class AttendanceService {
     ].filter((ip) => !!ip);
 
     const { startOfDay: today, endOfDay } = this.getTenantDayBounds(
-      settings.timeZone || 'UTC',
+      settings.timeZone || 'Asia/Kolkata',
       now,
     );
 
@@ -914,7 +914,7 @@ export class AttendanceService {
     const lateArrival = this.computeLateArrival(
       now,
       shift?.startTime || settings.officeStartTime || '09:00',
-      settings.timeZone || 'UTC',
+      settings.timeZone || 'Asia/Kolkata',
       settings.gracePeriodMinutes ?? 15,
     );
 
@@ -981,7 +981,7 @@ export class AttendanceService {
         companyId,
         checkInAt: now,
         lateMinutes: lateArrival.lateMinutes ?? 0,
-        timeZone: settings.timeZone || 'UTC',
+        timeZone: settings.timeZone || 'Asia/Kolkata',
         dayStart: today,
         dayEnd: endOfDay,
       }).catch(() => undefined);
@@ -996,7 +996,7 @@ export class AttendanceService {
         employeeName: `${employeeRecord?.firstName ?? ''} ${employeeRecord?.lastName ?? ''}`.trim(),
         employeeCode: employeeRecord?.employeeCode || null,
         checkInAt: now,
-        timeZone: settings.timeZone || 'UTC',
+        timeZone: settings.timeZone || 'Asia/Kolkata',
         attendanceId: attendance.id,
         deputationPoint: deputationPointLabel,
         distanceFromExpected,
@@ -1316,7 +1316,7 @@ export class AttendanceService {
       // Rebuild the shift-end instant on the clock-in's tenant-local calendar
       // day (night shifts end the next day), using the same local-date parts
       // helper as the cron's late marking.
-      const tz = settings?.timeZone || 'UTC';
+      const tz = settings?.timeZone || 'Asia/Kolkata';
       const parts = this.getTenantDateParts(record.checkInTime, tz);
       const offsetMs = this.getTenantUtcOffsetMs(record.checkInTime, tz);
       const shiftEndInstant = new Date(
@@ -1490,7 +1490,7 @@ export class AttendanceService {
     const settings = await this.prisma.companySettings.findUnique({
       where: { companyId },
     });
-    const timeZone = settings?.timeZone || 'UTC';
+    const timeZone = settings?.timeZone || 'Asia/Kolkata';
     const employee = await this.prisma.employee.findUnique({
       where: { id: employeeId },
       select: {
@@ -1569,7 +1569,7 @@ export class AttendanceService {
     const settings = await this.prisma.companySettings.findUnique({
       where: { companyId },
     });
-    const timeZone = settings?.timeZone || 'UTC';
+    const timeZone = settings?.timeZone || 'Asia/Kolkata';
     const openBreak = await this.prisma.attendanceBreak.findFirst({
       where: { employeeId, companyId, endedAt: null },
       orderBy: { startedAt: 'desc' },
@@ -1911,7 +1911,7 @@ export class AttendanceService {
       const shiftEnd = withShift
         ? this.computeShiftEndInstant(
             withShift,
-            settings?.timeZone || 'UTC',
+            settings?.timeZone || 'Asia/Kolkata',
           )
         : null;
       if (
@@ -2245,7 +2245,7 @@ export class AttendanceService {
       : null;
     const timeZone = employee?.companyId
       ? await this.getCompanyTimeZone(employee.companyId)
-      : 'UTC';
+      : 'Asia/Kolkata';
     const { startOfDay, endOfDay } = this.getTenantDayBounds(
       timeZone,
       new Date(data.date),
@@ -2532,7 +2532,7 @@ export class AttendanceService {
 
     // Resolve the shift the same way clockIn() does (override -> schedule)
     const { startOfDay: dayStart, endOfDay: dayEnd } = this.getTenantDayBounds(
-      settings?.timeZone || 'UTC',
+      settings?.timeZone || 'Asia/Kolkata',
       date,
     );
     const override = await this.prisma.shiftAssignmentOverride.findFirst({
@@ -2575,7 +2575,7 @@ export class AttendanceService {
     let lateMinutes: number | null = null;
     if (checkIn && shift?.startTime) {
       const [startH, startM] = shift.startTime.split(':').map(Number);
-      const tz = settings?.timeZone || 'UTC';
+      const tz = settings?.timeZone || 'Asia/Kolkata';
       const parts: Record<string, string> = {};
       try {
         const fmt = new Intl.DateTimeFormat('en-GB', {
@@ -3214,7 +3214,7 @@ export class AttendanceService {
       where: { companyId },
     });
     const { startOfDay: dayStart, endOfDay: dayEnd } = this.getTenantDayBounds(
-      settings?.timeZone || 'UTC',
+      settings?.timeZone || 'Asia/Kolkata',
       refDate,
     );
 
@@ -3312,6 +3312,90 @@ export class AttendanceService {
    * "Re-issue the clock": voids an employee's clock for one day so they can
    * clock in again (fixes admin misclicks, device failures, stuck sessions).
    */
+  // v3.42.3 — bulk re-issue: same per-employee void as adminReissueClock,
+  // applied to every active employee or a selected set. Per-employee results
+  // are collected (voided / no-record / failed) so one bad row never aborts
+  // the batch; every void still writes its own audit trail + notification.
+  async adminReissueClockBulk(
+    adminId: string,
+    companyId: string,
+    dto: { employeeIds?: string[]; all?: boolean; date?: string; reason: string },
+  ) {
+    let targets: Array<{ id: string; firstName: string; lastName: string }> = [];
+
+    if (dto.all) {
+      targets = await this.prisma.employee.findMany({
+        where: { companyId, isActive: true },
+        select: { id: true, firstName: true, lastName: true },
+        orderBy: [{ firstName: 'asc' }, { lastName: 'asc' }],
+      });
+    } else {
+      const ids = Array.isArray(dto.employeeIds) ? dto.employeeIds.filter(Boolean) : [];
+      if (ids.length === 0) {
+        throw new BadRequestException(
+          'Select employees or pass all: true to re-issue every active employee.',
+        );
+      }
+      targets = await this.prisma.employee.findMany({
+        where: { companyId, id: { in: ids } },
+        select: { id: true, firstName: true, lastName: true },
+      });
+      const found = new Set(targets.map((t) => t.id));
+      const missing = ids.filter((id) => !found.has(id));
+      if (missing.length > 0) {
+        throw new BadRequestException(
+          `${missing.length} selected employee(s) not found in this company.`,
+        );
+      }
+    }
+
+    const results: Array<{
+      employeeId: string;
+      name: string;
+      ok: boolean;
+      voided: boolean;
+      detail: string;
+    }> = [];
+    for (const t of targets) {
+      const name = `${t.firstName} ${t.lastName}`.trim();
+      try {
+        const res = await this.adminReissueClock(adminId, companyId, {
+          employeeId: t.id,
+          date: dto.date,
+          reason: dto.reason,
+        });
+        results.push({
+          employeeId: t.id,
+          name,
+          ok: true,
+          voided: Boolean((res as any)?.voided),
+          detail: (res as any)?.message || 'Done',
+        });
+      } catch (err: any) {
+        results.push({
+          employeeId: t.id,
+          name,
+          ok: false,
+          voided: false,
+          detail: err?.response?.message || err?.message || 'Failed',
+        });
+      }
+    }
+
+    return {
+      success: true,
+      requestedCount: targets.length,
+      voidedCount: results.filter((r) => r.ok && r.voided).length,
+      noRecordCount: results.filter((r) => r.ok && !r.voided).length,
+      failedCount: results.filter((r) => !r.ok).length,
+      results,
+      message:
+        `Re-issued ${results.filter((r) => r.ok && r.voided).length} clock(s); ` +
+        `${results.filter((r) => r.ok && !r.voided).length} had no record; ` +
+        `${results.filter((r) => !r.ok).length} failed.`,
+    };
+  }
+
   async adminReissueClock(
     adminId: string,
     companyId: string,
@@ -3324,7 +3408,7 @@ export class AttendanceService {
       where: { companyId },
     });
     const { startOfDay: dayStart, endOfDay: dayEnd } = this.getTenantDayBounds(
-      settings?.timeZone || 'UTC',
+      settings?.timeZone || 'Asia/Kolkata',
       refDate,
     );
 
@@ -3516,7 +3600,7 @@ export class AttendanceService {
       select: { timeZone: true },
     });
     const { startOfDay, endOfDay } = this.getTenantDayBounds(
-      settings?.timeZone || 'UTC',
+      settings?.timeZone || 'Asia/Kolkata',
     );
     const base = {
       companyId,
@@ -3706,7 +3790,7 @@ export class AttendanceService {
         branch: emp.branch?.name || emp.department?.branch?.name || null,
         branchId: emp.branchId || emp.department?.branch?.id || null,
         designation: emp.designation?.name || emp.role,
-        date: targetDate.toISOString().split('T')[0],
+        date: this.formatTenantDate(targetDate, timeZone),
         checkInTime: att?.checkInTime || null,
         checkOutTime: att?.checkOutTime || null,
         workingHours: att?.workingHours ?? 0,
@@ -3792,7 +3876,7 @@ export class AttendanceService {
     }
 
     return {
-      date: targetDate.toISOString().split('T')[0],
+      date: this.formatTenantDate(targetDate, timeZone),
       stats,
       records: rows,
     };

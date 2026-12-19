@@ -404,6 +404,7 @@ export function AttendanceWidget() {
           {/* Current time + today's punch state, auto-enabled for every employee */}
           {now
             ? now.toLocaleTimeString("en-US", {
+              timeZone: "Asia/Kolkata",
                 hour: "numeric",
                 minute: "2-digit",
                 second: "2-digit",
@@ -411,10 +412,12 @@ export function AttendanceWidget() {
               })
             : "--:--"}
           {stats?.checkInTime
-            ? ` · In ${new Date(stats.checkInTime).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", hour12: true })}`
+            ? ` · In ${new Date(stats.checkInTime).toLocaleTimeString("en-US", {
+              timeZone: "Asia/Kolkata", hour: "numeric", minute: "2-digit", hour12: true })}`
             : " · Not clocked in yet"}
           {stats?.checkOutTime
-            ? ` · Out ${new Date(stats.checkOutTime).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", hour12: true })}`
+            ? ` · Out ${new Date(stats.checkOutTime).toLocaleTimeString("en-US", {
+              timeZone: "Asia/Kolkata", hour: "numeric", minute: "2-digit", hour12: true })}`
             : ""}
         </CardDescription>
       </CardHeader>

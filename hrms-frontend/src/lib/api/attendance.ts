@@ -300,6 +300,18 @@ export const adminAttendanceApi = {
   },
 
   /** Void an employee's clock for one day so they can clock in again */
+  // v3.42.3 — bulk re-issue: void stuck clocks for ALL active employees or a
+  // selected set (one call, per-employee results).
+  reissueClockBulk: async (payload: {
+    employeeIds?: string[];
+    all?: boolean;
+    date?: string;
+    reason: string;
+  }) => {
+    const res = await api.post("/attendance/admin/reissue-clock-bulk", payload);
+    return res.data;
+  },
+
   reissueClock: async (payload: {
     employeeId: string;
     date?: string;

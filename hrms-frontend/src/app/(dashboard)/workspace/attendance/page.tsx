@@ -4,7 +4,8 @@ import { useEffect, useMemo, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useSearchParams } from "next/navigation";
 import { attendanceApi, adminAttendanceApi } from "@/lib/api/attendance";
-import api from "@/lib/api";
+import api from "@/lib/api"
+import { buildISTIso } from "@/lib/ist";
 import { useBranchStore } from "@/store/useBranchStore";
 import {
   CalendarClock,
@@ -267,6 +268,12 @@ export default function AttendanceHubPage() {
   const [reissueRecord, setReissueRecord] = useState<any>(null);
   const [reissueReason, setReissueReason] = useState("");
   const [reissueError, setReissueError] = useState("");
+  // v3.42.3 — bulk re-issue dialog: all active employees or the selected set
+  const [bulkReissue, setBulkReissue] = useState<
+    { scope: "all" } | { scope: "selected"; ids: string[] } | null
+  >(null);
+  const [bulkReason, setBulkReason] = useState("");
+  const [bulkError, setBulkError] = useState("");
 
   // Correction audit trail (History) dialog state
   const [historyRecord, setHistoryRecord] = useState<any>(null);
@@ -430,14 +437,18 @@ export default function AttendanceHubPage() {
     }
 
     // v3.40.5 — build the ISO payload per request type
+    // v3.42.2 — every wall-clock time now carries an explicit +05:30 offset
+    // (buildISTIso). Offset-less ISO strings are parsed as SERVER-local (UTC
+    // in deployment), which shifted every regularization by -5:30: the user
+    // set 10:00 and the approval list showed 3:30 PM. This is that fix.
     const checkInIso = requestedCheckIn
-      ? `${regularizeDate}T${requestedCheckIn}:00`
+      ? buildISTIso(regularizeDate, requestedCheckIn)
       : undefined;
     const checkOutIso = requestedCheckOut
-      ? `${regularizeDate}T${requestedCheckOut}:00`
+      ? buildISTIso(regularizeDate, requestedCheckOut)
       : undefined;
-    const fromIso = `${regularizeDate}T${permissionFrom}:00`;
-    const toIso = `${regularizeDate}T${permissionTo}:00`;
+    const fromIso = buildISTIso(regularizeDate, permissionFrom);
+    const toIso = buildISTIso(regularizeDate, permissionTo);
 
     const payload: {
       date: string;
@@ -525,6 +536,61 @@ export default function AttendanceHubPage() {
     },
   });
 
+  // v3.42.3 — bulk re-issue (POST /attendance/admin/reissue-clock-bulk):
+  // voids the stuck clock for every selected employee — or ALL active
+  // employees — in one call. Per-employee results come back in data.results.
+  const bulkReissueMutation = useMutation({
+    mutationFn: async () => {
+      if (!bulkReissue) throw new Error("Nothing selected");
+      return bulkReissue.scope === "all"
+        ? adminAttendanceApi.reissueClockBulk({
+            all: true,
+            date: selectedDate,
+            reason: bulkReason.trim(),
+          })
+        : adminAttendanceApi.reissueClockBulk({
+            employeeIds: bulkReissue.ids,
+            date: selectedDate,
+            reason: bulkReason.trim(),
+          });
+    },
+    onSuccess: (data: any) => {
+      queryClient.invalidateQueries({ queryKey: ["companyAttendanceRecords"] });
+      setBulkReissue(null);
+      setBulkReason("");
+      toast({
+        title: "Bulk re-issue complete",
+        description:
+          data?.message || "The affected employees can clock in again.",
+        variant: "success",
+      });
+    },
+    onError: (err: any) => {
+      setBulkError(
+        err.response?.data?.message || "Bulk re-issue failed."
+      );
+    },
+  });
+
+  function handleBulkReissueSubmit() {
+    setBulkError("");
+    if (!bulkReason.trim()) {
+      setBulkError("Please enter the reason for re-issuing the clocks.");
+      return;
+    }
+    const scopeLabel =
+      bulkReissue?.scope === "all"
+        ? "ALL active employees"
+        : `${bulkReissue && "ids" in bulkReissue ? bulkReissue.ids.length : 0} selected employee(s)`;
+    if (
+      !window.confirm(
+        `Void the ${selectedDate} clock records for ${scopeLabel}? They can immediately clock in again. This is audit-logged.`
+      )
+    )
+      return;
+    bulkReissueMutation.mutate();
+  }
+
   // Admin: in-place edit of an existing attendance record (PATCH /attendance/admin/records/:id)
   const editFixMutation = useMutation({
     mutationFn: async (payload: {
@@ -611,10 +677,10 @@ export default function AttendanceHubPage() {
       return;
     }
     const checkInIso = fixCheckIn
-      ? `${selectedDate}T${fixCheckIn}:00`
+      ? buildISTIso(selectedDate, fixCheckIn)
       : undefined;
     const checkOutIso = fixCheckOut
-      ? `${selectedDate}T${fixCheckOut}:00`
+      ? buildISTIso(selectedDate, fixCheckOut)
       : undefined;
     const common = {
       checkInTime: fixStatus === "ABSENT" || fixStatus === "ON_LEAVE" ? undefined : checkInIso,
@@ -1110,6 +1176,22 @@ export default function AttendanceHubPage() {
                   >
                     Today
                   </Button>
+
+                  {canEdit && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="text-xs text-amber-700 border-amber-200 hover:bg-amber-50"
+                      onClick={() => {
+                        setBulkReason("");
+                        setBulkError("");
+                        setBulkReissue({ scope: "all" });
+                      }}
+                      title="Mass reset: void today's clock for EVERY active employee (they can punch again immediately)"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5 mr-1" /> Re-issue All
+                    </Button>
+                  )}
                 </div>
 
                 {/* Search & Select Filters */}
@@ -1450,6 +1532,19 @@ export default function AttendanceHubPage() {
                 employeeIds, so the selection narrows the workbook to exactly
                 the marked employees. */}
             <BulkActionBar count={registerBulk.count} onClear={registerBulk.clear}>
+              {canEdit && (
+                <button
+                  className={`${btn.outline} text-amber-700`}
+                  onClick={() => {
+                    setBulkReason("");
+                    setBulkError("");
+                    setBulkReissue({ scope: "selected", ids: [...registerBulk.selected] });
+                  }}
+                  title="Void the selected employees' clocks for this day so they can punch again"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" /> Re-issue Clock
+                </button>
+              )}
               <button
                 className={btn.success}
                 onClick={async () => {
@@ -1669,6 +1764,64 @@ export default function AttendanceHubPage() {
                 {reissueMutation.isPending
                   ? "Re-issuing..."
                   : "Void & Re-issue Clock"}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+
+        {/* ADMIN: BULK RE-ISSUE CLOCK (v3.42.3) */}
+        <Dialog
+          open={bulkReissue !== null}
+          onOpenChange={(o) => !o && setBulkReissue(null)}
+        >
+          <DialogContent className="sm:max-w-md">
+            <DialogHeader>
+              <DialogTitle className="flex items-center gap-2">
+                <RotateCcw className="w-4 h-4 text-amber-600" />
+                Re-issue Clock —{" "}
+                {bulkReissue?.scope === "all"
+                  ? "All Active Employees"
+                  : `${bulkReissue && "ids" in bulkReissue ? bulkReissue.ids.length : 0} Selected`}
+              </DialogTitle>
+              <DialogDescription>
+                Voids each employee's clock for{" "}
+                <span className="font-semibold text-foreground">{selectedDate}</span>{" "}
+                (or their stuck open session). They can clock in again
+                immediately. Every void is audit-logged and the employee is
+                notified.
+              </DialogDescription>
+            </DialogHeader>
+            <div className="space-y-3 py-1">
+              <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-800">
+                Employees with no record that day are skipped automatically —
+                nothing is created for them. Records already complete for the
+                day are deleted and the employee simply punches again.
+              </div>
+              <div>
+                <label className="text-xs font-medium text-muted-foreground">
+                  Reason (audit trail) *
+                </label>
+                <Input
+                  value={bulkReason}
+                  onChange={(e) => setBulkReason(e.target.value)}
+                  placeholder="e.g. Timezone fix — resetting all clocks after IST correction"
+                  className="mt-1"
+                />
+              </div>
+              {bulkError && <p className="text-xs text-rose-600">{bulkError}</p>}
+            </div>
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setBulkReissue(null)}>
+                Cancel
+              </Button>
+              <Button
+                onClick={handleBulkReissueSubmit}
+                disabled={bulkReissueMutation.isPending}
+                className="bg-amber-600 hover:bg-amber-700 text-white"
+              >
+                {bulkReissueMutation.isPending
+                  ? "Re-issuing..."
+                  : "Void & Re-issue Clocks"}
               </Button>
             </DialogFooter>
           </DialogContent>

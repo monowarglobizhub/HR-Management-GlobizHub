@@ -46,6 +46,13 @@ export const employeesApi = {
     return res.data;
   },
 
+  // v3.42.1 — bulk RE-activation: restores login access blocked by a bulk
+  // deactivation (Employee + unified User). Mirror of bulkDeactivate.
+  bulkActivate: async (employeeIds: string[]) => {
+    const res = await api.post("/employees/bulk-activate", { employeeIds });
+    return res.data;
+  },
+
   invite: async (data: any) => {
     const res = await api.post("/employees/invite", data);
     return res.data;

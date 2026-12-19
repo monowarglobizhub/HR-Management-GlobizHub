@@ -2,6 +2,7 @@
 
 import api, { API_BASE_URL } from "@/lib/api";
 
+import { istDayKey } from "@/lib/ist";
 import { useState, useEffect } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import axios from "axios";
@@ -104,8 +105,8 @@ export function CreateOfferModal({
       const defaultExpiry = new Date(today);
       defaultExpiry.setDate(today.getDate() + 7);
 
-      setJoiningDate(defaultJoining.toISOString().split("T")[0]);
-      setExpiryDate(defaultExpiry.toISOString().split("T")[0]);
+      setJoiningDate(istDayKey(defaultJoining));
+      setExpiryDate(istDayKey(defaultExpiry));
 
       if (latestVersionData) {
         setBasicSalary(latestVersionData.basicSalary || 0);

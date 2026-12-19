@@ -1,6 +1,8 @@
 // Shared helpers for the Monthly Targets & Performance Review page
 "use client";
 
+import { istLocalInput } from "@/lib/ist";
+
 export const CYCLE_STATUS_STYLES: Record<string, string> = {
   DRAFT: "bg-gray-500/15 text-gray-600 border-gray-500/30",
   ACTIVE: "bg-emerald-500/15 text-emerald-600 border-emerald-500/30",
@@ -62,12 +64,10 @@ export function fmtDateTime(value?: string | null) {
 }
 
 /** ISO string → value usable in <input type="datetime-local"> */
+// v3.42.2 — datetime-local values render in IST (Asia/Kolkata), not the
+// device timezone.
 export function toLocalInput(value?: string | null) {
-  if (!value) return "";
-  const d = new Date(value);
-  if (isNaN(d.getTime())) return "";
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  return istLocalInput(value);
 }
 
 export function scoreColor(score: number | null | undefined) {

@@ -14,6 +14,7 @@
  *   DELETE /platform/marquee/:id
  */
 
+import { istLocalInput, parseISTLocalInput } from "@/lib/ist";
 import { useMemo, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
@@ -69,12 +70,8 @@ const fmtWindow = (row: MarqueeItem) => {
   return `Runs ${from || "now"} → ${to || "no end"}`;
 };
 
-const toLocalInput = (v?: string | null) => {
-  if (!v || isNaN(new Date(v).getTime())) return "";
-  const d = new Date(v);
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
-};
+// v3.42.2 — IST render/parse (see lib/ist). Never device timezone.
+const toLocalInput = (v?: string | null) => istLocalInput(v);
 
 interface PlatformMarqueeForm {
   id: string; // "" = create
@@ -171,8 +168,8 @@ export default function PlatformMarqueePage() {
     }
     const toIso = (v: string) => {
       if (!v) return null;
-      const d = new Date(v);
-      return isNaN(d.getTime()) ? null : d.toISOString();
+      const d = parseISTLocalInput(v);
+      return d ? d.toISOString() : null;
     };
     saveMutation.mutate({
       text: form.text.trim(),

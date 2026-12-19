@@ -122,7 +122,7 @@ export class TrainingSessionService {
         title: dto.title.trim(),
         startTime: new Date(dto.startTime),
         endTime: new Date(dto.endTime),
-        timeZone: dto.timeZone || 'UTC',
+        timeZone: dto.timeZone || 'Asia/Kolkata',
         trainerName: dto.trainerName?.trim() || plan.trainerName,
         trainerEmployeeId: dto.trainerEmployeeId || plan.trainerEmployeeId,
         venueOrLink: dto.venueOrLink?.trim() || plan.venueOrLink,

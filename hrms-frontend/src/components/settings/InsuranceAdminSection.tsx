@@ -15,6 +15,7 @@
  *   GET /insurance/enrollments?month&year&status · POST /insurance/enrollments
  *   PATCH /insurance/enrollments/:id
  */
+import { istDayKey } from "@/lib/ist";
 import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
@@ -89,7 +90,7 @@ const emptyEnrollmentForm = {
   schemeId: "",
   policyNumber: "",
   monthlyPremium: 0,
-  startDate: new Date().toISOString().split("T")[0],
+  startDate: istDayKey(new Date()),
 };
 
 export default function InsuranceAdminSection() {
@@ -292,7 +293,7 @@ export default function InsuranceAdminSection() {
       schemeId: row.scheme?.id || row.schemeId || "",
       policyNumber: row.policyNumber || "",
       monthlyPremium: Number(row.monthlyPremium) || 0,
-      startDate: (row.startDate || "").split("T")[0] || new Date().toISOString().split("T")[0],
+      startDate: (row.startDate || "").split("T")[0] || istDayKey(new Date()),
     });
     setEnrollDialogOpen(true);
   };

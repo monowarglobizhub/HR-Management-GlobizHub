@@ -1,5 +1,6 @@
 "use client";
 
+import { istDayKey } from "@/lib/ist";
 import { useEffect, useState, useCallback } from "react";
 import Link from "next/link";
 import {
@@ -65,7 +66,7 @@ interface CompanyOption {
 }
 
 function getDefaultInvoiceDueDate(): string {
-  return new Date(Date.now() + 15 * 86400000).toISOString().split("T")[0];
+  return istDayKey(new Date(Date.now() + 15 * 86400000));
 }
 
 export default function InvoicesPage() {
