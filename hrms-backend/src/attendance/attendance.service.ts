@@ -2324,6 +2324,10 @@ export class AttendanceService {
     companyId: string,
     status: 'APPROVED' | 'REJECTED',
     reviewerNote?: string,
+    // v3.42.5 — admin-corrected times (fix requests stored before the
+    // timezone fix, at approval time). Offset-less values parsed as IST.
+    approvedCheckInOverride?: Date,
+    approvedCheckOutOverride?: Date,
   ) {
     const correction = await this.prisma.attendanceCorrection.findUnique({
       where: {
@@ -2349,8 +2353,21 @@ export class AttendanceService {
         status,
         reviewedById: reviewerId,
         reviewerNote,
+        // v3.42.5 — the audit trail shows what was really approved
+        ...(approvedCheckInOverride
+          ? { requestedCheckIn: approvedCheckInOverride }
+          : {}),
+        ...(approvedCheckOutOverride
+          ? { requestedCheckOut: approvedCheckOutOverride }
+          : {}),
       },
     });
+
+    // v3.42.5 — effective times: admin overrides win over stored values
+    // (stored values may be shifted for requests filed before v3.42.2).
+    const effCheckIn = approvedCheckInOverride ?? correction.requestedCheckIn;
+    const effCheckOut =
+      approvedCheckOutOverride ?? correction.requestedCheckOut;
 
     // v3.40.5 — approval effect depends on the request TYPE:
     //   CHECK_IN_OUT   → legacy full override of both clock times
@@ -2401,11 +2418,11 @@ export class AttendanceService {
         }
         const newCheckIn =
           type === 'LATE_ARRIVAL'
-            ? correction.requestedCheckIn ?? attendance.checkInTime
+            ? effCheckIn ?? attendance.checkInTime
             : attendance.checkInTime;
         const newCheckOut =
           type === 'EARLY_LEAVE'
-            ? correction.requestedCheckOut ?? attendance.checkOutTime
+            ? effCheckOut ?? attendance.checkOutTime
             : attendance.checkOutTime;
 
         let workingHours = 0;
@@ -2441,10 +2458,9 @@ export class AttendanceService {
       let overtimeHours = 0;
 
       // Calculate working hours
-      if (correction.requestedCheckIn && correction.requestedCheckOut) {
+      if (effCheckIn && effCheckOut) {
         const diffMs =
-          correction.requestedCheckOut.getTime() -
-          correction.requestedCheckIn.getTime();
+          effCheckOut.getTime() - effCheckIn.getTime();
 
         workingHours = Math.round((diffMs / (1000 * 60 * 60)) * 100) / 100;
 
@@ -2465,9 +2481,9 @@ export class AttendanceService {
           },
 
           data: {
-            checkInTime: correction.requestedCheckIn || undefined,
+            checkInTime: effCheckIn || undefined,
 
-            checkOutTime: correction.requestedCheckOut || undefined,
+            checkOutTime: effCheckOut || undefined,
 
             workingHours,
             overtimeHours,
@@ -2485,9 +2501,9 @@ export class AttendanceService {
 
             date: correction.date,
 
-            checkInTime: correction.requestedCheckIn,
+            checkInTime: effCheckIn,
 
-            checkOutTime: correction.requestedCheckOut,
+            checkOutTime: effCheckOut,
 
             workingHours,
             overtimeHours,

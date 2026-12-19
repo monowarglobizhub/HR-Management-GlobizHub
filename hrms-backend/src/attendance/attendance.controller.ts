@@ -31,6 +31,7 @@ import {
   AdminReissueClockDto,
   AdminReissueClockBulkDto,
 } from './dto/admin-attendance.dto';
+import { parseWallClockIso } from '../common/time';
 import { FieldApprovalDecisionDto } from './dto/field-approval.dto';
 
 @Controller('attendance')
@@ -171,19 +172,21 @@ export class AttendanceController {
   // ==========================================
   @Post('corrections')
   async requestCorrection(@Request() req, @Body() dto: RequestCorrectionDto) {
+    // v3.42.5 — parseWallClockIso: offset-less strings are IST, never the
+    // server's local timezone (UTC servers shifted every request by -5:30).
     return this.attendanceService.requestCorrection(req.user.sub, {
       date: new Date(dto.date),
       requestedCheckIn: dto.requestedCheckIn
-        ? new Date(dto.requestedCheckIn)
+        ? parseWallClockIso(dto.requestedCheckIn)
         : undefined,
       requestedCheckOut: dto.requestedCheckOut
-        ? new Date(dto.requestedCheckOut)
+        ? parseWallClockIso(dto.requestedCheckOut)
         : undefined,
       // v3.40.5 — typed timing requests (late arrival / early leave /
       // permission to step out for a few hours)
       type: dto.type,
-      fromTime: dto.fromTime ? new Date(dto.fromTime) : undefined,
-      toTime: dto.toTime ? new Date(dto.toTime) : undefined,
+      fromTime: dto.fromTime ? parseWallClockIso(dto.fromTime) : undefined,
+      toTime: dto.toTime ? parseWallClockIso(dto.toTime) : undefined,
       reason: dto.reason,
     });
   }
@@ -213,6 +216,11 @@ export class AttendanceController {
       req.user.companyId,
       dto.status,
       dto.note || dto.reviewerNote || dto.reviewNote,
+      // v3.42.5 — admin may fix shifted legacy times at approval time
+      dto.approvedCheckIn ? parseWallClockIso(dto.approvedCheckIn) : undefined,
+      dto.approvedCheckOut
+        ? parseWallClockIso(dto.approvedCheckOut)
+        : undefined,
     );
   }
 

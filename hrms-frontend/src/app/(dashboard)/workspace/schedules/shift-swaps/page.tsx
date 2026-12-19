@@ -4,7 +4,6 @@ import api from "@/lib/api";
 
 import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { format } from "date-fns";
 import { 
   CalendarClock, 
   ArrowLeftRight, 
@@ -404,7 +403,7 @@ export default function ShiftSwapsPage() {
                         <User className="w-4 h-4 text-slate-400" />
                         <span className="font-bold text-slate-900">{req.requester.firstName} {req.requester.lastName}</span>
                         <span className="text-slate-500 text-xs">requests coverage for</span>
-                        <Badge variant="outline" className="bg-white">{format(new Date(req.date), "EEE, MMM d")}</Badge>
+                        <Badge variant="outline" className="bg-white">{new Date(req.date).toLocaleDateString("en-US", { timeZone: "Asia/Kolkata", weekday: "short", month: "short", day: "numeric" })}</Badge>
                       </div>
                       
                       <div className="text-xs text-slate-600 space-y-1">
@@ -484,7 +483,7 @@ export default function ShiftSwapsPage() {
                         <span className="text-slate-500 text-xs">Request to work shift of</span>
                         <span className="font-bold text-slate-900">{req.target.firstName} {req.target.lastName}</span>
                         <span className="text-slate-500 text-xs">on</span>
-                        <Badge variant="outline" className="bg-white">{format(new Date(req.date), "EEE, MMM d")}</Badge>
+                        <Badge variant="outline" className="bg-white">{new Date(req.date).toLocaleDateString("en-US", { timeZone: "Asia/Kolkata", weekday: "short", month: "short", day: "numeric" })}</Badge>
                       </div>
 
                       <div className="text-xs text-slate-600 space-y-1">
@@ -552,7 +551,7 @@ export default function ShiftSwapsPage() {
                           <span className="text-slate-500 text-xs">wants to take shift of</span>
                           <span className="font-bold text-slate-950">{req.target.firstName} {req.target.lastName}</span>
                           <span className="text-slate-500 text-xs">on</span>
-                          <Badge variant="outline" className="bg-white">{format(new Date(req.date), "EEE, MMM d")}</Badge>
+                          <Badge variant="outline" className="bg-white">{new Date(req.date).toLocaleDateString("en-US", { timeZone: "Asia/Kolkata", weekday: "short", month: "short", day: "numeric" })}</Badge>
                         </div>
 
                         <div className="text-xs text-slate-600 space-y-1">

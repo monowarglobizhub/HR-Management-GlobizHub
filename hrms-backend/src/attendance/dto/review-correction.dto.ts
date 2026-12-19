@@ -1,4 +1,10 @@
-import { IsIn, IsNotEmpty, IsOptional, IsString } from 'class-validator';
+import {
+  IsDateString,
+  IsIn,
+  IsNotEmpty,
+  IsOptional,
+  IsString,
+} from 'class-validator';
 
 export class ReviewCorrectionDto {
   @IsNotEmpty()
@@ -16,4 +22,14 @@ export class ReviewCorrectionDto {
   @IsOptional()
   @IsString()
   reviewNote?: string;
+
+  // v3.42.5 — optional admin-corrected times (e.g. fixing a request stored
+  // before the timezone fix). Offset-less values are parsed as IST.
+  @IsOptional()
+  @IsDateString()
+  approvedCheckIn?: string;
+
+  @IsOptional()
+  @IsDateString()
+  approvedCheckOut?: string;
 }

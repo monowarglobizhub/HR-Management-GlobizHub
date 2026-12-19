@@ -1,6 +1,6 @@
 {
   "name": "globiz-hr",
-  "version": "3.42.4",
+  "version": "3.42.5",
   "private": true,
   "scripts": {
     "dev": "next dev --webpack -p 3000 2>&1 | tee dev.log",
