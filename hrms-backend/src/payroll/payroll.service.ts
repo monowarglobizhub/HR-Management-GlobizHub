@@ -317,6 +317,104 @@ export class PayrollService {
     };
   }
 
+  // ──────────────────────────────────────────────────────────────
+  // v3.42.6 — manual pre-run adjustments (LOP / extras) CRUD
+  // ──────────────────────────────────────────────────────────────
+
+  async listPayrollAdjustments(companyId: string, month: number, year: number) {
+    return this.prisma.payrollAdjustment.findMany({
+      where: { companyId, month, year },
+      include: {
+        employee: {
+          select: {
+            id: true,
+            firstName: true,
+            lastName: true,
+            employeeCode: true,
+          },
+        },
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+  }
+
+  async upsertPayrollAdjustments(
+    companyId: string,
+    userId: string,
+    month: number,
+    year: number,
+    entries: Array<{
+      employeeId: string;
+      lopDaysOverride?: number | null;
+      extraEarnings?: number;
+      extraDeductions?: number;
+      note?: string;
+    }>,
+  ) {
+    const saved: any[] = [];
+    for (const e of entries) {
+      // Skip entries that carry no data at all (empty row submitted by UI)
+      const empty =
+        (e.lopDaysOverride == null || Number(e.lopDaysOverride) === 0) &&
+        !Number(e.extraEarnings) &&
+        !Number(e.extraDeductions) &&
+        !(e.note || '').trim();
+      const belongs = await this.prisma.employee.findFirst({
+        where: { id: e.employeeId, companyId },
+        select: { id: true },
+      });
+      if (!belongs) continue;
+      if (empty) {
+        // Clear any previously saved adjustment for a now-empty row
+        await this.prisma.payrollAdjustment
+          .deleteMany({
+            where: { employeeId: e.employeeId, companyId, month, year },
+          })
+          .catch(() => undefined);
+        continue;
+      }
+      const rec = await this.prisma.payrollAdjustment.upsert({
+        where: {
+          employeeId_month_year: { employeeId: e.employeeId, month, year },
+        },
+        create: {
+          companyId,
+          employeeId: e.employeeId,
+          month,
+          year,
+          lopDaysOverride:
+            e.lopDaysOverride == null ? null : Number(e.lopDaysOverride),
+          extraEarnings: Number(e.extraEarnings) || 0,
+          extraDeductions: Number(e.extraDeductions) || 0,
+          note: e.note?.trim() || null,
+          createdById: userId,
+        },
+        update: {
+          lopDaysOverride:
+            e.lopDaysOverride == null ? null : Number(e.lopDaysOverride),
+          extraEarnings: Number(e.extraEarnings) || 0,
+          extraDeductions: Number(e.extraDeductions) || 0,
+          note: e.note?.trim() || null,
+          createdById: userId,
+        },
+      });
+      saved.push(rec);
+    }
+    return { saved: saved.length, month, year };
+  }
+
+  async deletePayrollAdjustment(companyId: string, id: string) {
+    const rec = await this.prisma.payrollAdjustment.findUnique({
+      where: { id },
+      select: { companyId: true },
+    });
+    if (!rec || rec.companyId !== companyId) {
+      throw new NotFoundException('Adjustment not found');
+    }
+    await this.prisma.payrollAdjustment.delete({ where: { id } });
+    return { ok: true };
+  }
+
   async generateMonthlyPayroll(
     companyId: string,
     employeeId: string,
@@ -713,10 +811,25 @@ export class PayrollService {
       0,
       totalScheduledWorkingDays - accountedDays,
     );
-    const totalUnpaidDays = Math.min(
+    let totalUnpaidDays = Math.min(
       totalScheduledWorkingDays,
       approvedUnpaidLeaveDays + unexcusedAbsenceDays,
     );
+
+    // v3.42.6 — HR-entered manual pre-run adjustments. lopDaysOverride
+    // REPLACES the attendance-derived LOP (admin decides the final LOP);
+    // extra earnings/deductions ride along the custom components below.
+    const manualAdjustment = await this.prisma.payrollAdjustment
+      .findUnique({
+        where: { employeeId_month_year: { employeeId, month, year } },
+      })
+      .catch(() => null);
+    if (manualAdjustment?.lopDaysOverride != null) {
+      totalUnpaidDays = Math.min(
+        totalScheduledWorkingDays,
+        Math.max(0, Number(manualAdjustment.lopDaysOverride)),
+      );
+    }
 
     // 6. FINANCIAL MATH
     const workingDaysDivisor =
@@ -775,6 +888,33 @@ export class PayrollService {
           amount: val,
         });
       }
+    }
+
+    // v3.45.0 — manual extra earnings entered before the run are ONE-OFF
+    // adjustments (incentives, arrears, reimbursements) and MUST NOT be
+    // prorated down by LOP days. Keep them separate from customEarningsTotal.
+    let manualExtraEarnings = 0;
+    if (manualAdjustment?.extraEarnings) {
+      const amount = Math.max(0, Number(manualAdjustment.extraEarnings));
+      manualExtraEarnings = amount;
+      customBreakdown.push({
+        name: manualAdjustment.note?.trim()
+          ? `Manual: ${manualAdjustment.note.trim()}`.slice(0, 80)
+          : 'Manual earning adjustment',
+        type: 'EARNING',
+        amount,
+      });
+    }
+    if (manualAdjustment?.extraDeductions) {
+      const amount = Math.max(0, Number(manualAdjustment.extraDeductions));
+      customDeductionsTotal += amount;
+      customBreakdown.push({
+        name: manualAdjustment.note?.trim()
+          ? `Manual: ${manualAdjustment.note.trim()}`.slice(0, 80)
+          : 'Manual deduction adjustment',
+        type: 'DEDUCTION',
+        amount,
+      });
     }
 
     const allowances =
@@ -906,13 +1046,21 @@ export class PayrollService {
       earnedOtherAllowances +
       earnedCustomEarnings;
     const grossEarned = parseFloat(
-      (earnedFixed + overtimePay + totalNightShiftAllowance + totalArrearsPay).toFixed(2),
+      (
+        earnedFixed +
+        manualExtraEarnings +
+        overtimePay +
+        totalNightShiftAllowance +
+        totalArrearsPay
+      ).toFixed(2),
     );
 
     // Wages actually payable after loss-of-pay — statutory wages (EPF/ESI/PT)
     // are levied on the month's EARNED salary, not the contracted gross.
+    // LOP deduction applies ONLY to prorated fixed salary (never subtract
+    // one-off manualExtraEarnings from LOP!).
     const lopDeduction = parseFloat(
-      Math.max(0, grossEarnings - grossEarned).toFixed(2),
+      Math.max(0, grossEarnings - (grossEarned - manualExtraEarnings)).toFixed(2),
     );
     const payableGross = grossEarned;
 
@@ -947,7 +1095,11 @@ export class PayrollService {
     //   capped ₹1,250; ESI (gross earned ≤ ₹21,000) EE = ceil(0.75%),
     //   ER = ceil(3.25%).
     // ================================================================
-    const pfEnrolled = (structure.pfContribution || 0) > 0;
+    // Enroll employee in EPF if EITHER employer pfContribution OR employeePf
+    // is configured (Salary Sheet / bulk import edits employeePf directly).
+    const pfEnrolled =
+      (structure.pfContribution || 0) > 0 ||
+      ((structure as any).employeePf || 0) > 0;
     const pfShares = computeEpfoShares({
       earnedBasic,
       earnedDa,
@@ -1482,7 +1634,12 @@ export class PayrollService {
     year: number,
   ): Promise<string> {
     const records = await this.prisma.payrollRecord.findMany({
-      where: { companyId, month, year },
+      where: {
+        companyId,
+        month,
+        year,
+        status: { in: ['APPROVED', 'PAID'] },
+      },
       include: {
         employee: {
           select: {
@@ -1501,7 +1658,7 @@ export class PayrollService {
 
     if (records.length === 0) {
       throw new NotFoundException(
-        `No payroll records found for ${month}/${year}.`,
+        `No APPROVED or PAID payroll records found for ${month}/${year}. Approve payroll first before generating Bank Advice.`,
       );
     }
 
@@ -1514,16 +1671,21 @@ export class PayrollService {
       'PAN Number',
       'Net Pay (INR)',
       'Status',
+      'Payment Mode',
+      'UTR / Reference',
+      'Paid Date',
+      'Source Bank Account',
       'Payment Narration',
     ];
 
     const escapeCsv = (val: string | null | undefined): string => {
       if (val === null || val === undefined) return '""';
-      const str = String(val).replace(/"/g, '""');
-      return `"${str}"`;
+      let str = String(val);
+      if (/^[=+\-@\t\r]/.test(str)) str = `'${str}`;
+      return `"${str.replace(/"/g, '""')}"`;
     };
 
-    const rows = records.map((r) => {
+    const rows = records.map((r: any) => {
       const emp = r.employee;
       const bankName = decrypt(emp.bankName) || 'N/A';
       const accountNumber = decrypt(emp.accountNumber) || 'N/A';
@@ -1531,6 +1693,11 @@ export class PayrollService {
       const pan = decrypt(emp.panNumber) || 'N/A';
       const name = `${emp.firstName} ${emp.lastName}`.trim();
       const narration = `Salary for ${String(month).padStart(2, '0')}/${year}`;
+      const paidDateStr = r.paidDate
+        ? new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(
+            new Date(r.paidDate),
+          )
+        : '';
 
       return [
         escapeCsv(emp.employeeCode || 'N/A'),
@@ -1541,6 +1708,12 @@ export class PayrollService {
         escapeCsv(pan),
         r.netSalary.toFixed(2),
         escapeCsv(r.status),
+        escapeCsv(r.paymentMode || 'NEFT'),
+        escapeCsv(r.paymentRef || ''),
+        escapeCsv(paidDateStr),
+        escapeCsv(
+          [r.paymentBankName, r.paymentBankAccount].filter(Boolean).join(' '),
+        ),
         escapeCsv(narration),
       ].join(',');
     });
@@ -1859,7 +2032,29 @@ export class PayrollService {
         company: {
           select: {
             name: true,
-            settings: { select: { payslipHeaderUrl: true } },
+            settings: {
+              select: {
+                payslipHeaderUrl: true,
+                payslipLogo: true,
+                companyLogo: true,
+                officeAddress: true,
+                city: true,
+                state: true,
+                zipCode: true,
+                taxId: true,
+                currency: true,
+                payslipTemplate: true,
+                payslipAddressMode: true,
+                payslipShowBankDetails: true,
+                payslipShowSignature: true,
+                payslipSignatoryName: true,
+                payslipSignatoryDesignation: true,
+                payslipSignatureUrl: true,
+                payslipSecondarySignatoryName: true,
+                payslipSecondarySignatoryDesignation: true,
+                payslipSecondarySignatureUrl: true,
+              },
+            },
           },
         },
         employee: {
@@ -1867,14 +2062,70 @@ export class PayrollService {
             firstName: true,
             lastName: true,
             employeeCode: true,
-            department: true,
+            joiningDate: true,
+            bankName: true,
+            accountNumber: true,
+            ifscCode: true,
+            panNumber: true,
+            uanNumber: true,
+            esicIpNumber: true,
+            designation: { select: { name: true } },
+            branch: {
+              select: {
+                id: true,
+                name: true,
+                address: true,
+                city: true,
+                state: true,
+                payslipTemplate: true,
+                payslipAddressMode: true,
+                payslipSignatoryName: true,
+                payslipSignatoryDesignation: true,
+                payslipSignatureUrl: true,
+              },
+            },
+            department: {
+              select: {
+                name: true,
+                branch: {
+                  select: {
+                    id: true,
+                    name: true,
+                    address: true,
+                    city: true,
+                    state: true,
+                    payslipTemplate: true,
+                    payslipAddressMode: true,
+                    payslipSignatoryName: true,
+                    payslipSignatoryDesignation: true,
+                    payslipSignatureUrl: true,
+                  },
+                },
+              },
+            },
           },
         },
       },
       orderBy: { netSalary: 'desc' },
     });
 
-    return this.attachPayslipLetterheadUrls(records);
+    const decryptedRecords = records.map((r: any) => ({
+      ...r,
+      employee: r.employee
+        ? {
+            ...r.employee,
+            bankName: r.employee.bankName ? decrypt(r.employee.bankName) : null,
+            accountNumber: r.employee.accountNumber
+              ? decrypt(r.employee.accountNumber)
+              : null,
+            ifscCode: r.employee.ifscCode ? decrypt(r.employee.ifscCode) : null,
+            panNumber: r.employee.panNumber ? decrypt(r.employee.panNumber) : null,
+            uanNumber: r.employee.uanNumber ? decrypt(r.employee.uanNumber) : null,
+          }
+        : r.employee,
+    }));
+
+    return this.attachPayslipLetterheadUrls(decryptedRecords);
   }
 
   // ==========================================
@@ -2149,6 +2400,7 @@ export class PayrollService {
       create: {
         ...payload,
         employeeId,
+        companyId,
       },
     });
 
@@ -2477,13 +2729,32 @@ export class PayrollService {
         company: {
           select: {
             name: true,
-            settings: { select: { payslipHeaderUrl: true } },
+            settings: {
+              select: {
+                payslipHeaderUrl: true,
+                payslipLogo: true,
+                companyLogo: true,
+                officeAddress: true,
+                city: true,
+                state: true,
+                zipCode: true,
+                taxId: true,
+                currency: true,
+                payslipTemplate: true,
+                payslipAddressMode: true,
+                payslipShowBankDetails: true,
+                payslipShowSignature: true,
+                payslipSignatoryName: true,
+                payslipSignatoryDesignation: true,
+                payslipSignatureUrl: true,
+                payslipSecondarySignatoryName: true,
+                payslipSecondarySignatoryDesignation: true,
+                payslipSecondarySignatureUrl: true,
+              },
+            },
           },
         },
         employee: {
-          // v3.37.0 — payslip fields: designation/UAN/PF no longer fall back
-          // to hardcoded placeholders; the salary structure feeds the PDF's
-          // employer-contribution rows.
           select: {
             firstName: true,
             lastName: true,
@@ -2491,7 +2762,45 @@ export class PayrollService {
             designation: { select: { name: true } },
             uanNumber: true,
             pfAccountNumber: true,
+            esicIpNumber: true,
+            panNumber: true,
+            bankName: true,
+            accountNumber: true,
+            ifscCode: true,
             joiningDate: true,
+            branch: {
+              select: {
+                id: true,
+                name: true,
+                address: true,
+                city: true,
+                state: true,
+                payslipTemplate: true,
+                payslipAddressMode: true,
+                payslipSignatoryName: true,
+                payslipSignatoryDesignation: true,
+                payslipSignatureUrl: true,
+              },
+            },
+            department: {
+              select: {
+                name: true,
+                branch: {
+                  select: {
+                    id: true,
+                    name: true,
+                    address: true,
+                    city: true,
+                    state: true,
+                    payslipTemplate: true,
+                    payslipAddressMode: true,
+                    payslipSignatoryName: true,
+                    payslipSignatoryDesignation: true,
+                    payslipSignatureUrl: true,
+                  },
+                },
+              },
+            },
             salaryStructure: {
               select: {
                 basicSalary: true,
@@ -2510,7 +2819,29 @@ export class PayrollService {
       orderBy: [{ year: 'desc' }, { month: 'desc' }],
     });
 
-    return this.attachPayslipLetterheadUrls(records);
+    // Decrypt bank/statutory fields on the employee's own payslips so the PDF
+    // displays the real disbursement bank instead of "Bank: —".
+    const decryptedRecords = records.map((r: any) => ({
+      ...r,
+      employee: r.employee
+        ? {
+            ...r.employee,
+            bankName: r.employee.bankName ? decrypt(r.employee.bankName) : null,
+            accountNumber: r.employee.accountNumber
+              ? decrypt(r.employee.accountNumber)
+              : null,
+            ifscCode: r.employee.ifscCode ? decrypt(r.employee.ifscCode) : null,
+            uanNumber: r.employee.uanNumber
+              ? decrypt(r.employee.uanNumber)
+              : null,
+            pfAccountNumber: r.employee.pfAccountNumber
+              ? decrypt(r.employee.pfAccountNumber)
+              : null,
+          }
+        : r.employee,
+    }));
+
+    return this.attachPayslipLetterheadUrls(decryptedRecords);
   }
 
   // ==========================================
@@ -2553,10 +2884,18 @@ export class PayrollService {
     status: string,
     role: string,
     actorId?: string,
+    paymentMeta?: {
+      paymentMode?: string;
+      paymentRef?: string;
+      paidDate?: string;
+      paymentBankName?: string;
+      paymentBankAccount?: string;
+      paymentRemarks?: string;
+    },
   ) {
-    if (!['SUPER_ADMIN', 'HR_HEAD', 'MANAGER', 'OWNER'].includes(role)) {
+    if (!['SUPER_ADMIN', 'HR_HEAD', 'MANAGER', 'OWNER', 'ACCOUNTANT'].includes(role)) {
       throw new ForbiddenException(
-        'You do not have permission to approve payroll.',
+        'You do not have permission to approve or settle payroll. Contact your Organization Owner or HR Head.',
       );
     }
 
@@ -2605,7 +2944,22 @@ export class PayrollService {
 
     const updated = await this.prisma.payrollRecord.update({
       where: { id: recordId },
-      data: { status },
+      data: {
+        status,
+        ...(status === 'PAID'
+          ? {
+              paymentMode: paymentMeta?.paymentMode || 'NEFT',
+              paymentRef: paymentMeta?.paymentRef || null,
+              paidDate: paymentMeta?.paidDate
+                ? new Date(paymentMeta.paidDate)
+                : new Date(),
+              paymentBankName: paymentMeta?.paymentBankName || null,
+              paymentBankAccount: paymentMeta?.paymentBankAccount || null,
+              paymentRemarks: paymentMeta?.paymentRemarks || null,
+              paidById: actorId || null,
+            }
+          : {}),
+      },
     });
 
     // v3.37.0 FIX — arrears settle on APPROVAL, not at draft generation:
@@ -2651,14 +3005,22 @@ export class PayrollService {
     status: string,
     role: string,
     actorId?: string,
+    paymentMeta?: {
+      paymentMode?: string;
+      paymentRef?: string;
+      paidDate?: string;
+      paymentBankName?: string;
+      paymentBankAccount?: string;
+      paymentRemarks?: string;
+    },
   ): Promise<{
     updated: number;
     status: string;
     skipped: { id: string; reason: string }[];
   }> {
-    if (!['SUPER_ADMIN', 'HR_HEAD', 'MANAGER', 'OWNER'].includes(role)) {
+    if (!['SUPER_ADMIN', 'HR_HEAD', 'MANAGER', 'OWNER', 'ACCOUNTANT'].includes(role)) {
       throw new ForbiddenException(
-        'You do not have permission to approve payroll.',
+        'You do not have permission to approve or settle payroll.',
       );
     }
 
@@ -2722,7 +3084,22 @@ export class PayrollService {
         }
         await tx.payrollRecord.update({
           where: { id },
-          data: { status },
+          data: {
+            status,
+            ...(status === 'PAID'
+              ? {
+                  paymentMode: paymentMeta?.paymentMode || 'NEFT',
+                  paymentRef: paymentMeta?.paymentRef || null,
+                  paidDate: paymentMeta?.paidDate
+                    ? new Date(paymentMeta.paidDate)
+                    : new Date(),
+                  paymentBankName: paymentMeta?.paymentBankName || null,
+                  paymentBankAccount: paymentMeta?.paymentBankAccount || null,
+                  paymentRemarks: paymentMeta?.paymentRemarks || null,
+                  paidById: actorId || null,
+                }
+              : {}),
+          },
         });
         // Bonus sync inside the SAME transaction: awards flip to PAID
         // atomically with the payroll record's status change.
@@ -2855,8 +3232,8 @@ export class PayrollService {
       select: { firstName: true, lastName: true, role: true },
     });
 
-    const payroll = await this.prisma.payrollRecord.findUnique({
-      where: { id: payrollId },
+    const payroll = await this.prisma.payrollRecord.findFirst({
+      where: { id: payrollId, companyId },
       select: {
         month: true,
         year: true,
@@ -4257,5 +4634,295 @@ export class PayrollService {
       employees,
       bonuses,
     };
+  }
+
+  // =========================================================================
+  // v3.47.0 — PHASE 2: Direct Record Edit, Recalculate & Bulk Importers
+  // =========================================================================
+
+  /** Edit a DRAFT or APPROVED payroll record directly and recompute netSalary. */
+  async updatePayrollRecord(
+    companyId: string,
+    recordId: string,
+    actorId: string,
+    body: {
+      basicPay?: number;
+      allowances?: number;
+      deductions?: number;
+      unpaidLeaves?: number;
+      lateDeduction?: number;
+      bonusAmount?: number;
+      paymentMode?: string;
+      paymentRef?: string;
+      paidDate?: string;
+      paymentBankName?: string;
+      paymentBankAccount?: string;
+      paymentRemarks?: string;
+    },
+  ) {
+    const existing = await this.prisma.payrollRecord.findFirst({
+      where: { id: recordId, companyId },
+    });
+    if (!existing) throw new NotFoundException('Payroll record not found.');
+    if (existing.status === 'PAID') {
+      throw new BadRequestException(
+        'Cannot edit a PAID payroll record for audit compliance. Void or adjust next month instead.',
+      );
+    }
+
+    const basicPay =
+      body.basicPay !== undefined ? Number(body.basicPay) : existing.basicPay;
+    const allowances =
+      body.allowances !== undefined
+        ? Number(body.allowances)
+        : existing.allowances;
+    const bonusAmount =
+      body.bonusAmount !== undefined
+        ? Number(body.bonusAmount)
+        : existing.bonusAmount;
+    const prevLateDed = (existing as any).lateDeduction ?? 0;
+    const nextLateDed =
+      body.lateDeduction !== undefined
+        ? Math.max(0, Number(body.lateDeduction))
+        : prevLateDed;
+    const baseDeductions =
+      body.deductions !== undefined
+        ? Number(body.deductions)
+        : existing.deductions + (nextLateDed - prevLateDed);
+    const unpaidLeaves =
+      body.unpaidLeaves !== undefined
+        ? Math.max(0, Number(body.unpaidLeaves))
+        : existing.unpaidLeaves;
+    const netSalary = Math.max(
+      0,
+      parseFloat(
+        (
+          basicPay +
+          allowances +
+          bonusAmount +
+          (existing.arrearsPay || 0) -
+          baseDeductions
+        ).toFixed(2),
+      ),
+    );
+
+    const updated = await this.prisma.payrollRecord.update({
+      where: { id: recordId },
+      data: {
+        basicPay,
+        allowances,
+        deductions: baseDeductions,
+        unpaidLeaves,
+        bonusAmount,
+        netSalary,
+        lateDeduction: nextLateDed,
+        ...(body.paymentMode !== undefined ? { paymentMode: body.paymentMode } : {}),
+        ...(body.paymentRef !== undefined ? { paymentRef: body.paymentRef } : {}),
+        ...(body.paidDate ? { paidDate: new Date(body.paidDate) } : {}),
+        ...(body.paymentBankName !== undefined
+          ? { paymentBankName: body.paymentBankName }
+          : {}),
+        ...(body.paymentBankAccount !== undefined
+          ? { paymentBankAccount: body.paymentBankAccount }
+          : {}),
+        ...(body.paymentRemarks !== undefined
+          ? { paymentRemarks: body.paymentRemarks }
+          : {}),
+      },
+    });
+
+    await this.auditService.logAction(
+      companyId,
+      actorId,
+      'UPDATE',
+      'PayrollRecord',
+      recordId,
+      { netSalary: existing.netSalary, deductions: existing.deductions },
+      { netSalary: updated.netSalary, deductions: updated.deductions, lateDeduction: nextLateDed },
+    );
+
+    return updated;
+  }
+
+  /** Recalculate a non-PAID payroll record cleanly from latest attendance & structure. */
+  async recalculatePayrollRecord(
+    companyId: string,
+    recordId: string,
+    actorId: string,
+  ) {
+    const existing = await this.prisma.payrollRecord.findFirst({
+      where: { id: recordId, companyId },
+    });
+    if (!existing) throw new NotFoundException('Payroll record not found.');
+    if (existing.status === 'PAID') {
+      throw new BadRequestException(
+        'PAID payroll records cannot be recalculated for audit compliance.',
+      );
+    }
+
+    await this.prisma.payrollRecord.delete({ where: { id: recordId } });
+    return this.generateMonthlyPayroll(
+      companyId,
+      existing.employeeId,
+      existing.month,
+      existing.year,
+      actorId,
+    );
+  }
+
+  /** Bulk import standalone salary structures by employeeCode or email. */
+  async importSalaryStructures(
+    companyId: string,
+    actorId: string,
+    rows: Array<Record<string, any>>,
+  ) {
+    if (!Array.isArray(rows) || rows.length === 0) {
+      throw new BadRequestException('Provide at least one salary structure row.');
+    }
+    let saved = 0;
+    const errors: Array<{ row: number; reason: string }> = [];
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i];
+      try {
+        const code = String(r.employeeCode || '').trim();
+        const email = String(r.email || '').trim().toLowerCase();
+        const emp = await this.prisma.employee.findFirst({
+          where: {
+            companyId,
+            OR: [
+              ...(code ? [{ employeeCode: code }] : []),
+              ...(email ? [{ email }] : []),
+            ],
+          },
+          select: { id: true },
+        });
+        if (!emp) {
+          errors.push({ row: i + 1, reason: `Employee not found (${code || email || 'missing identifier'})` });
+          continue;
+        }
+        await this.upsertSalaryStructure(
+          companyId,
+          emp.id,
+          {
+            basicSalary: Number(r.basicSalary) || 0,
+            dearnessAllowance: Number(r.dearnessAllowance) || 0,
+            hra: Number(r.hra) || 0,
+            conveyanceAllowance: Number(r.conveyanceAllowance) || 0,
+            medicalAllowance: Number(r.medicalAllowance) || 0,
+            specialAllowance: Number(r.specialAllowance) || 0,
+            otherAllowances: Number(r.otherAllowances) || 0,
+            employeePf: Number(r.employeePf) || 0,
+            pfContribution: Number(r.pfContribution ?? r.employeePf) || 0,
+            esicEmployee: Number(r.esicEmployee) || 0,
+            esicEmployer: Number(r.esicEmployer) || 0,
+            professionalTax: Number(r.professionalTax) || 0,
+            taxDeduction: Number(r.taxDeduction) || 0,
+            loanDeduction: Number(r.loanDeduction) || 0,
+          },
+          actorId,
+        );
+        saved++;
+      } catch (e: any) {
+        errors.push({ row: i + 1, reason: e?.message || 'Import failed' });
+      }
+    }
+    return { saved, failed: errors.length, errors };
+  }
+
+  /** Bulk import historical/old payroll records (marked PAID with optional payment meta). */
+  async importHistoricalPayrolls(
+    companyId: string,
+    actorId: string,
+    rows: Array<Record<string, any>>,
+  ) {
+    if (!Array.isArray(rows) || rows.length === 0) {
+      throw new BadRequestException('Provide at least one historical payroll row.');
+    }
+    let saved = 0;
+    const errors: Array<{ row: number; reason: string }> = [];
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i];
+      try {
+        const code = String(r.employeeCode || '').trim();
+        const email = String(r.email || '').trim().toLowerCase();
+        const month = Number(r.month);
+        const year = Number(r.year);
+        if (!month || month < 1 || month > 12 || !year || year < 2000) {
+          errors.push({ row: i + 1, reason: 'Invalid month (1-12) or year' });
+          continue;
+        }
+        const emp = await this.prisma.employee.findFirst({
+          where: {
+            companyId,
+            OR: [
+              ...(code ? [{ employeeCode: code }] : []),
+              ...(email ? [{ email }] : []),
+            ],
+          },
+          select: { id: true },
+        });
+        if (!emp) {
+          errors.push({ row: i + 1, reason: `Employee not found (${code || email || 'missing identifier'})` });
+          continue;
+        }
+        const basicPay = Number(r.basicPay) || 0;
+        const allowances = Number(r.allowances) || 0;
+        const deductions = Number(r.deductions) || 0;
+        const netSalary =
+          r.netSalary !== undefined ? Number(r.netSalary) : basicPay + allowances - deductions;
+        await this.prisma.payrollRecord.upsert({
+          where: {
+            employeeId_month_year: { employeeId: emp.id, month, year },
+          },
+          update: {
+            basicPay,
+            allowances,
+            deductions,
+            netSalary,
+            employeePf: Number(r.employeePf) || 0,
+            employerPf: Number(r.employerPf) || 0,
+            employeeEsi: Number(r.employeeEsi) || 0,
+            employerEsi: Number(r.employerEsi) || 0,
+            tdsDeduction: Number(r.tdsDeduction) || 0,
+            status: String(r.status || 'PAID').toUpperCase(),
+            paymentMode: r.paymentMode || 'NEFT',
+            paymentRef: r.paymentRef || null,
+            paidDate: r.paidDate ? new Date(r.paidDate) : null,
+            paymentBankName: r.paymentBankName || null,
+            paymentRemarks: r.paymentRemarks || 'Imported historical record',
+          },
+          create: {
+            companyId,
+            employeeId: emp.id,
+            month,
+            year,
+            totalWorkingDays: Number(r.totalWorkingDays) || 30,
+            presentDays: Number(r.presentDays) || 30,
+            unpaidLeaves: Number(r.unpaidLeaves) || 0,
+            basicPay,
+            allowances,
+            deductions,
+            netSalary,
+            employeePf: Number(r.employeePf) || 0,
+            employerPf: Number(r.employerPf) || 0,
+            employeeEsi: Number(r.employeeEsi) || 0,
+            employerEsi: Number(r.employerEsi) || 0,
+            tdsDeduction: Number(r.tdsDeduction) || 0,
+            status: String(r.status || 'PAID').toUpperCase(),
+            paymentMode: r.paymentMode || 'NEFT',
+            paymentRef: r.paymentRef || null,
+            paidDate: r.paidDate ? new Date(r.paidDate) : null,
+            paymentBankName: r.paymentBankName || null,
+            paymentRemarks: r.paymentRemarks || 'Imported historical record',
+            processedById: actorId,
+            processedDate: new Date(),
+          },
+        });
+        saved++;
+      } catch (e: any) {
+        errors.push({ row: i + 1, reason: e?.message || 'Import failed' });
+      }
+    }
+    return { saved, failed: errors.length, errors };
   }
 }

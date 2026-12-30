@@ -1,11 +1,13 @@
 import { Module } from '@nestjs/common';
-import { SearchController } from './search.controller';
-import { SearchService } from './search.service';
-import { PrismaModule } from '../prisma/prisma.module';
 
+/**
+ * SearchModule — placeholder module reserved for the unified global search
+ * surface (employees / leave / attendance / documents). Nothing inside the
+ * app references a search controller yet, so the module ships empty and any
+ * future search services can register here without touching app.module.
+ */
 @Module({
-  imports: [PrismaModule],
-  controllers: [SearchController],
-  providers: [SearchService],
+  providers: [],
+  exports: [],
 })
 export class SearchModule {}

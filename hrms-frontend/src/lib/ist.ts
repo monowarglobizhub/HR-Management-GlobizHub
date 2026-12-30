@@ -89,8 +89,21 @@ export function istLocalInput(value?: string | Date | null): string {
  * IST render shifts by 5:30 hours.
  */
 export function parseISTLocalInput(value: string): Date | null {
-  if (!value) return null;
-  const withOffset = /:\d{2}$/.test(value) ? `${value}+05:30` : `${value}:00+05:30`;
+  const trimmed = String(value || "").trim();
+  if (!trimmed) return null;
+  const hasOffset = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(trimmed);
+  if (hasOffset) {
+    const d = new Date(trimmed);
+    return isNaN(d.getTime()) ? null : d;
+  }
+  const withOffset = /:\d{2}$/.test(trimmed) ? `${trimmed}+05:30` : `${trimmed}:00+05:30`;
   const d = new Date(withOffset);
   return isNaN(d.getTime()) ? null : d;
+}
+
+/** Current month (1-12) and year in IST (never device-local timezone). */
+export function istMonthYear(date: Date = new Date()): { month: number; year: number } {
+  const key = istDayKey(date);
+  const [y, m] = key.split("-").map(Number);
+  return { year: y, month: m };
 }

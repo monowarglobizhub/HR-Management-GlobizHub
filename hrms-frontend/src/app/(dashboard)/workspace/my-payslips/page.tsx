@@ -85,6 +85,21 @@ export default function EmployeePayslipPage() {
       // v3.9.8 branding: prefer the (signed) payload logo, else the settings one
       const logoDataUrl =
         (await loadLogoDataUrl(payslip.company?.settings?.payslipLogo || payslip.company?.settings?.companyLogo)) ?? branding.logoDataUrl;
+      const cSettings = payslip.company?.settings || {};
+      const empBranch = emp.branch || emp.department?.branch || {};
+      const hqAddress = [cSettings.officeAddress, cSettings.city, cSettings.state, cSettings.zipCode]
+        .filter(Boolean)
+        .join(", ") || branding.address;
+      const branchAddress = [empBranch.address, empBranch.city, empBranch.state]
+        .filter(Boolean)
+        .join(", ");
+      const primarySigUrl = empBranch.payslipSignatureUrl || cSettings.payslipSignatureUrl;
+      const [primarySigImg, secondarySigImg] = await Promise.all([
+        primarySigUrl ? loadLogoDataUrl(primarySigUrl) : Promise.resolve(null),
+        cSettings.payslipSecondarySignatureUrl
+          ? loadLogoDataUrl(cSettings.payslipSecondarySignatureUrl)
+          : Promise.resolve(null),
+      ]);
       const doc = await generatePayslipPdf({
         month: payslip.month,
         year: payslip.year,
@@ -92,22 +107,41 @@ export default function EmployeePayslipPage() {
         employeeCode: emp.employeeCode,
         designation: emp.designation?.name || emp.designation,
         department: emp.department?.name || emp.department,
-        branchName: emp.department?.branch?.name || bd.meta?.branchName,
+        branchName: empBranch.name || bd.meta?.branchName,
         joiningDate: emp.joiningDate,
         uanNumber: emp.uanNumber,
+        esicIpNumber: emp.esicIpNumber,
+        panNumber: emp.panNumber,
         bankName: emp.bankName,
         accountNumber: emp.accountNumber,
+        ifscCode: emp.ifscCode,
         totalWorkingDays: payslip.totalWorkingDays ?? bd.meta?.totalWorkingDays,
         presentDays: payslip.presentDays ?? bd.meta?.paidDays,
         paidDays: payslip.presentDays ?? bd.meta?.paidDays,
+        lopDays: payslip.unpaidLeaves ?? undefined,
         currency,
+        templateId: empBranch.payslipTemplate || cSettings.payslipTemplate || "classic-bank",
+        addressMode: empBranch.payslipAddressMode || cSettings.payslipAddressMode || "BRANCH",
+        showBankDetails: cSettings.payslipShowBankDetails,
+        showSignature: cSettings.payslipShowSignature !== false,
+        primarySignature: {
+          name: empBranch.payslipSignatoryName || cSettings.payslipSignatoryName,
+          designation: empBranch.payslipSignatoryDesignation || cSettings.payslipSignatoryDesignation,
+          imageDataUrl: primarySigImg,
+        },
+        secondarySignature: {
+          name: cSettings.payslipSecondarySignatoryName,
+          designation: cSettings.payslipSecondarySignatoryDesignation,
+          imageDataUrl: secondarySigImg,
+        },
+        paymentMode: payslip.paymentMode || undefined,
+        paymentRef: payslip.paymentRef || undefined,
         company: {
           name: bd.meta?.companyName || payslip.company?.name || branding.companyName,
-          address:
-            bd.meta?.companyAddress ||
-            payslip.company?.address ||
-            payslip.company?.settings?.officeAddress ||
-            branding.address,
+          address: hqAddress,
+          hqAddress,
+          branchAddress,
+          gstin: cSettings.taxId || undefined,
           logo: undefined,
           logoDataUrl,
           poweredBy: branding.poweredBy,
@@ -115,10 +149,19 @@ export default function EmployeePayslipPage() {
         earnings,
         deductions,
         employerContribs: {
-          epfEr: Number(emp.salaryStructure?.pfContribution ?? 0) || undefined,
-          eps: Number(emp.salaryStructure?.pfContribution ?? 0) ? Math.round(Number(emp.salaryStructure.pfContribution) * 8.33 / 12) : undefined,
-          edli: Number(emp.salaryStructure?.basicSalary ?? 0) ? Math.round(Math.min(Number(emp.salaryStructure.basicSalary), 25000) * 0.005) : undefined,
-          esicEr: Number(emp.salaryStructure) && Number(payslip.basicPay ?? 0) + Number(payslip.allowances ?? 0) <= 21000 ? Math.ceil((Number(payslip.basicPay ?? 0) + Number(payslip.allowances ?? 0)) * 0.0325) : undefined,
+          epfEr:
+            Number(bd.statutory?.employerPf ?? payslip.employerPf ?? emp.salaryStructure?.pfContribution ?? 0) ||
+            undefined,
+          eps: Number(bd.statutory?.employerEps ?? 0) || undefined,
+          edli:
+            Number(bd.statutory?.pfWages ?? payslip.pfWages ?? 0) > 0
+              ? Math.round(Math.min(Number(bd.statutory?.pfWages ?? payslip.pfWages), 15000) * 0.005)
+              : undefined,
+          esicEr:
+            Number(bd.statutory?.employerEsi ?? payslip.employerEsi ?? 0) ||
+            (emp.salaryStructure && Number(payslip.basicPay ?? 0) + Number(payslip.allowances ?? 0) <= 21000
+              ? Math.ceil((Number(payslip.basicPay ?? 0) + Number(payslip.allowances ?? 0)) * 0.0325)
+              : undefined),
         },
         grossEarnings: Number(payslip.grossEarnings ?? (Number(payslip.basicPay ?? 0) + Number(payslip.allowances ?? 0))),
         totalDeductions: Number(payslip.deductions ?? 0),

@@ -34,7 +34,9 @@ import {
   KeyRound,
   Copy,
   MessageCircle,
-  RefreshCw, Camera } from "lucide-react";
+  RefreshCw,
+  Landmark,
+  Camera } from "lucide-react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { useModulePermission } from "@/context/PermissionContext";
@@ -77,6 +79,14 @@ const employeeEditSchema = z.object({
   uanNumber: z.string().optional().nullable(),
   esicIpNumber: z.string().optional().nullable(),
   establishmentId: z.string().optional().nullable(),
+  // v3.43.0 — bank details (salary disbursement). Encrypted at rest; the
+  // backend only accepts writes from owner / HR / platform-admin / accountant.
+  bankName: z.string().optional().nullable(),
+  accountNumber: z.string().optional().nullable(),
+  ifscCode: z.string().optional().nullable(),
+  panNumber: z.string().optional().nullable(),
+  nationalId: z.string().optional().nullable(),
+  pfAccountNumber: z.string().optional().nullable(),
   isFieldStaff: z.boolean().optional(),
   // ---- Employment profile (v3.10.0) — the CEO's 20-point record ----
   dateOfBirth: z.string().optional().nullable(),
@@ -450,6 +460,12 @@ export default function EmployeeDetailsPage() {
       uanNumber: "",
       esicIpNumber: "",
       establishmentId: "none",
+      bankName: "",
+      accountNumber: "",
+      ifscCode: "",
+      panNumber: "",
+      nationalId: "",
+      pfAccountNumber: "",
       isFieldStaff: false,
       dateOfBirth: "",
       pastExperience: "",
@@ -482,6 +498,12 @@ export default function EmployeeDetailsPage() {
         uanNumber: employee.uanNumber || activeStatProfile?.epfoUan || "",
         esicIpNumber: activeStatProfile?.esicIpNumber || "",
         establishmentId: activeStatProfile?.establishmentId || "none",
+        bankName: employee.bankName || "",
+        accountNumber: employee.accountNumber || "",
+        ifscCode: employee.ifscCode || "",
+        panNumber: employee.panNumber || "",
+        nationalId: employee.nationalId || "",
+        pfAccountNumber: employee.pfAccountNumber || "",
         isFieldStaff: (employee as any).isFieldStaff ?? false,
         dateOfBirth: toDateInput(employee.dateOfBirth),
         pastExperience: employee.pastExperience || "",
@@ -556,6 +578,22 @@ export default function EmployeeDetailsPage() {
       ((meProfile as any).role === "HR_HEAD" &&
         (meProfile as any).id !== employeeId));
 
+  // v3.45.0 — bank details are encrypted PII: only owner / HR / platform-admin
+  // / accountant (primary role OR extraRoles) may view the full values and save them.
+  const canEditBank =
+    !!meProfile &&
+    (() => {
+      const roles = new Set<string>([
+        ...((meProfile as any).role ? [(meProfile as any).role] : []),
+        ...(Array.isArray((meProfile as any).extraRoles)
+          ? (meProfile as any).extraRoles
+          : []),
+      ]);
+      return ["OWNER", "SUPER_ADMIN", "HR_HEAD", "ACCOUNTANT"].some((r) =>
+        roles.has(r),
+      );
+    })();
+
   // Mutation: Update Employee Details
   const updateDetailsMutation = useMutation({
     mutationFn: async (values: EmployeeEditFormValues) => {
@@ -589,6 +627,25 @@ export default function EmployeeDetailsPage() {
         // v3.25.0 — send DOJ only when the viewer is allowed to change it
         joiningDate:
           canEditDOJ && values.joiningDate ? values.joiningDate : undefined,
+        // v3.43.0 — bank details: send ONLY when the viewer may edit them and
+        // a value actually changed — masked placeholders must never round-trip
+        // over the real encrypted values.
+        ...(canEditBank &&
+        (() => {
+          const prev = employee as any;
+          const bank: Record<string, string | null> = {
+            bankName: values.bankName?.trim() || null,
+            accountNumber: values.accountNumber?.trim() || null,
+            ifscCode: values.ifscCode?.trim().toUpperCase() || null,
+            panNumber: values.panNumber?.trim().toUpperCase() || null,
+            nationalId: values.nationalId?.trim() || null,
+            pfAccountNumber: values.pfAccountNumber?.trim() || null,
+          };
+          const changed = Object.entries(bank).some(
+            ([k, v]) => (prev[k] ?? "") !== (v ?? ""),
+          );
+          return changed ? bank : {};
+        })()),
       };
       return await employeesApi.update(employeeId, payload);
     },
@@ -870,8 +927,23 @@ export default function EmployeeDetailsPage() {
           <Link href={`/workspace/employees/${employeeId}/documents`}>
             <Button variant="outline" size="sm" className="gap-2 border-border shadow-sm cursor-pointer">
               <FileText className="h-4 w-4 text-primary" />
-              Employee Documents
+              Documents
               <ExternalLink className="h-3 w-3 opacity-60" />
+            </Button>
+          </Link>
+          <Link href="/workspace/attendance" title="View company attendance register">
+            <Button variant="outline" size="sm" className="gap-2 border-border shadow-sm cursor-pointer">
+              Attendance
+            </Button>
+          </Link>
+          <Link href="/workspace/leave/admin" title="View leave requests & balances">
+            <Button variant="outline" size="sm" className="gap-2 border-border shadow-sm cursor-pointer">
+              Leave
+            </Button>
+          </Link>
+          <Link href="/workspace/payroll/admin" title="View payroll & generate payslip">
+            <Button variant="outline" size="sm" className="gap-2 border-border shadow-sm cursor-pointer">
+              Payroll
             </Button>
           </Link>
           {employee.email ? (
@@ -1014,13 +1086,22 @@ export default function EmployeeDetailsPage() {
                 </div>
               )}
 
-              {/* UAN & ESIC Header Badges */}
+              {/* UAN & ESIC & Bank Header Badges */}
               <div className="flex items-center gap-2">
                 <span className="text-xs bg-indigo-50 text-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-300 px-2 py-0.5 rounded border border-indigo-200 text-[11px] font-mono">
                   UAN: {employee.uanNumber || employee.statutoryProfiles?.[0]?.epfoUan || "Not Added"}
                 </span>
                 <span className="text-xs bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300 px-2 py-0.5 rounded border border-emerald-200 text-[11px] font-mono">
                   ESIC: {employee.statutoryProfiles?.[0]?.esicIpNumber || "Not Added"}
+                </span>
+                <span className="text-xs bg-sky-50 text-sky-700 dark:bg-sky-950/40 dark:text-sky-300 px-2 py-0.5 rounded border border-sky-200 text-[11px] font-mono">
+                  {employee.bankName
+                    ? `${employee.bankName}${
+                        employee.accountNumber
+                          ? ` ••${String(employee.accountNumber).slice(-4)}`
+                          : ""
+                      }`
+                    : "Bank Not Added"}
                 </span>
               </div>
             </div>
@@ -1793,6 +1874,157 @@ export default function EmployeeDetailsPage() {
                       </FormItem>
                     )}
                   />
+                </CardContent>
+              </Card>
+
+              {/* SECTION: Bank Details (Salary Disbursement) — v3.43.0 */}
+              <Card className="border-border shadow-sm rounded-2xl">
+                <CardHeader className="border-b border-border bg-muted/20 pb-4">
+                  <div className="flex items-center gap-2">
+                    <Landmark className="h-5 w-5 text-sky-600" />
+                    <div>
+                      <CardTitle className="text-base font-bold text-foreground">Bank Details (Salary Disbursement)</CardTitle>
+                      <CardDescription className="text-xs">
+                        The account salary is credited to — printed on payslips and used for bank transfers. Encrypted at rest.
+                      </CardDescription>
+                    </div>
+                  </div>
+                </CardHeader>
+                <CardContent className="pt-6">
+                  {canEditBank ? (
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-5">
+                      <FormField
+                        control={form.control}
+                        name="bankName"
+                        render={({ field }) => (
+                          <FormItem>
+                            <FormLabel className="text-xs font-semibold text-foreground">Bank Name</FormLabel>
+                            <FormControl>
+                              <Input
+                                {...field}
+                                value={field.value ?? ""}
+                                maxLength={100}
+                                className="h-10 rounded-lg bg-card border-border"
+                                placeholder="e.g. HDFC Bank, State Bank of India"
+                              />
+                            </FormControl>
+                            <FormMessage />
+                          </FormItem>
+                        )}
+                      />
+
+                      <FormField
+                        control={form.control}
+                        name="accountNumber"
+                        render={({ field }) => (
+                          <FormItem>
+                            <FormLabel className="text-xs font-semibold text-foreground">Account Number</FormLabel>
+                            <FormControl>
+                              <Input
+                                {...field}
+                                value={field.value ?? ""}
+                                maxLength={50}
+                                className="h-10 rounded-lg bg-card border-border font-mono text-xs"
+                                placeholder="e.g. 50100234567890"
+                              />
+                            </FormControl>
+                            <FormMessage />
+                          </FormItem>
+                        )}
+                      />
+
+                      <FormField
+                        control={form.control}
+                        name="ifscCode"
+                        render={({ field }) => (
+                          <FormItem>
+                            <FormLabel className="text-xs font-semibold text-foreground">IFSC Code</FormLabel>
+                            <FormControl>
+                              <Input
+                                {...field}
+                                value={field.value ?? ""}
+                                maxLength={11}
+                                className="h-10 rounded-lg bg-card border-border font-mono text-xs uppercase"
+                                placeholder="e.g. HDFC0000123"
+                              />
+                            </FormControl>
+                            <FormMessage />
+                          </FormItem>
+                        )}
+                      />
+
+                      <FormField
+                        control={form.control}
+                        name="panNumber"
+                        render={({ field }) => (
+                          <FormItem>
+                            <FormLabel className="text-xs font-semibold text-foreground">PAN Number</FormLabel>
+                            <FormControl>
+                              <Input
+                                {...field}
+                                value={field.value ?? ""}
+                                maxLength={10}
+                                className="h-10 rounded-lg bg-card border-border font-mono text-xs uppercase"
+                                placeholder="e.g. ABCDE1234F"
+                              />
+                            </FormControl>
+                            <FormMessage />
+                          </FormItem>
+                        )}
+                      />
+
+                      <FormField
+                        control={form.control}
+                        name="nationalId"
+                        render={({ field }) => (
+                          <FormItem>
+                            <FormLabel className="text-xs font-semibold text-foreground">Aadhaar / National ID</FormLabel>
+                            <FormControl>
+                              <Input
+                                {...field}
+                                value={field.value ?? ""}
+                                maxLength={50}
+                                className="h-10 rounded-lg bg-card border-border font-mono text-xs"
+                                placeholder="12-digit Aadhaar (Optional)"
+                              />
+                            </FormControl>
+                            <FormMessage />
+                          </FormItem>
+                        )}
+                      />
+
+                      <FormField
+                        control={form.control}
+                        name="pfAccountNumber"
+                        render={({ field }) => (
+                          <FormItem>
+                            <FormLabel className="text-xs font-semibold text-foreground">PF Account Number</FormLabel>
+                            <FormControl>
+                              <Input
+                                {...field}
+                                value={field.value ?? ""}
+                                maxLength={30}
+                                className="h-10 rounded-lg bg-card border-border font-mono text-xs"
+                                placeholder="e.g. AA/AAA/0000000/000/0000000"
+                              />
+                            </FormControl>
+                            <FormMessage />
+                          </FormItem>
+                        )}
+                      />
+                    </div>
+                  ) : (
+                    <div className="rounded-xl border border-dashed border-border bg-muted/30 px-4 py-3 text-xs text-muted-foreground">
+                      Bank details are private (encrypted). Only the owner, HR and the accountant can view or edit them.
+                      {(employee as any).bankName
+                        ? ` On file: ${(employee as any).bankName}${
+                            (employee as any).accountNumber
+                              ? ` ••${String((employee as any).accountNumber).slice(-4)}`
+                              : ""
+                          }`
+                        : " No bank details recorded yet."}
+                    </div>
+                  )}
                 </CardContent>
               </Card>
 

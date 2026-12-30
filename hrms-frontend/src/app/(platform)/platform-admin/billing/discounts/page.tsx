@@ -88,6 +88,17 @@ export default function DiscountsPage() {
     }
   };
 
+  const handleToggleCoupon = async (c: Coupon) => {
+    try {
+      await platformApi.patch(`/platform/billing/coupons/${c.code}`, {
+        isActive: !c.isActive,
+      });
+      await fetchCoupons();
+    } catch (err: any) {
+      alert(err.response?.data?.message || "Failed to update coupon status");
+    }
+  };
+
   const handleDeleteCoupon = async (code: string) => {
     if (!confirm(`Are you sure you want to delete coupon "${code}"?`)) return;
     try {
@@ -167,15 +178,17 @@ export default function DiscountsPage() {
                     {c.code}
                   </span>
                   <div className="flex items-center gap-1.5">
-                    <span
-                      className={`text-[10px] font-semibold px-2 py-0.5 rounded-full border ${
+                    <button
+                      onClick={() => handleToggleCoupon(c)}
+                      className={`text-[10px] font-semibold px-2 py-0.5 rounded-full border cursor-pointer transition-colors ${
                         c.isActive
-                          ? "bg-status-green/15 text-status-green border-status-green/25"
-                          : "bg-muted text-muted-foreground border-border"
+                          ? "bg-status-green/15 text-status-green border-status-green/25 hover:bg-status-green/25"
+                          : "bg-muted text-muted-foreground border-border hover:bg-muted/80"
                       }`}
+                      title={c.isActive ? "Click to pause this promo code" : "Click to re-activate this promo code"}
                     >
-                      {c.isActive ? "Active" : "Disabled"}
-                    </span>
+                      {c.isActive ? "Active" : "Paused"}
+                    </button>
                     <button
                       onClick={() => handleDeleteCoupon(c.code)}
                       className="p-1 rounded text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition-colors"

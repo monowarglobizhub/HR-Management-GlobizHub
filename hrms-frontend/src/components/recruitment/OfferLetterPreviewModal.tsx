@@ -124,7 +124,9 @@ export function OfferLetterPreviewModal({
         </head>
         <body class="bg-white text-slate-900">
           <div style="padding: 10px 0;">
-            ${printContent.innerHTML}
+            ${printContent.innerHTML
+              .replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, "")
+              .replace(/\son[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, "")}
           </div>
         </body>
       </html>

@@ -144,8 +144,11 @@ export default function SubscriptionPlansPage() {
   const [monthlyPrice, setMonthlyPrice] = useState(0);
   const [annualPrice, setAnnualPrice] = useState(0);
   const [maxEmployees, setMaxEmployees] = useState(25);
+  const [maxBranches, setMaxBranches] = useState<string>("");
   const [maxStorageGb, setMaxStorageGb] = useState(5);
   const [trialDays, setTrialDays] = useState(14);
+  const [isPublic, setIsPublic] = useState(true);
+  const [isActive, setIsActive] = useState(true);
 
   const [deletingPlanId, setDeletingPlanId] = useState<string | null>(null);
 
@@ -306,8 +309,11 @@ export default function SubscriptionPlansPage() {
     setMonthlyPrice(Number(plan.monthlyPrice) || 0);
     setAnnualPrice(Number(plan.annualPrice) || 0);
     setMaxEmployees(plan.maxEmployees || 25);
+    setMaxBranches((plan as any).maxBranches != null ? String((plan as any).maxBranches) : "");
     setMaxStorageGb(plan.maxStorageGb || 5);
     setTrialDays(plan.trialDays || 14);
+    setIsPublic((plan as any).isPublic !== false);
+    setIsActive((plan as any).isActive !== false);
     setError(null);
   };
 
@@ -319,8 +325,11 @@ export default function SubscriptionPlansPage() {
     setMonthlyPrice(2999);
     setAnnualPrice(29990);
     setMaxEmployees(100);
+    setMaxBranches("");
     setMaxStorageGb(15);
     setTrialDays(14);
+    setIsPublic(true);
+    setIsActive(true);
     setError(null);
     setIsCreateModalOpen(true);
   };
@@ -331,27 +340,22 @@ export default function SubscriptionPlansPage() {
     setError(null);
 
     try {
+      const commonBody = {
+        name,
+        description,
+        monthlyPrice: Number(monthlyPrice),
+        annualPrice: Number(annualPrice),
+        maxEmployees: Number(maxEmployees),
+        maxBranches: maxBranches.trim() ? Number(maxBranches) : undefined,
+        maxStorageGb: Number(maxStorageGb),
+        trialDays: Number(trialDays),
+        isPublic,
+        isActive,
+      };
       if (editingPlan) {
-        await platformApi.put(`/platform/plans/${editingPlan.id}`, {
-          name,
-          description,
-          monthlyPrice: Number(monthlyPrice),
-          annualPrice: Number(annualPrice),
-          maxEmployees: Number(maxEmployees),
-          maxStorageGb: Number(maxStorageGb),
-          trialDays: Number(trialDays),
-        });
+        await platformApi.put(`/platform/plans/${editingPlan.id}`, commonBody);
       } else {
-        await platformApi.post("/platform/plans", {
-          name,
-          code,
-          description,
-          monthlyPrice: Number(monthlyPrice),
-          annualPrice: Number(annualPrice),
-          maxEmployees: Number(maxEmployees),
-          maxStorageGb: Number(maxStorageGb),
-          trialDays: Number(trialDays),
-        });
+        await platformApi.post("/platform/plans", { ...commonBody, code });
       }
 
       setEditingPlan(null);
@@ -882,7 +886,7 @@ export default function SubscriptionPlansPage() {
                 </div>
               </div>
 
-              <div className="grid grid-cols-3 gap-3">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                 <div>
                   <label className="block text-xs font-medium text-foreground mb-1">Max Employees *</label>
                   <input
@@ -891,6 +895,17 @@ export default function SubscriptionPlansPage() {
                     min={1}
                     value={maxEmployees}
                     onChange={(e) => setMaxEmployees(Number(e.target.value))}
+                    className="w-full px-3 py-2 bg-background border border-border rounded-xl text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-primary"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-foreground mb-1">Max Branches</label>
+                  <input
+                    type="number"
+                    min={1}
+                    placeholder="Unlimited"
+                    value={maxBranches}
+                    onChange={(e) => setMaxBranches(e.target.value)}
                     className="w-full px-3 py-2 bg-background border border-border rounded-xl text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-primary"
                   />
                 </div>
@@ -916,6 +931,26 @@ export default function SubscriptionPlansPage() {
                     className="w-full px-3 py-2 bg-background border border-border rounded-xl text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-primary"
                   />
                 </div>
+              </div>
+              <div className="flex flex-wrap gap-5 pt-1 text-xs">
+                <label className="flex items-center gap-2 cursor-pointer font-medium text-foreground">
+                  <input
+                    type="checkbox"
+                    checked={isPublic}
+                    onChange={(e) => setIsPublic(e.target.checked)}
+                    className="h-4 w-4"
+                  />
+                  Publicly listed on pricing page
+                </label>
+                <label className="flex items-center gap-2 cursor-pointer font-medium text-foreground">
+                  <input
+                    type="checkbox"
+                    checked={isActive}
+                    onChange={(e) => setIsActive(e.target.checked)}
+                    className="h-4 w-4"
+                  />
+                  Plan active (available for assignment)
+                </label>
               </div>
 
               <div className="flex items-center justify-end gap-2 pt-3 border-t border-border">

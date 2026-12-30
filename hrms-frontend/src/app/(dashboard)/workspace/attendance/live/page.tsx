@@ -1,5 +1,7 @@
 "use client";
 
+import Link from "next/link";
+
 // v3.26.0 — Live clock-in board: everyone's attendance for a day at a
 // glance — who is in right now, who left, who is late, on leave or absent.
 // Opened from the clock-in counter in the top navbar.
@@ -7,6 +9,7 @@
 import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import api from "@/lib/api";
+import { formatHM } from "@/lib/hours";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Users, Clock, UserCheck, UserX, Coffee, CalendarOff } from "lucide-react";
@@ -27,6 +30,8 @@ const STATUS_STYLES: Record<string, string> = {
   HALF_DAY: "bg-orange-100 text-orange-700 border-orange-200",
   ABSENT: "bg-rose-100 text-rose-600 border-rose-200",
   HOLIDAY: "bg-violet-100 text-violet-700 border-violet-200",
+  // v3.25.1 — weekly-off is a rest day, not an absence
+  WEEK_OFF: "bg-slate-100 text-slate-600 border-slate-200",
 };
 const STATUS_LABELS: Record<string, string> = {
   PRESENT: "Present",
@@ -35,6 +40,7 @@ const STATUS_LABELS: Record<string, string> = {
   HALF_DAY: "Half day",
   ABSENT: "Absent",
   HOLIDAY: "Holiday",
+  WEEK_OFF: "Week off",
 };
 
 function fmtTime(v: string | null): string {
@@ -51,6 +57,7 @@ export default function LiveAttendancePage() {
     queryKey: ["clockinCount", date],
     queryFn: async () => (await api.get("/attendance/clockin-count")).data,
     refetchInterval: 30_000,
+    refetchIntervalInBackground: false,
     retry: false,
   });
 
@@ -62,6 +69,7 @@ export default function LiveAttendancePage() {
       return (res.data?.records ?? (Array.isArray(res.data) ? res.data : [])) as any[];
     },
     refetchInterval: 30_000,
+    refetchIntervalInBackground: false,
     retry: false,
   });
 
@@ -175,7 +183,13 @@ export default function LiveAttendancePage() {
                           <div className="flex items-center gap-2">
                             {live && <span className="size-2 rounded-full bg-emerald-500 animate-pulse shrink-0" title="On the floor" />}
                             <div className="min-w-0">
-                              <p className="font-medium text-foreground truncate">{r.name}</p>
+                              <Link
+                                href={`/workspace/employees/${r.employeeId}`}
+                                className="font-medium text-foreground truncate hover:text-primary hover:underline block transition-colors"
+                                title={`Open ${r.name}'s profile`}
+                              >
+                                {r.name}
+                              </Link>
                               <p className="text-[11px] text-label-tertiary">{r.employeeCode} · {r.designation}</p>
                             </div>
                           </div>
@@ -192,13 +206,23 @@ export default function LiveAttendancePage() {
                         <td className="py-2.5 pr-3 min-w-[150px]">
                           <PunchLocation record={r} />
                         </td>
-                        <td className="py-2.5 pr-3 text-label-secondary">{r.workingHours ? Number(r.workingHours).toFixed(1) : "—"}</td>
+                        <td className="py-2.5 pr-3 text-label-secondary font-mono">{formatHM(r.workingHours)}</td>
                         <td className="py-2.5 pr-3">
-                          <span className={`inline-block rounded-full border px-2 py-0.5 text-[11px] font-semibold ${style}`}>
-                            {STATUS_LABELS[r.status] || r.status}
-                            {r.isLate && r.status !== "LATE" ? " · late" : ""}
-                            {r.isEarlyLeave ? " · early leave" : ""}
-                          </span>
+                          <div className="flex flex-wrap items-center gap-1">
+                            <span className={`inline-block rounded-full border px-2 py-0.5 text-[11px] font-semibold ${style}`}>
+                              {STATUS_LABELS[r.status] || r.status}
+                              {r.isLate && r.status !== "LATE" ? " · late" : ""}
+                              {r.isEarlyLeave ? " · early leave" : ""}
+                            </span>
+                            {r.verificationMethod === "AUTO_CLOCKOUT" && (
+                              <span className="inline-block rounded-full border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-700 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-300">
+                                Auto out
+                              </span>
+                            )}
+                            {r.status === "HOLIDAY" && r.holidayName && (
+                              <span className="text-[10px] text-muted-foreground">{r.holidayName}</span>
+                            )}
+                          </div>
                         </td>
                       </tr>
                     );

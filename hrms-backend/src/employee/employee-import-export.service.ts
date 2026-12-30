@@ -584,6 +584,21 @@ export class EmployeeImportExportService {
     if (filters?.joinedTo) filterBits.push(`Joined to ${filters.joinedTo}`);
 
     const doc = new PDFDocument({ size: 'A4', layout: 'landscape', margin: 28 });
+    // Register DejaVu Sans so the Indian Rupee sign (₹) renders cleanly (never Helvetica garbage)
+    let pdfReg = 'Helvetica';
+    let pdfBold = 'Helvetica-Bold';
+    try {
+      const fsMod = require('fs');
+      const pathMod = require('path');
+      const regPath = pathMod.join(process.cwd(), 'assets', 'fonts', 'DejaVuSans.ttf');
+      const boldPath = pathMod.join(process.cwd(), 'assets', 'fonts', 'DejaVuSans-Bold.ttf');
+      if (fsMod.existsSync(regPath) && fsMod.existsSync(boldPath)) {
+        doc.registerFont('GlobizHR', regPath);
+        doc.registerFont('GlobizHR-Bold', boldPath);
+        pdfReg = 'GlobizHR';
+        pdfBold = 'GlobizHR-Bold';
+      }
+    } catch { /* fallback to Helvetica if fonts missing */ }
     const chunks: Buffer[] = [];
     doc.on('data', (c: Buffer) => chunks.push(c));
     const done = new Promise<Buffer>((resolve) =>
@@ -591,12 +606,12 @@ export class EmployeeImportExportService {
     );
 
     doc
-      .font('Helvetica-Bold')
+      .font(pdfBold)
       .fontSize(13)
       .fillColor('#0f172a')
       .text('Employee Directory — Filtered Export', { continued: false });
     doc
-      .font('Helvetica')
+      .font(pdfReg)
       .fontSize(8)
       .fillColor('#64748b')
       .text(
@@ -611,7 +626,7 @@ export class EmployeeImportExportService {
       const y = doc.y;
       doc.rect(left, y, tableWidth, rowH).fill('#0f172a');
       let x = left;
-      doc.font('Helvetica-Bold').fontSize(7.5).fillColor('#ffffff');
+      doc.font(pdfBold).fontSize(7.5).fillColor('#ffffff');
       for (const c of cols) {
         doc.text(c.label, x + 3, y + 4, { width: c.width - 6, ellipsis: true });
         x += c.width;
@@ -621,7 +636,7 @@ export class EmployeeImportExportService {
     };
 
     drawHeader();
-    doc.font('Helvetica').fontSize(7.5);
+    doc.font(pdfReg).fontSize(7.5);
     rows.forEach((row, idx) => {
       if (doc.y + rowH > doc.page.height - 40) {
         doc.addPage({ size: 'A4', layout: 'landscape', margin: 28 });

@@ -9,6 +9,7 @@ import { EpfoCalculatorService } from '../epfo/epfo-calculator.service';
 import { EsicCalculatorService } from '../esic/esic-calculator.service';
 import { Decimal } from '@prisma/client/runtime/library';
 import { CalculateStatutoryDto } from '../dto/statutory-operations.dto';
+import { decrypt } from '../../../common/utils/encryption.util';
 
 @Injectable()
 export class StatutoryCalculatorService {
@@ -27,12 +28,13 @@ export class StatutoryCalculatorService {
       throw new NotFoundException('Establishment not found');
     }
 
-    // 1. Fetch payroll records for this month and year
+    // 1. Fetch finalized payroll records (never include DRAFT or CANCELLED)
     const payrollRecords = await this.prisma.payrollRecord.findMany({
       where: {
         companyId,
         month: dto.month,
         year: dto.year,
+        status: { in: ['APPROVED', 'PAID'] },
       },
       include: {
         employee: {
@@ -82,16 +84,20 @@ export class StatutoryCalculatorService {
         record.employee.statutoryProfiles?.find(
           (sp) => sp.establishmentId === dto.establishmentId,
         ) || record.employee.statutoryProfiles?.[0];
-      const basicPay = record.basicPay;
-      const grossSalary = record.basicPay + record.allowances;
-      // Earned DA from the payroll run snapshot — EPF wages = basic + DA
-      // earned per the customer Register of Wages (Form XXVII).
+      // Prefer EARNED wages & DA from the payroll breakdown snapshot
+      const bdEarnings = (record.breakdown as any)?.earnings || {};
+      const basicPay =
+        Number(bdEarnings.earnedBasic ?? record.basicPay) || record.basicPay;
+      const grossSalary =
+        Number(bdEarnings.grossEarned ?? record.basicPay + record.allowances) ||
+        record.basicPay + record.allowances;
       const breakdownDa =
-        Number((record.breakdown as any)?.earnings?.dearnessAllowance) || 0;
+        Number(bdEarnings.earnedDa ?? bdEarnings.dearnessAllowance) || 0;
 
       // --- EPFO Calculation ---
       if (dto.type === 'ALL' || dto.type === 'PF') {
-        const uan = profile?.epfoUan || record.employee.uanNumber;
+        const rawUan = profile?.epfoUan || record.employee.uanNumber;
+        const uan = rawUan ? decrypt(rawUan) || rawUan : null;
         if (uan) {
           const epfResult = this.epfoCalculator.calculateMember({
             uan,
@@ -190,19 +196,22 @@ export class StatutoryCalculatorService {
       ),
     );
 
-    // Create / Update Return entity for tracking
-    const returnType = dto.type === 'ALL' ? 'PF' : dto.type;
-    await this.prisma.statutoryReturn.create({
-      data: {
-        companyId,
-        establishmentId: dto.establishmentId,
-        month: monthDate,
-        type: returnType,
-        version: nextVersion,
-        filePath: '', // Populated upon file generation
-        status: 'CALCULATED',
-      },
-    });
+    // Create Return tracking rows for PF and/or ESI (both when type === 'ALL')
+    const returnTypes: string[] =
+      dto.type === 'ALL' ? ['PF', 'ESI'] : [dto.type];
+    for (const returnType of returnTypes) {
+      await this.prisma.statutoryReturn.create({
+        data: {
+          companyId,
+          establishmentId: dto.establishmentId,
+          month: monthDate,
+          type: returnType,
+          version: nextVersion,
+          filePath: '', // Populated upon file generation
+          status: 'CALCULATED',
+        },
+      });
+    }
 
     return {
       version: nextVersion,

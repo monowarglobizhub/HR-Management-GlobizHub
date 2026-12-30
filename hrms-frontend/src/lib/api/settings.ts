@@ -65,6 +65,11 @@ export interface CompanySettings {
   breakAllowanceWeeklyMinutes?: number | null;
   breakAllowanceMonthlyMinutes?: number | null;
   breakEnforcement?: "WARN" | "BLOCK";
+  // v3.44.0 — break movement geofence + Face ID attendance
+  breakMovementEnabled?: boolean;
+  breakMovementRadiusMeters?: number;
+  faceIdEnabled?: boolean;
+  faceIdMaxDistance?: number;
 }
 
 export const settingsApi = {

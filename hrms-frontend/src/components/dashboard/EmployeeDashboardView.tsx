@@ -1,6 +1,7 @@
 "use client";
 
 import api, { API_BASE_URL } from "@/lib/api";
+import { formatHM } from "@/lib/hours";
 
 import { useQuery } from "@tanstack/react-query";
 import axios from "axios";
@@ -138,27 +139,27 @@ export function EmployeeDashboardView() {
       {/* TOP ROW: Welcome Banner & Quick Timer Widget */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         
-        {/* Welcome Card */}
-        <div className={`${showClockIn ? "lg:col-span-2" : "lg:col-span-3"} bg-gradient-to-r from-secondary to-primary rounded-3xl p-8 text-white flex flex-col justify-between shadow-sm relative overflow-hidden`}>
+        {/* Welcome Card — compact height balanced alongside Clock Widget */}
+        <div className={`${showClockIn ? "lg:col-span-2" : "lg:col-span-3"} bg-gradient-to-r from-secondary to-primary rounded-2xl p-5 sm:p-6 text-white flex flex-col justify-between shadow-sm relative overflow-hidden`}>
           <div className="relative z-10">
             <div className="flex items-center gap-2 flex-wrap">
-              <span className="bg-white/20 text-xs px-3 py-1 rounded-full font-medium">Employee Portal</span>
+              <span className="bg-white/20 text-[11px] px-2.5 py-0.5 rounded-full font-medium">Employee Portal</span>
               {(currentUser as any)?.department?.branch?.name && (
-                <span className="bg-white/20 text-xs px-3 py-1 rounded-full font-medium flex items-center gap-1">
+                <span className="bg-white/20 text-[11px] px-2.5 py-0.5 rounded-full font-medium flex items-center gap-1">
                   📍 {(currentUser as any).department.branch.name}
                 </span>
               )}
-              <span className="text-xs text-white/70 hidden sm:inline">
-                {new Date().toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "long", year: "numeric" })}
+              <span className="text-[11px] text-white/80 hidden sm:inline">
+                {new Date().toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", weekday: "long", day: "numeric", month: "long", year: "numeric" })}
               </span>
             </div>
 
             {/* ✅ Dynamic Greeting, Name and Organization */}
-            <h1 className="text-3xl font-bold mt-4 text-white">
+            <h1 className="text-2xl sm:text-[26px] font-bold mt-3 text-white leading-tight">
               {getGreeting()}, {currentUser?.firstName || 'Employee'}!
             </h1>
 
-            <p className="text-white/80 mt-2 max-w-md text-sm">
+            <p className="text-white/85 mt-1.5 max-w-lg text-xs sm:text-sm">
               You are working at{" "}
               <span className="font-semibold text-white">
                 {(currentUser as any)?.company?.name || (currentUser as any)?.companyName || "your organization"}
@@ -172,18 +173,18 @@ export function EmployeeDashboardView() {
               <span className="font-semibold text-white">{stats?.todayStatus === 'PENDING' ? 'not clocked in' : (stats?.todayStatus || 'being updated').toLowerCase().replace('_', ' ')}</span>.
             </p>
           </div>
-          <div className="mt-6 flex items-center space-x-4 relative z-10 flex-wrap gap-2">
-            <div className="bg-white/10 px-4 py-2 rounded-2xl backdrop-blur-sm">
-              <p className="text-xs text-primary/80">Monthly Attendance</p>
-              <p className="text-xl font-bold text-white">{stats?.attendancePercentage || 0}%</p>
+          <div className="mt-4 flex items-center relative z-10 flex-wrap gap-2.5">
+            <div className="bg-white/15 px-3.5 py-2 rounded-xl backdrop-blur-sm min-w-[110px]">
+              <p className="text-[11px] text-white/80">Monthly Attendance</p>
+              <p className="text-lg font-bold text-white leading-snug">{stats?.attendancePercentage || 0}%</p>
             </div>
-            <div className="bg-white/10 px-4 py-2 rounded-2xl backdrop-blur-sm">
-              <p className="text-xs text-primary/80">Hours Today</p>
-              <p className="text-xl font-bold text-white">{stats?.workingHours || 0} hrs</p>
+            <div className="bg-white/15 px-3.5 py-2 rounded-xl backdrop-blur-sm min-w-[100px]">
+              <p className="text-[11px] text-white/80">Hours Today</p>
+              <p className="text-lg font-bold text-white leading-snug">{formatHM(stats?.workingHours ?? 0)}</p>
             </div>
-            <div className="bg-white/10 px-4 py-2 rounded-2xl backdrop-blur-sm">
-              <p className="text-xs text-primary/80">Days Present</p>
-              <p className="text-xl font-bold text-white">{stats?.presentDays || 0}</p>
+            <div className="bg-white/15 px-3.5 py-2 rounded-xl backdrop-blur-sm min-w-[100px]">
+              <p className="text-[11px] text-white/80">Days Present</p>
+              <p className="text-lg font-bold text-white leading-snug">{stats?.presentDays || 0}</p>
             </div>
           </div>
         </div>

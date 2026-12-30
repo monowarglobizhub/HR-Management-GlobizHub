@@ -636,6 +636,7 @@ export class PlatformOrgService {
           action: 'ORG_SEATS_CHANGED',
           targetEntity: 'Company',
           targetId: id,
+          companyId: id,
           afterState: {
             previousSeats: currentSeats,
             newSeats: nextSeats,

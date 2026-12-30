@@ -48,6 +48,10 @@ export interface ParsedEmployeeRow {
   probationMonths?: string;
   uanNumber?: string;
   pfAccountNumber?: string;
+  bankName?: string;
+  accountNumber?: string;
+  ifscCode?: string;
+  panNumber?: string;
   gender?: string;
   warnings?: string[]; // client-side parse warnings (unrecognized dates, ...)
   isValid: boolean;
@@ -119,6 +123,11 @@ export interface ColumnMapping {
   probationMonths: string;
   uanNumber: string;
   pfAccountNumber: string;
+  // v3.43.0 — bank details (round-trip with the export template columns)
+  bankName: string;
+  accountNumber: string;
+  ifscCode: string;
+  panNumber: string;
   gender: string;
 }
 
@@ -164,6 +173,12 @@ export const SYSTEM_FIELDS: SystemFieldDef[] = [
   { key: "probationMonths", label: "Probation Months", required: false, aliases: ["probationmonths", "probation"] },
   { key: "uanNumber", label: "UAN Number", required: false, aliases: ["uan", "uannumber", "uanno"] },
   { key: "pfAccountNumber", label: "PF Account Number", required: false, aliases: ["pfnumber", "pfaccount", "pfaccountnumber"] },
+  // v3.43.0 — bank details columns (aliases cover the export template's
+  // "Bank A/C" / "IFSC" / "PAN" headers plus common variants)
+  { key: "bankName", label: "Bank Name", required: false, aliases: ["bankname", "bank", "bankdetails", "bankbranch", "salarybank"] },
+  { key: "accountNumber", label: "Bank A/C", required: false, aliases: ["bankac", "bankaccount", "accountnumber", "accountno", "acno", "bankaccountnumber", "salaryaccount", "bankacno"] },
+  { key: "ifscCode", label: "IFSC", required: false, aliases: ["ifsc", "ifsccode", "ifscno"] },
+  { key: "panNumber", label: "PAN", required: false, aliases: ["pan", "pannumber", "panno", "pancard", "pancardnumber"] },
   { key: "gender", label: "Gender", required: false, aliases: ["gender", "sex"] },
 ];
 
@@ -428,6 +443,10 @@ function buildRow(
   const probationMonths = mapCell(displayRow, mapping.probationMonths);
   const uanNumber = mapCell(displayRow, mapping.uanNumber);
   const pfAccountNumber = mapCell(displayRow, mapping.pfAccountNumber);
+  const bankName = mapCell(displayRow, mapping.bankName);
+  const accountNumber = mapCell(displayRow, mapping.accountNumber);
+  const ifscCode = mapCell(displayRow, mapping.ifscCode);
+  const panNumber = mapCell(displayRow, mapping.panNumber);
   const gender = mapCell(displayRow, mapping.gender);
 
   const warnings: string[] = [];
@@ -509,6 +528,10 @@ function buildRow(
     probationMonths,
     uanNumber,
     pfAccountNumber,
+    bankName,
+    accountNumber,
+    ifscCode,
+    panNumber,
     gender,
     warnings,
     isValid,
@@ -783,13 +806,21 @@ const SAMPLE_HEADERS = [
   "PF Employer (Monthly)",
   "Professional Tax (Monthly)",
   "TDS (Monthly)",
+  // v3.43.0 — bank details columns (encrypted at rest after import)
+  "Bank Name",
+  "Bank A/C",
+  "IFSC",
+  "PAN",
 ];
 
 // Row 2 demonstrates a DD-MM-YYYY date, row 3 an ambiguous slash date (read
-// day-first), row 4 the optional columns left blank.
+// day-first), row 4 the optional columns left blank. Every row is exactly
+// SAMPLE_HEADERS.length cells wide — a ragged row silently shifts values
+// onto the wrong headers.
 const SAMPLE_ROWS: string[][] = [
   [
     "EMP-001",
+    "Alexander Wright",
     "Alexander",
     "Wright",
     "alexander.wright@acmecorp.com",
@@ -811,9 +842,14 @@ const SAMPLE_ROWS: string[][] = [
     "2400",
     "208",
     "0",
+    "HDFC Bank",
+    "50100234567890",
+    "HDFC0000123",
+    "ABCDE1234F",
   ],
   [
     "EMP-002",
+    "Sophia Chen",
     "Sophia",
     "Chen",
     "sophia.chen@acmecorp.com",
@@ -835,9 +871,14 @@ const SAMPLE_ROWS: string[][] = [
     "",
     "",
     "",
+    "",
+    "",
+    "",
+    "",
   ],
   [
     "EMP-003",
+    "Marcus Vance",
     "Marcus",
     "Vance",
     "marcus.vance@acmecorp.com",
@@ -859,9 +900,14 @@ const SAMPLE_ROWS: string[][] = [
     "",
     "",
     "",
+    "",
+    "",
+    "",
+    "",
   ],
   [
     "EMP-004",
+    "Elena Rostova",
     "Elena",
     "Rostova",
     "elena.rostova@acmecorp.com",
@@ -883,9 +929,14 @@ const SAMPLE_ROWS: string[][] = [
     "",
     "",
     "",
+    "",
+    "",
+    "",
+    "",
   ],
   [
     "EMP-005",
+    "David Kim",
     "David",
     "Kim",
     "david.kim@acmecorp.com",
@@ -907,6 +958,10 @@ const SAMPLE_ROWS: string[][] = [
     "",
     "",
     "",
+    "",
+    "",
+    "",
+    "",
   ],
 ];
 
@@ -914,7 +969,13 @@ const SAMPLE_ROWS: string[][] = [
  * Downloads a sample Excel (.xlsx) template
  */
 export function downloadSampleExcelTemplate() {
-  const worksheet = XLSX.utils.aoa_to_sheet([SAMPLE_HEADERS, ...SAMPLE_ROWS]);
+  // Pad any ragged row to the header width so values can never drift
+  // onto the wrong column.
+  const width = SAMPLE_HEADERS.length;
+  const alignedRows = SAMPLE_ROWS.map((r) =>
+    r.length === width ? r : [...r, ...Array(Math.max(0, width - r.length)).fill("")],
+  );
+  const worksheet = XLSX.utils.aoa_to_sheet([SAMPLE_HEADERS, ...alignedRows]);
 
   // Set column widths
   worksheet["!cols"] = SAMPLE_HEADERS.map((header, i) => ({

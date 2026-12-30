@@ -1,116 +1,150 @@
+import { Logger } from '@nestjs/common';
+import type { PrismaService } from '../prisma/prisma.service';
+
 /**
- * v3.26.0 — Common Indian holiday source.
+ * indian-holidays — India public-holiday helpers used by the leave module
+ * (syncPublicHolidays) and the auth/onboarding flow (seedHolidaysForCompany).
  *
- * Primary source: the public Nager.Date API (https://date.nager.at, no key
- * required) — pulls the full-year public-holiday list for India, including
- * the festivals whose dates move every year.
+ * Sources:
+ *  1. Nager.Date public API (https://date.nager.at) — live yearly list for IN.
+ *  2. `coreIndianHolidays` — the fixed-date national days that always apply,
+ *     used as the offline fallback when the API is unreachable.
  *
- * Offline / fallback source: the fixed-date gazetted national holidays
- * (identical every calendar year) plus a couple of widely-observed
- * fixed-date days. Festival dates are intentionally NOT hardcoded — they
- * move with the lunar calendar and must come from the API.
- *
- * seedHolidaysForCompany() is idempotent: it skips dates that already exist
- * for the company's organisation-wide calendar (unique [companyId, date,
- * branchId]) and never touches existing rows — admins can edit anything
- * afterwards.
+ * Existing holiday rows are NEVER overwritten: admins can edit names/types
+ * afterwards and a re-sync must not destroy their changes.
  */
-import { PrismaService } from '../prisma/prisma.service';
 
-export interface CommonHoliday {
-  date: string; // YYYY-MM-DD
+export interface IndianHoliday {
   name: string;
-  type: 'NATIONAL' | 'REGIONAL' | 'COMPANY' | 'RESTRICTED' | 'CUSTOM';
+  date: Date;
+  type: string; // NATIONAL / REGIONAL / COMPANY / RESTRICTED / CUSTOM
 }
 
-/** Fixed-date Indian holidays — the same every year, safe offline. */
-export function coreIndianHolidays(year: number): CommonHoliday[] {
-  return [
-    { date: `${year}-01-01`, name: "New Year's Day", type: 'REGIONAL' },
-    { date: `${year}-01-26`, name: 'Republic Day', type: 'NATIONAL' },
-    { date: `${year}-05-01`, name: 'Labour Day', type: 'REGIONAL' },
-    { date: `${year}-08-15`, name: 'Independence Day', type: 'NATIONAL' },
-    { date: `${year}-10-02`, name: 'Gandhi Jayanti', type: 'NATIONAL' },
-    { date: `${year}-12-25`, name: 'Christmas', type: 'NATIONAL' },
-  ];
+const logger = new Logger('IndianHolidays');
+
+/** Fixed-date Indian national holidays (day-of-month + month, 1-indexed). */
+const CORE_FIXED: Array<{
+  name: string;
+  month: number;
+  day: number;
+  type: string;
+}> = [
+  { name: "New Year's Day", month: 1, day: 1, type: 'NATIONAL' },
+  { name: 'Republic Day', month: 1, day: 26, type: 'NATIONAL' },
+  { name: 'Independence Day', month: 8, day: 15, type: 'NATIONAL' },
+  { name: 'Gandhi Jayanti', month: 10, day: 2, type: 'NATIONAL' },
+  { name: 'Christmas', month: 12, day: 25, type: 'NATIONAL' },
+];
+
+/** Built-in core fixed-date national holidays for a year (offline fallback). */
+export function coreIndianHolidays(year: number): IndianHoliday[] {
+  return CORE_FIXED.map((h) => ({
+    name: h.name,
+    date: new Date(Date.UTC(year, h.month - 1, h.day, 0, 0, 0, 0)),
+    type: h.type,
+  }));
 }
 
-/** Full-year list from the public Nager.Date API (India). */
+/**
+ * Fetch the public-holiday list for India from the Nager.Date API.
+ * Returns null when the network call fails (caller falls back to core).
+ */
 export async function fetchNagerHolidays(
   year: number,
-): Promise<CommonHoliday[] | null> {
+): Promise<IndianHoliday[] | null> {
   try {
     const res = await fetch(
-      `https://date.nager.at/api/v3/PublicHolidays/${year}/IN`,
-      { signal: AbortSignal.timeout(8000) } as any,
+      `https://date.nager.at/api/v3/publicholidays/${year}/IN`,
+      { signal: AbortSignal.timeout(8000) },
     );
     if (!res.ok) return null;
-    const data: any = await res.json();
-    if (!Array.isArray(data) || data.length === 0) return null;
-    return data
-      .filter((d) => typeof d?.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d.date))
-      .map((d) => ({
-        date: d.date,
-        name: d.name || d.localName || 'Public holiday',
-        type: d.global === false ? ('REGIONAL' as const) : ('NATIONAL' as const),
-      }));
-  } catch {
+    const rows = (await res.json()) as Array<{
+      date: string;
+      name: string;
+      localName?: string;
+      types?: string[];
+    }>;
+    if (!Array.isArray(rows) || rows.length === 0) return null;
+    return rows.map((r) => {
+      const [y, m, d] = String(r.date).split('-').map(Number);
+      return {
+        // Prefer the local name when present — Indian employees recognise it.
+        name: r.localName || r.name,
+        date: new Date(Date.UTC(y, (m || 1) - 1, d || 1, 0, 0, 0, 0)),
+        type: (r.types || []).includes('public') ? 'NATIONAL' : 'REGIONAL',
+      };
+    });
+  } catch (err: any) {
+    logger.warn(
+      `Nager.Date holiday fetch failed (${err?.message}) — using core Indian holidays.`,
+    );
     return null;
   }
 }
 
-const pad = (n: number) => String(n).padStart(2, '0');
-const dayKey = (d: Date) =>
-  `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-
 /**
- * Merge a common-holiday list into the organisation-wide calendar without
- * ever overwriting existing (possibly edited) entries.
+ * Merge a holiday list into a company's calendar WITHOUT overwriting
+ * existing rows (admins may have edited them). Returns created/skipped
+ * counts for the API response.
  */
 export async function mergeHolidays(
   prisma: PrismaService,
   companyId: string,
-  list: CommonHoliday[],
-): Promise<{ added: number; skipped: number; requested: number }> {
-  const existing = await prisma.holiday.findMany({
-    where: { companyId, branchId: null },
-    select: { date: true },
-  });
-  const have = new Set(existing.map((h) => dayKey(new Date(h.date))));
-
-  let added = 0;
+  list: IndianHoliday[],
+  branchId: string | null = null,
+): Promise<{ created: number; skipped: number }> {
+  let created = 0;
   let skipped = 0;
   for (const h of list) {
-    if (have.has(h.date)) {
-      skipped++;
-      continue;
-    }
     try {
-      await prisma.holiday.create({
-        data: { companyId, branchId: null, name: h.name, date: new Date(h.date), type: h.type },
+      const existing = await prisma.holiday.findFirst({
+        where: {
+          companyId,
+          date: h.date,
+          branchId: branchId ?? null,
+        },
+        select: { id: true },
       });
-      added++;
+      if (existing) {
+        skipped++;
+        continue;
+      }
+      await prisma.holiday.create({
+        data: {
+          companyId,
+          name: h.name,
+          date: h.date,
+          type: h.type || 'NATIONAL',
+          branchId: branchId ?? null,
+        },
+      });
+      created++;
     } catch {
-      // unique-race or malformed date — skip this one, keep going
+      // Unique-race or transient failure — count as skipped, keep going.
       skipped++;
     }
   }
-  return { added, skipped, requested: list.length };
+  return { created, skipped };
 }
 
 /**
- * Seed the common Indian holiday list for a company's organisation-wide
- * calendar. Tries the public API for the full year first; falls back to the
- * built-in core list when offline. Returns what happened (used by the
- * settings sync button); safe to fire-and-forget.
+ * Seed the standard Indian holiday calendar for a company (used right after
+ * signup / company creation). Fire-and-forget friendly.
  */
 export async function seedHolidaysForCompany(
   prisma: PrismaService,
   companyId: string,
-  year: number = new Date().getFullYear(),
-): Promise<{ source: 'NAGER_API' | 'CORE_FALLBACK'; added: number; skipped: number; requested: number; year: number }> {
-  const api = await fetchNagerHolidays(year);
-  const list = api?.length ? api : coreIndianHolidays(year);
-  const result = await mergeHolidays(prisma, companyId, list);
-  return { source: api?.length ? 'NAGER_API' : 'CORE_FALLBACK', year, ...result };
+): Promise<void> {
+  try {
+    const years = [new Date().getFullYear(), new Date().getFullYear() + 1];
+    for (const year of years) {
+      const list =
+        (await fetchNagerHolidays(year)) || coreIndianHolidays(year);
+      await mergeHolidays(prisma, companyId, list);
+    }
+  } catch (err: any) {
+    logger.warn(
+      `Holiday seeding failed for company ${companyId}: ${err?.message}`,
+    );
+  }
 }

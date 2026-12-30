@@ -642,6 +642,21 @@ function SettingsPageInner() {
           ? parseInt(formData.breakAllowanceMonthlyMinutes, 10)
           : null,
       breakEnforcement: formData.breakEnforcement === "BLOCK" ? "BLOCK" : "WARN",
+      // v3.44.0 — break movement geofence + Face ID policy
+      breakMovementEnabled: formData.breakMovementEnabled !== false,
+      breakMovementRadiusMeters:
+        formData.breakMovementRadiusMeters !== undefined &&
+        formData.breakMovementRadiusMeters !== null &&
+        formData.breakMovementRadiusMeters !== ""
+          ? parseInt(formData.breakMovementRadiusMeters, 10)
+          : 50,
+      faceIdEnabled: formData.faceIdEnabled !== false,
+      faceIdMaxDistance:
+        formData.faceIdMaxDistance !== undefined &&
+        formData.faceIdMaxDistance !== null &&
+        formData.faceIdMaxDistance !== ""
+          ? parseFloat(formData.faceIdMaxDistance)
+          : 0.55,
       workingDays: Array.isArray(formData.workingDays)
         ? formData.workingDays.map((d: string) => d.toUpperCase())
         : undefined,
@@ -2731,6 +2746,107 @@ function SettingsPageInner() {
                   </label>
                 </div>
 
+                {/* v3.42.6 — auto clock-out at shift end */}
+                <div className="flex items-center space-x-2">
+                  <input
+                    type="checkbox"
+                    name="autoClockOutEnabled"
+                    checked={formData.autoClockOutEnabled !== false}
+                    onChange={handleChange}
+                    className="w-4 h-4 text-emerald-600"
+                  />
+                  <label className="text-sm font-medium">
+                    Auto clock-out at shift end (closes forgotten sessions after the grace window)
+                  </label>
+                </div>
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <div className="space-y-2">
+                    <label className="text-sm font-medium">
+                      Auto clock-out grace (minutes)
+                    </label>
+                    <Input
+                      type="number"
+                      min={0}
+                      name="autoClockOutGraceMinutes"
+                      value={formData.autoClockOutGraceMinutes ?? 60}
+                      onChange={handleChange}
+                      placeholder="60"
+                    />
+                  </div>
+                </div>
+
+                {/* v3.45.0 — Overall every-minute GPS & break movement geofence toggle */}
+                <div className="rounded-lg border border-emerald-200/70 bg-emerald-50/40 p-4 space-y-3 dark:border-emerald-900/40 dark:bg-emerald-950/20">
+                  <div className="flex items-start space-x-2">
+                    <input
+                      type="checkbox"
+                      name="breakMovementEnabled"
+                      checked={formData.breakMovementEnabled !== false}
+                      onChange={handleChange}
+                      className="mt-0.5 w-4 h-4 text-emerald-600"
+                    />
+                    <div className="space-y-0.5">
+                      <label className="text-sm font-medium">
+                        Every-minute GPS tracking &amp; break movement geofence (Company Default)
+                      </label>
+                      <p className="text-[11px] text-muted-foreground">
+                        Checks employee GPS every 60 seconds while clocked in. You can override this ON/OFF per branch in{" "}
+                        <a href="/workspace/settings/branches" className="text-primary underline">
+                          Branches settings
+                        </a>
+                        .
+                      </p>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                    <div className="space-y-2">
+                      <label className="text-sm font-medium">
+                        Movement radius (meters, default 50)
+                      </label>
+                      <Input
+                        type="number"
+                        min={0}
+                        name="breakMovementRadiusMeters"
+                        value={formData.breakMovementRadiusMeters ?? 50}
+                        onChange={handleChange}
+                        placeholder="50"
+                      />
+                      <p className="text-[11px] text-muted-foreground">
+                        Within this distance of the work location is fine; beyond it the app prompts to record a break (out &amp; in).
+                      </p>
+                    </div>
+                  </div>
+                </div>
+
+                {/* v3.45.0 — Face ID attendance (Coming Soon mode while under development) */}
+                <div className="rounded-lg border border-amber-200/80 bg-amber-50/50 p-4 dark:border-amber-900/50 dark:bg-amber-950/20">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="checkbox"
+                        checked={false}
+                        disabled
+                        className="h-4 w-4 opacity-50"
+                      />
+                      <label className="text-sm font-medium text-muted-foreground">
+                        Face ID attendance (biometric clock-in/out from device camera)
+                      </label>
+                    </div>
+                    <span className="inline-flex items-center rounded-full bg-amber-600 px-2.5 py-0.5 text-[11px] font-semibold text-white">
+                      Coming Soon
+                    </span>
+                  </div>
+                  <p className="mt-1.5 text-[11px] text-muted-foreground">
+                    Currently in active development &amp; testing. Once live, every employee
+                    (including staff who cannot type credentials) will be able to punch via the
+                    Face ID Kiosk — laying the foundation for our upcoming daily wages system.{" "}
+                    <a href="/workspace/attendance/face" className="text-primary underline">
+                      Preview page
+                    </a>
+                    .
+                  </p>
+                </div>
+
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                   <div className="space-y-2">
                     <label className="text-sm font-medium">
@@ -3049,6 +3165,61 @@ function SettingsPageInner() {
                   />
                   <p className="text-xs text-muted-foreground">Threshold required to qualify for HALF_DAY instead of ABSENT.</p>
                 </div>
+              </div>
+
+              {/* v3.25.1 — SIMPLE WORK SETUP: one-click weekly template.
+                  Sunday off + daily office times is the India default; the
+                  shift engine stays available as the "advanced" layer. */}
+              <div className="space-y-3 pt-4 border-t">
+                <div>
+                  <label className="text-sm font-medium">Simple Work Setup</label>
+                  <p className="text-xs text-muted-foreground mt-0.5">
+                    Pick the weekly-off day and daily work schedule — done. For
+                    per-team rotations and night shifts use{" "}
+                    <span className="font-semibold">Advanced shifts</span> below.
+                  </p>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                  {[
+                    { label: "Sunday off · 9:30–18:30", days: ["MONDAY","TUESDAY","WEDNESDAY","THURSDAY","FRIDAY","SATURDAY"], start: "09:30", end: "18:30" },
+                    { label: "Sunday off · 9:00–18:00", days: ["MONDAY","TUESDAY","WEDNESDAY","THURSDAY","FRIDAY","SATURDAY"], start: "09:00", end: "18:00" },
+                    { label: "Mon–Fri · 9:00–18:00", days: ["MONDAY","TUESDAY","WEDNESDAY","THURSDAY","FRIDAY"], start: "09:00", end: "18:00" },
+                    { label: "Mon–Fri · 9:30–18:30", days: ["MONDAY","TUESDAY","WEDNESDAY","THURSDAY","FRIDAY"], start: "09:30", end: "18:30" },
+                    { label: "All days · 9:00–18:00", days: ["MONDAY","TUESDAY","WEDNESDAY","THURSDAY","FRIDAY","SATURDAY","SUNDAY"], start: "09:00", end: "18:00" },
+                    { label: "Sunday off · 10:00–19:00", days: ["MONDAY","TUESDAY","WEDNESDAY","THURSDAY","FRIDAY","SATURDAY"], start: "10:00", end: "19:00" },
+                  ].map((preset) => {
+                    const active =
+                      preset.start === formData.officeStartTime &&
+                      preset.end === formData.officeEndTime &&
+                      JSON.stringify([...(formData.workingDays || [])].map((d: string) => d.toUpperCase()).sort()) ===
+                        JSON.stringify([...preset.days].sort());
+                    return (
+                      <button
+                        key={preset.label}
+                        type="button"
+                        onClick={() =>
+                          setFormData({
+                            ...formData,
+                            workingDays: preset.days,
+                            officeStartTime: preset.start,
+                            officeEndTime: preset.end,
+                          })
+                        }
+                        className={`text-xs rounded-lg border px-3 py-2 font-medium text-left transition-colors ${
+                          active
+                            ? "border-primary bg-primary/10 text-primary"
+                            : "border-input text-muted-foreground hover:bg-muted"
+                        }`}
+                      >
+                        {preset.label}
+                        {active ? " ✓" : ""}
+                      </button>
+                    );
+                  })}
+                </div>
+                <p className="text-[11px] text-muted-foreground">
+                  Presets fill the Working Days + office times below — review and press Save to apply.
+                </p>
               </div>
 
               <div className="space-y-3 pt-4 border-t">

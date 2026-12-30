@@ -1,5 +1,7 @@
 "use client";
 
+import Link from "next/link";
+
 /**
  * v3.40.3 — SALARY SHEET: an Excel-like grid of every employee's full
  * salary structure.
@@ -270,17 +272,25 @@ export default function SalarySheetPage() {
   async function saveRowsInternal(
     targets: SheetRow[],
   ): Promise<{ saved: number; failed: number; results: any[] }> {
-    const payload = targets.map((r) => ({
-      employeeId: r.id,
-      ...Object.fromEntries(
+    const payload = targets.map((r) => {
+      const nums = Object.fromEntries(
         NUMERIC_FIELDS.map(({ key }) => [
           key,
           parseFloat(r.values[key]) || 0,
         ]),
-      ),
-      // keep any existing custom components untouched
-      customComponents: r.salaryStructure?.customComponents ?? undefined,
-    }));
+      );
+      return {
+        employeeId: r.id,
+        ...nums,
+        // Mirror employeePf into pfContribution when pfContribution is unset so
+        // generateMonthlyPayroll always sees PF enrollment from Salary Sheet edits.
+        ...(nums.employeePf > 0 && !(r.salaryStructure?.pfContribution > 0)
+          ? { pfContribution: nums.employeePf }
+          : {}),
+        // keep any existing custom components untouched
+        customComponents: r.salaryStructure?.customComponents ?? undefined,
+      };
+    });
     const res = await payrollApi.saveSalarySheet(payload);
     if (res.failed > 0) {
       const firstErr = res.results?.find((x: any) => !x.ok)?.error;
@@ -298,17 +308,25 @@ export default function SalarySheetPage() {
       return;
     }
     setBulkSaving(true);
-    const dirtyIds = new Set(targets.map((t) => t.id));
     try {
-      // server caps 250 rows per call — chunk big sheets
+      // server caps 250 rows per call — chunk big sheets and track ONLY succeeded IDs
       let saved = 0;
+      const succeededIds = new Set<string>();
       for (let i = 0; i < targets.length; i += 250) {
-        const res = await saveRowsInternal(targets.slice(i, i + 250));
+        const chunk = targets.slice(i, i + 250);
+        const res = await saveRowsInternal(chunk);
         saved += res.saved;
+        if (Array.isArray(res.results)) {
+          res.results.forEach((x: any, idx: number) => {
+            if (x?.ok) succeededIds.add(x.employeeId || chunk[idx]?.id);
+          });
+        } else if (res.failed === 0) {
+          chunk.forEach((t) => succeededIds.add(t.id));
+        }
       }
       setRows((prev) =>
         prev.map((r) =>
-          dirtyIds.has(r.id)
+          succeededIds.has(r.id)
             ? { ...r, dirty: new Set(), savedTick: true, saving: false }
             : r,
         ),
@@ -449,7 +467,7 @@ export default function SalarySheetPage() {
             placeholder="Search name or code"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            className="h-8 w-52 pl-7 text-sm"
+            className="h-8 w-full sm:w-52 pl-7 text-sm"
           />
         </div>
         <select
@@ -564,24 +582,26 @@ export default function SalarySheetPage() {
                   }`}
                 >
                   <td className="sticky left-0 z-10 border-r bg-inherit px-3 py-1">
-                    <div
-                      className={`font-medium text-xs whitespace-nowrap ${
-                        isDirty ? "text-amber-900" : "text-slate-800"
+                    <Link
+                      href={`/workspace/employees/${r.id}`}
+                      className={`font-medium text-xs whitespace-nowrap hover:text-primary hover:underline block transition-colors ${
+                        isDirty ? "text-amber-700 dark:text-amber-300" : "text-foreground"
                       }`}
+                      title={`Open ${r.firstName} ${r.lastName}'s profile & bank details`}
                     >
                       {r.firstName} {r.lastName}
                       {r.savedTick ? (
                         <span className="ml-1 text-emerald-600">✓</span>
                       ) : null}
-                    </div>
-                    <div className="text-[10px] text-slate-400">
+                    </Link>
+                    <div className="text-[10px] text-muted-foreground">
                       {r.employeeCode || "—"} ·{" "}
                       {r.designation?.name || r.employmentStatus}
                     </div>
                   </td>
-                  <td className="border-r px-2 py-1 text-slate-600 whitespace-nowrap">
+                  <td className="border-r px-2 py-1 text-muted-foreground whitespace-nowrap">
                     <div className="text-[11px]">{r.department?.name || "—"}</div>
-                    <div className="text-[10px] text-slate-400">
+                    <div className="text-[10px] text-muted-foreground/80">
                       {r.branch?.name || "—"}
                     </div>
                   </td>

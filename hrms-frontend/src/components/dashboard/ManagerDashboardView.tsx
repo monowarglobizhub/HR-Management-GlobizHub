@@ -121,31 +121,29 @@ export function ManagerDashboardView() {
       <div className="grid grid-cols-1 gap-6">
         
         {/* Welcome Card */}
-        <div className="bg-gradient-to-r from-secondary to-primary rounded-3xl p-8 text-white flex flex-col justify-between shadow-md relative overflow-hidden border border-border">
-          <div className="absolute right-0 top-0 -mt-6 -mr-6 w-48 h-48 rounded-full bg-white/10 blur-2xl pointer-events-none" />
-          <div className="absolute left-1/3 bottom-0 -mb-10 w-64 h-64 rounded-full bg-primary/20 blur-3xl pointer-events-none" />
-          
-          <div className="relative z-10 flex flex-col md:flex-row md:items-center md:justify-between gap-6">
+        <div className="bg-gradient-to-r from-secondary to-primary rounded-2xl p-5 sm:p-6 text-white flex flex-col justify-between shadow-sm relative overflow-hidden border border-border">
+          <div className="absolute right-0 top-0 -mt-6 -mr-6 w-40 h-40 rounded-full bg-white/10 blur-2xl pointer-events-none" />
+          <div className="relative z-10 flex flex-col md:flex-row md:items-center md:justify-between gap-4">
             <div>
-              <span className="bg-white/20 text-xs px-3 py-1.5 rounded-full font-semibold uppercase tracking-wider backdrop-blur-sm">
+              <span className="bg-white/20 text-[11px] px-2.5 py-0.5 rounded-full font-semibold uppercase tracking-wider backdrop-blur-sm">
                 Manager Workspace
               </span>
               
-              <h1 className="text-3xl font-extrabold mt-4 tracking-tight text-white">
+              <h1 className="text-2xl sm:text-[26px] font-bold mt-2.5 tracking-tight text-white">
                 {getGreeting()}, {currentUser?.firstName || 'Manager'}!
               </h1>
               
-              <p className="text-white/80 mt-2 max-w-xl text-sm leading-relaxed">
-                Welcome back to your dashboard. You have active administrative control of your team. Review direct reports, manage pending leave approvals, and inspect schedules.
+              <p className="text-white/85 mt-1 max-w-xl text-xs sm:text-sm leading-relaxed">
+                Review direct reports, manage pending leave approvals, and inspect team schedules.
               </p>
             </div>
             
-            <div className="flex items-center space-x-4 shrink-0">
-              <div className="bg-white/10 px-5 py-3 rounded-2xl backdrop-blur-md border border-white/10 shadow-inner">
-                <p className="text-xs text-primary/80 font-medium">My Attendance</p>
-                <p className="text-2xl font-black text-white mt-0.5">{myStats?.attendancePercentage || 0}%</p>
+            <div className="flex items-center gap-2.5 shrink-0">
+              <div className="bg-white/15 px-4 py-2 rounded-xl backdrop-blur-md border border-white/10">
+                <p className="text-[11px] text-white/80 font-medium">My Attendance</p>
+                <p className="text-xl font-bold text-white mt-0.5">{myStats?.attendancePercentage || 0}%</p>
               </div>
-              <div className="bg-white/10 px-5 py-3 rounded-2xl backdrop-blur-md border border-white/10 shadow-inner">
+              <div className="bg-white/15 px-4 py-2 rounded-xl backdrop-blur-md border border-white/10">
                 <p className="text-xs text-primary/80 font-medium">Direct Reports</p>
                 <p className="text-2xl font-black text-white mt-0.5">{directReports.length} Team</p>
               </div>

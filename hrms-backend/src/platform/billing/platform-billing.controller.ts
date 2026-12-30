@@ -3,6 +3,7 @@ import {
   Get,
   Post,
   Put,
+  Patch,
   Delete,
   Body,
   Param,
@@ -86,15 +87,70 @@ export class PlatformBillingController {
   @PlatformRoles('SUPER_ADMIN', 'BILLING_ADMIN')
   async updateInvoiceStatus(
     @Param('id') id: string,
-    @Body('status') status: InvoiceStatus,
+    @Body() body: {
+      status: InvoiceStatus;
+      paymentMode?: string;
+      paidAt?: string;
+      bankName?: string;
+      utrNumber?: string;
+      notes?: string;
+    },
     @CurrentPlatformUser() user: any,
   ) {
     return this.billingService.updateInvoiceStatus(
       id,
-      status,
+      body.status,
       user.id,
       user.email,
+      body,
     );
+  }
+
+  /** v3.46.0 — Edit invoice details (amount, due date, notes, coupon, GST) */
+  @Patch('invoices/:id')
+  @UseGuards(PlatformAuthGuard, PlatformRolesGuard)
+  @PlatformRoles('SUPER_ADMIN', 'BILLING_ADMIN')
+  async updateInvoice(
+    @Param('id') id: string,
+    @Body()
+    body: {
+      amountDue?: number;
+      dueDate?: string;
+      notes?: string;
+      couponCode?: string | null;
+      status?: InvoiceStatus;
+      currency?: string;
+      buyerGstin?: string | null;
+      placeOfSupply?: string | null;
+      userCount?: number | null;
+      perUserPrice?: number | null;
+    },
+    @CurrentPlatformUser() user: any,
+  ) {
+    return this.billingService.updateInvoice(id, body, user.id, user.email);
+  }
+
+  /** v3.46.0 — Reissue a VOID / DRAFT / overdue invoice with fresh number & due date */
+  @Post('invoices/:id/reissue')
+  @UseGuards(PlatformAuthGuard, PlatformRolesGuard)
+  @PlatformRoles('SUPER_ADMIN', 'BILLING_ADMIN')
+  async reissueInvoice(
+    @Param('id') id: string,
+    @Body() body: { dueDate?: string; notes?: string },
+    @CurrentPlatformUser() user: any,
+  ) {
+    return this.billingService.reissueInvoice(id, body, user.id, user.email);
+  }
+
+  /** v3.46.0 — Delete an unpaid/draft/void invoice */
+  @Delete('invoices/:id')
+  @UseGuards(PlatformAuthGuard, PlatformRolesGuard)
+  @PlatformRoles('SUPER_ADMIN', 'BILLING_ADMIN')
+  async deleteInvoice(
+    @Param('id') id: string,
+    @CurrentPlatformUser() user: any,
+  ) {
+    return this.billingService.deleteInvoice(id, user.id, user.email);
   }
 
   // Payments Ledger
@@ -152,6 +208,25 @@ export class PlatformBillingController {
     },
   ) {
     return this.billingService.createCoupon(body);
+  }
+
+  @Patch('coupons/:code')
+  @UseGuards(PlatformAuthGuard, PlatformRolesGuard)
+  @PlatformRoles('SUPER_ADMIN', 'BILLING_ADMIN')
+  async updateCoupon(
+    @Param('code') code: string,
+    @Body()
+    body: {
+      name?: string;
+      discountType?: 'PERCENTAGE' | 'FIXED';
+      discountValue?: number;
+      validUntil?: string;
+      maxUsage?: number;
+      isActive?: boolean;
+    },
+    @CurrentPlatformUser() user: any,
+  ) {
+    return this.billingService.updateCoupon(code, body, user.id, user.email);
   }
 
   @Delete('coupons/:code')

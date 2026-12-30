@@ -8,18 +8,21 @@ import {
   Get,
   Patch,
   Put,
+  Delete,
   Param,
   Query,
   Res,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import type { Response } from 'express';
 import { AttendanceService } from './attendance.service';
 import { AttendanceReportXlsxService } from './attendance-report-xlsx.service';
+import { FaceAttendanceService } from './face-attendance.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuthGuard } from '../auth/auth.guard';
 import { PermissionsGuard } from '../auth/guards/permissions.guard';
 import { RequirePermissions } from '../auth/decorators/require-permissions.decorator';
-import { ClockInDto, ClockOutDto, StartBreakDto } from './dto/clock-in.dto';
+import { ClockInDto, ClockOutDto, StartBreakDto, EndBreakDto, FaceClockDto, FaceEnrollDto } from './dto/clock-in.dto';
 import { RequestCorrectionDto } from './dto/request-correction.dto';
 import { ReviewCorrectionDto } from './dto/review-correction.dto';
 import { QueryAttendanceRecordsDto } from './dto/query-attendance-records.dto';
@@ -40,6 +43,7 @@ export class AttendanceController {
   constructor(
     private readonly attendanceService: AttendanceService,
     private readonly attendanceReportXlsxService: AttendanceReportXlsxService,
+    private readonly faceAttendanceService: FaceAttendanceService,
     private readonly prisma: PrismaService,
   ) {}
 
@@ -83,12 +87,20 @@ export class AttendanceController {
       req.user.sub,
       req.user.companyId,
       dto?.note,
+      // v3.44.0 — device GPS at break start (movement geofence recording)
+      { latitude: dto?.latitude, longitude: dto?.longitude },
+      dto?.breakType,
     );
   }
 
   @Post('break-end')
-  async endBreak(@Request() req) {
-    return this.attendanceService.endBreak(req.user.sub, req.user.companyId);
+  async endBreak(@Request() req, @Body() dto: EndBreakDto) {
+    return this.attendanceService.endBreak(
+      req.user.sub,
+      req.user.companyId,
+      // v3.44.0 — device GPS at break end (return-to-work point)
+      { latitude: dto?.latitude, longitude: dto?.longitude },
+    );
   }
 
   @Get('my-history')
@@ -418,12 +430,20 @@ export class AttendanceController {
         ? now.getFullYear() - 1
         : now.getFullYear();
 
+    const viewer = await loadViewer(this.prisma, req.user.sub);
+    if (branchId) assertBranchAllowed(viewer, branchId);
+    const scopedBranchId =
+      branchId ||
+      (!['SUPER_ADMIN', 'OWNER', 'HR_HEAD'].includes(viewer?.role || '') &&
+      viewer?.branchAccess?.length === 1
+        ? viewer.branchAccess[0]
+        : undefined);
     const workbookBuffer =
       await this.attendanceReportXlsxService.generateAttendanceReportWorkbook(
         req.user.companyId,
         m,
         y,
-        branchId || undefined,
+        scopedBranchId,
         // v3.23.1 — per-employee selection from the register's bulk bar
         employeeIds
           ? employeeIds.split(',').map((s) => s.trim()).filter(Boolean)
@@ -453,6 +473,8 @@ export class AttendanceController {
     @Request() req,
     @Query() query: LateReportQueryDto,
   ) {
+    const viewer = await loadViewer(this.prisma, req.user.sub);
+    if (query.branchId) assertBranchAllowed(viewer, query.branchId);
     return this.attendanceService.getLateReport(
       req.user.companyId,
       query.month ? Number(query.month) : undefined,
@@ -468,16 +490,21 @@ export class AttendanceController {
     @Res() res: Response,
     @Query() query: LateReportQueryDto,
   ) {
+    const viewer = await loadViewer(this.prisma, req.user.sub);
+    if (query.branchId) assertBranchAllowed(viewer, query.branchId);
     const csv = await this.attendanceService.exportLateReportCsv(
       req.user.companyId,
       query.month ? Number(query.month) : undefined,
       query.year ? Number(query.year) : undefined,
       query.branchId || undefined,
     );
+    const stamp = query.year
+      ? `${query.year}${query.month ? `-${String(query.month).padStart(2, '0')}` : ''}`
+      : 'current-month';
     res.setHeader('Content-Type', 'text/csv; charset=utf-8');
     res.setHeader(
       'Content-Disposition',
-      `attachment; filename="late_report_${query.year || ''}${query.month ? `-${String(query.month).padStart(2, '0')}` : ''}.csv"`,
+      `attachment; filename="late_report_${stamp}.csv"`,
     );
     res.send(csv);
   }
@@ -490,6 +517,8 @@ export class AttendanceController {
     @Request() req,
     @Query() query: LateReportQueryDto,
   ) {
+    const viewer = await loadViewer(this.prisma, req.user.sub);
+    if (query.branchId) assertBranchAllowed(viewer, query.branchId);
     return this.attendanceService.getLateSummary(
       req.user.companyId,
       query.month ? Number(query.month) : undefined,
@@ -574,6 +603,116 @@ export class AttendanceController {
     return this.attendanceService.updateShiftReminderPreference(
       req.user.sub,
       dto.reminderMinutes,
+    );
+  }
+
+  // ==========================================
+  // v3.44.0 — BREAK & MOVEMENT REPORT (management)
+  // Every break with its recorded GPS: where it started, where the
+  // employee returned, duration and out-of-fence flags.
+  // ==========================================
+  @Get('breaks/report')
+  @RequirePermissions('attendance.manage')
+  async getBreakReport(
+    @Request() req,
+    @Query() query: LateReportQueryDto & { departmentId?: string; employeeId?: string },
+  ) {
+    return this.attendanceService.getBreakReport(req.user.companyId, {
+      month: query.month ? Number(query.month) : undefined,
+      year: query.year ? Number(query.year) : undefined,
+      branchId: query.branchId || undefined,
+      departmentId: query.departmentId || undefined,
+      employeeId: query.employeeId || undefined,
+    });
+  }
+
+  @Get('breaks/report/csv')
+  @RequirePermissions('attendance.manage')
+  async exportBreakReportCsv(
+    @Request() req,
+    @Res() res: Response,
+    @Query() query: LateReportQueryDto & { departmentId?: string; employeeId?: string },
+  ) {
+    const csv = await this.attendanceService.exportBreakReportCsv(
+      req.user.companyId,
+      {
+        month: query.month ? Number(query.month) : undefined,
+        year: query.year ? Number(query.year) : undefined,
+        branchId: query.branchId || undefined,
+        departmentId: query.departmentId || undefined,
+        employeeId: query.employeeId || undefined,
+      },
+    );
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="break_movement_report_${query.year || ''}${query.month ? `-${String(query.month).padStart(2, '0')}` : ''}.csv"`,
+    );
+    res.send(csv);
+  }
+
+  // ==========================================
+  // v3.44.0 — FACE ID / BIOMETRIC ATTENDANCE
+  // Enrollment (self or HR-assisted), status, admin roster and the kiosk
+  // face-clock endpoint. Geofence rules are unchanged — Face ID only
+  // replaces the "who" of the punch.
+  // ==========================================
+  // ==========================================
+  // v3.45.0 — Face ID is currently in COMING SOON mode while under active
+  // development. Set FACE_ID_ENABLED=true on the server when ready to launch.
+  // ==========================================
+  private assertFaceIdAvailable() {
+    if (process.env.FACE_ID_ENABLED !== 'true') {
+      throw new ServiceUnavailableException(
+        'Face ID attendance is coming soon. We are currently developing and testing this feature.',
+      );
+    }
+  }
+
+  @Post('face/enroll')
+  async faceEnroll(@Request() req, @Body() dto: FaceEnrollDto) {
+    this.assertFaceIdAvailable();
+    return this.faceAttendanceService.enroll(
+      req.user.companyId,
+      req.user.sub,
+      dto,
+    );
+  }
+
+  @Get('face/status')
+  async faceStatus(@Request() req) {
+    if (process.env.FACE_ID_ENABLED !== 'true') {
+      return { enabled: false, comingSoon: true, enrolled: false, samples: 0 };
+    }
+    return this.faceAttendanceService.status(
+      req.user.companyId,
+      req.user.sub,
+    );
+  }
+
+  @Delete('face/enroll')
+  async faceRemove(@Request() req) {
+    this.assertFaceIdAvailable();
+    return this.faceAttendanceService.remove(
+      req.user.companyId,
+      req.user.sub,
+    );
+  }
+
+  @Get('face/enrollments')
+  @RequirePermissions('attendance.manage')
+  async faceEnrollments(@Request() req) {
+    this.assertFaceIdAvailable();
+    return this.faceAttendanceService.listEnrollments(req.user.companyId);
+  }
+
+  @Post('face/clock')
+  async faceClock(@Request() req, @Ip() ip: string, @Body() dto: FaceClockDto) {
+    this.assertFaceIdAvailable();
+    return this.faceAttendanceService.clock(
+      req.user.companyId,
+      dto,
+      ip,
     );
   }
 }

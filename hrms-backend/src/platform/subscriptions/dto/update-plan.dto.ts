@@ -36,6 +36,11 @@ export class UpdatePlanDto {
   maxEmployees?: number;
 
   @IsOptional()
+  @IsInt()
+  @Min(1)
+  maxBranches?: number;
+
+  @IsOptional()
   @Type(() => Number)
   @IsInt()
   @Min(1)

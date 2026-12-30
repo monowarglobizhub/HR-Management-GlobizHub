@@ -39,9 +39,36 @@ export class PlatformAuthService {
       if (superAdminCount === 0) {
         const defaultEmail =
           process.env.PLATFORM_ADMIN_EMAIL || 'superadmin@globizhr.com';
-        const defaultPassword =
-          process.env.PLATFORM_ADMIN_PASSWORD || 'SuperAdmin@GlobizHR2026!';
-        const hashedPassword = await bcrypt.hash(defaultPassword, 10);
+        const envPassword = process.env.PLATFORM_ADMIN_PASSWORD;
+        if (!envPassword) {
+          if (process.env.NODE_ENV === 'production') {
+            throw new Error(
+              'SECURITY ERROR: PLATFORM_ADMIN_PASSWORD must be set in production before seeding the initial Super Admin.',
+            );
+          }
+          // Non-production: generate a one-time random password (never a hardcoded literal)
+          const crypto = await import('crypto');
+          const tempPass = crypto.randomBytes(12).toString('base64url');
+          const hashedPassword = await bcrypt.hash(tempPass, 10);
+          await this.prisma.platformUser.create({
+            data: {
+              email: defaultEmail.toLowerCase().trim(),
+              firstName: 'Platform',
+              lastName: 'Super Admin',
+              password: hashedPassword,
+              role: 'SUPER_ADMIN',
+              isActive: true,
+            },
+          });
+          await this.userHub
+            .syncForPlatformUser(defaultEmail)
+            .catch(() => {});
+          console.warn(
+            `[PlatformAuth] Seeded dev Super Admin (${defaultEmail}) with one-time password: ${tempPass}`,
+          );
+          return;
+        }
+        const hashedPassword = await bcrypt.hash(envPassword, 10);
 
         await this.prisma.platformUser.create({
           data: {

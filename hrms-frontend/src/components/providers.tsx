@@ -18,7 +18,15 @@ export default function Providers({ children }: { children: React.ReactNode }) {
             staleTime: 3 * 60 * 1000, // 3 minutes fresh cache
             gcTime: 10 * 60 * 1000, // 10 minutes cache retention
             refetchOnWindowFocus: false, // Prevents spamming backend on tab switches
-            retry: 1, // Avoid infinite retry loops on failure
+            retry: (failureCount, error: any) => {
+              // Never retry rate-limit (429) or client (4xx) errors — retrying
+              // 429s amplifies throttling bursts during peak loads.
+              const status = error?.response?.status ?? error?.status;
+              if (status === 429 || (status >= 400 && status < 500)) {
+                return false;
+              }
+              return failureCount < 1;
+            },
           },
         },
       })

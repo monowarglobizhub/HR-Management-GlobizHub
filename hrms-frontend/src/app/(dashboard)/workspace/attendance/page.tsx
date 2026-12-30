@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useSearchParams } from "next/navigation";
 import { attendanceApi, adminAttendanceApi } from "@/lib/api/attendance";
@@ -71,6 +71,7 @@ import { TableSkeleton } from "@/components/skeletons";
 import { EmptyState } from "@/components/ui/empty-state";
 import { useModulePermission } from "@/context/PermissionContext";
 import { useToast } from "@/components/ToastProvider";
+import { formatHM } from "@/lib/hours";
 import { FieldApprovalsCard } from "@/components/dashboard/FieldApprovalsCard";
 import { useViewMode } from "@/context/ViewModeContext";
 import { StatCard, StatusChip, SectionCard, statsGrid, DataTableShell, th, td, btn } from "@/components/ui/kit";
@@ -97,6 +98,19 @@ const getStatusBadge = (status: string) => {
       return (
         <Badge className="bg-blue-100 text-blue-800 dark:bg-blue-900/40 dark:text-blue-300 border-blue-200">
           On Leave
+        </Badge>
+      );
+    // v3.25.1 — holidays and weekly-offs are NOT absences
+    case "HOLIDAY":
+      return (
+        <Badge className="bg-violet-100 text-violet-800 dark:bg-violet-900/40 dark:text-violet-300 border-violet-200">
+          Holiday
+        </Badge>
+      );
+    case "WEEK_OFF":
+      return (
+        <Badge className="bg-slate-100 text-slate-700 dark:bg-slate-800/60 dark:text-slate-300 border-slate-200">
+          Week Off
         </Badge>
       );
     case "SHIFT_GIVEN":
@@ -129,6 +143,12 @@ const getVerificationBadge = (method?: string | null) => {
       return (
         <span className="inline-flex items-center text-[11px] font-medium text-blue-700 bg-blue-50 dark:bg-blue-950/40 dark:text-blue-400 px-2 py-0.5 rounded-full border border-blue-200">
           Office Wi-Fi
+        </span>
+      );
+    case "AUTO_CLOCKOUT":
+      return (
+        <span className="inline-flex items-center text-[11px] font-medium text-amber-700 bg-amber-50 dark:bg-amber-950/40 dark:text-amber-400 px-2 py-0.5 rounded-full border border-amber-200">
+          Auto out (shift end)
         </span>
       );
     case "MANUAL_CORRECTION":
@@ -201,30 +221,48 @@ export default function AttendanceHubPage() {
   const { toast } = useToast();
   const canEdit = useModulePermission("attendance", "edit");
   const canView = useModulePermission("attendance", "view");
-  const { user } = useViewMode();
+  const { user, activeRole, isViewAsUser } = useViewMode();
   const searchParams = useSearchParams();
 
-  // v3.31.0 — the Company Register / approvals desk is an ADMIN view. A
-  // plain employee's designation only carries the default `view` action for
-  // their own attendance, so role alone no longer opens the register:
-  // privileged = management role, or the designation explicitly grants the
-  // `edit` (manage) action, or branch-head duties.
-  const roleKey = String(user?.role || "");
-  const isManagementRole = ["HR_HEAD", "OWNER", "SUPER_ADMIN", "MANAGER"].includes(roleKey);
-  const isBranchHead = Boolean((user as any)?.isBranchHead);
-  const isPrivileged = isManagementRole || isBranchHead || canEdit;
+  // Strictly respect "User View" toggle & authoritative roles:
+  // Plain EMPLOYEEs NEVER see Company Register / Pending Approvals / exports
+  // (even if viewing My Attendance). Only management roles, branch heads, or
+  // users switched OFF User View with explicit admin attendance access do.
+  const roleKey = isViewAsUser ? "EMPLOYEE" : String(activeRole || user?.role || "");
+  const effectiveRoles = isViewAsUser
+    ? ["EMPLOYEE"]
+    : Array.from(
+        new Set([
+          ...(roleKey ? [roleKey] : []),
+          ...(Array.isArray((user as any)?.extraRoles) ? (user as any).extraRoles : []),
+          ...(Array.isArray((user as any)?.effectiveRoles) ? (user as any).effectiveRoles : []),
+        ]),
+      );
+  const isManagementRole = effectiveRoles.some((r) =>
+    ["HR_HEAD", "OWNER", "SUPER_ADMIN", "MANAGER"].includes(String(r)),
+  );
+  const isBranchHead = !isViewAsUser && Boolean((user as any)?.isBranchHead);
+  const isPrivileged = isManagementRole || isBranchHead;
 
   // FIELD / DEPUTATION APPROVALS: visible to HR Heads / Owners / Super Admins
   // and Managers (the backend scopes Managers to the department they head).
-  const canReviewFieldAttendance =
-    isPrivileged &&
-    (!user ||
-      ["HR_HEAD", "OWNER", "SUPER_ADMIN", "MANAGER"].includes(
-        String(user.role || "")
-      ));
+  const canReviewFieldAttendance = isPrivileged && isManagementRole;
 
-  // Tabs state
+  // Tabs state — sync to "register" once permissions resolve, AND reset back
+  // to "personal" immediately if the user switches to User View / lacks access.
   const [activeTab, setActiveTab] = useState(isPrivileged ? "register" : "personal");
+  const tabAutoSyncedRef = useRef(false);
+  useEffect(() => {
+    if (!isPrivileged && activeTab !== "personal") {
+      setActiveTab("personal");
+      tabAutoSyncedRef.current = false;
+      return;
+    }
+    if (isPrivileged && !tabAutoSyncedRef.current && !searchParams.get("tab")) {
+      tabAutoSyncedRef.current = true;
+      setActiveTab("register");
+    }
+  }, [isPrivileged, activeTab, searchParams]);
 
   // Company Register Filters
   const [selectedDate, setSelectedDate] = useState<string>(getTenantToday());
@@ -251,7 +289,7 @@ export default function AttendanceHubPage() {
   const [regularizeReason, setRegularizeReason] = useState("");
   // v3.40.5 — typed timing requests
   const [correctionType, setCorrectionType] = useState<
-    "CHECK_IN_OUT" | "LATE_ARRIVAL" | "EARLY_LEAVE" | "OUT_PERMISSION"
+    "CHECK_IN_OUT" | "LATE_ARRIVAL" | "EARLY_LEAVE" | "OUT_PERMISSION" | "HOLIDAY_WORK"
   >("CHECK_IN_OUT");
   const [permissionFrom, setPermissionFrom] = useState("14:00");
   const [permissionTo, setPermissionTo] = useState("16:00");
@@ -464,6 +502,9 @@ export default function AttendanceHubPage() {
       payload.type = "CHECK_IN_OUT";
       payload.requestedCheckIn = checkInIso;
       payload.requestedCheckOut = checkOutIso;
+    } else if (correctionType === "HOLIDAY_WORK") {
+      // v3.25.1 — work-on-holiday permission request: date + reason only.
+      payload.type = "HOLIDAY_WORK";
     } else if (correctionType === "LATE_ARRIVAL") {
       payload.type = "LATE_ARRIVAL";
       payload.requestedCheckIn = checkInIso;
@@ -1230,6 +1271,9 @@ export default function AttendanceHubPage() {
                     <option value="HALF_DAY">Half-Day</option>
                     <option value="ABSENT">Absent</option>
                     <option value="ON_LEAVE">On Leave</option>
+                    {/* v3.25.1 — rest days are filterable, not absences */}
+                    <option value="HOLIDAY">Holiday</option>
+                    <option value="WEEK_OFF">Week Off</option>
                     <option value="PENDING">Pending Approval (Field)</option>
                   </select>
 
@@ -1363,9 +1407,13 @@ export default function AttendanceHubPage() {
                                     .toUpperCase() || "EM"}
                                 </div>
                                 <div className="truncate">
-                                  <p className="font-semibold text-foreground text-sm leading-tight">
+                                  <Link
+                                    href={`/workspace/employees/${record.employeeId}`}
+                                    className="font-semibold text-foreground text-sm leading-tight hover:text-primary hover:underline transition-colors"
+                                    title={`Open ${record.name}'s full profile`}
+                                  >
                                     {record.name}
-                                  </p>
+                                  </Link>
                                   <p className="text-xs text-muted-foreground font-mono mt-0.5">
                                     {record.employeeCode} · {record.email}
                                   </p>
@@ -1455,17 +1503,15 @@ export default function AttendanceHubPage() {
                               <PunchLocation record={record} />
                             </TableCell>
 
-                            {/* Working Hours */}
+                            {/* Working Hours — v3.25.1 HH:MM format */}
                             <TableCell className="tabular-nums text-sm font-medium text-foreground">
-                              {record.workingHours > 0
-                                ? `${record.workingHours} hrs`
-                                : "--"}
+                              {formatHM(record.workingHours)}
                             </TableCell>
 
-                            {/* Overtime */}
+                            {/* Overtime — v3.25.1 HH:MM format */}
                             <TableCell className="tabular-nums text-sm font-medium text-amber-600 dark:text-amber-400">
                               {record.overtimeHours > 0
-                                ? `+${record.overtimeHours} hrs`
+                                ? `+${formatHM(record.overtimeHours)}`
                                 : "--"}
                             </TableCell>
 
@@ -1619,26 +1665,6 @@ export default function AttendanceHubPage() {
               </DialogDescription>
             </DialogHeader>
             <div className="space-y-3 py-1">
-              {fixRecord?.id && !String(fixRecord.id).startsWith("virt-") && (
-                <div className="flex gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => setFixMode("replace")}
-                    className={`flex-1 rounded-md border px-2 py-1.5 text-xs font-medium ${fixMode === "replace" ? "border-primary bg-primary/10 text-primary" : "border-border text-muted-foreground"}`}
-                    title="Recreate the day's record from scratch (POST /attendance/admin/manual)"
-                  >
-                    Set / replace record
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setFixMode("edit")}
-                    className={`flex-1 rounded-md border px-2 py-1.5 text-xs font-medium ${fixMode === "edit" ? "border-primary bg-primary/10 text-primary" : "border-border text-muted-foreground"}`}
-                    title="Edit this existing record in place (PATCH /attendance/admin/records/:id)"
-                  >
-                    Edit record
-                  </button>
-                </div>
-              )}
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="text-xs font-medium text-muted-foreground">
@@ -1701,9 +1727,9 @@ export default function AttendanceHubPage() {
               </Button>
               <Button
                 onClick={handleFixSubmit}
-                disabled={fixMutation.isPending}
+                disabled={fixMutation.isPending || editFixMutation.isPending}
               >
-                {fixMutation.isPending ? "Saving..." : "Save Correction"}
+                {fixMutation.isPending || editFixMutation.isPending ? "Saving..." : "Save Correction"}
               </Button>
             </DialogFooter>
           </DialogContent>
@@ -2030,9 +2056,7 @@ export default function AttendanceHubPage() {
                               {formatTime(record.checkOutTime)}
                             </TableCell>
                             <TableCell className="text-right font-medium text-foreground tabular-nums text-sm">
-                              {record.workingHours
-                                ? `${record.workingHours} hrs`
-                                : "--"}
+                              {formatHM(record.workingHours)}
                             </TableCell>
                             <TableCell className="text-right font-medium text-muted-foreground tabular-nums text-sm">
                               {formatBreakMinutes(record.totalBreakMinutes ?? 0)}
@@ -2148,6 +2172,7 @@ export default function AttendanceHubPage() {
                   { value: "LATE_ARRIVAL", label: "Late arrival" },
                   { value: "EARLY_LEAVE", label: "Early leave" },
                   { value: "OUT_PERMISSION", label: "Permission (go out)" },
+                  { value: "HOLIDAY_WORK", label: "Work on holiday" },
                 ].map((t) => (
                   <button
                     key={t.value}
@@ -2190,6 +2215,15 @@ export default function AttendanceHubPage() {
                   />
                 </div>
               </div>
+            ) : correctionType === "HOLIDAY_WORK" ? (
+              // v3.25.1 — work-on-holiday request: date + reason only, no clock
+              // times. HR/management approves it, then the day counts as work.
+              <p className="text-xs text-muted-foreground rounded-md border border-dashed border-input bg-muted/40 p-2.5">
+                You are asking {""}
+                <span className="font-semibold text-foreground">permission to work on the selected day</span>
+                {" "}(a holiday or weekly off). Once HR / management approves, clock in that
+                day and the hours will count as work.
+              </p>
             ) : (
               <div className="grid grid-cols-2 gap-3">
                 {correctionType !== "EARLY_LEAVE" && (

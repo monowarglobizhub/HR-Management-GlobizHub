@@ -442,6 +442,11 @@ export function BulkImportEmployeesModal({
         probationMonths: r.probationMonths?.trim() || undefined,
         uanNumber: r.uanNumber?.trim() || undefined,
         pfAccountNumber: r.pfAccountNumber?.trim() || undefined,
+        // v3.43.0 — bank details columns (encrypted at rest server-side)
+        bankName: r.bankName?.trim() || undefined,
+        accountNumber: r.accountNumber?.trim() || undefined,
+        ifscCode: r.ifscCode?.trim().toUpperCase() || undefined,
+        panNumber: r.panNumber?.trim().toUpperCase() || undefined,
         gender: r.gender?.trim() || undefined,
       }));
 

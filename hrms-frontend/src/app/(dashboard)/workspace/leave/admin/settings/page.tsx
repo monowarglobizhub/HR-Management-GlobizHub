@@ -274,7 +274,7 @@ export default function LeaveSettingsPage() {
         <div className="text-center p-16 border-2 border-dashed border-slate-200 rounded-2xl bg-white text-slate-500">
           <Settings className="w-12 h-12 mx-auto text-slate-300 mb-3" />
           <h3 className="text-lg font-bold text-slate-900 mb-1">No Leave Policies Found</h3>
-          <p className="text-sm">Create your first policy (e.g., Casual Leave) to start tracking time off.</p>
+          <p className="text-sm">Create your first policy (e.g., Casual Leave) to start tracking employee leaves.</p>
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">

@@ -18,6 +18,7 @@ import {
   Receipt,
   AlarmClock,
   Mail,
+  Coffee,
 } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { SectionCard } from "@/components/ui/kit";
@@ -58,6 +59,7 @@ import { usePdfBranding } from "@/lib/use-pdf-branding";
 import { organizationApi } from "@/lib/api";
 import { payrollApi } from "@/lib/api/payroll";
 import { attendanceApi } from "@/lib/api/attendance";
+import { formatHM } from "@/lib/hours";
 
 const PRESETS: Array<{ key: PeriodPreset; label: string }> = [
   { key: "today", label: "Today" },
@@ -74,8 +76,8 @@ const PRESETS: Array<{ key: PeriodPreset; label: string }> = [
 // expenses/report) rather than the generic period-based reports API.
 // "attendance_detail" (per-day punches with clock-in/out) and "payroll_detail"
 // (component-level payroll) were added in v3.20.1 — CEO requirement.
-type DatasetKey = ReportDataset | "late" | "leave_balance" | "expenses" | "attendance_detail" | "payroll_detail";
-const MONTH_DATASETS: DatasetKey[] = ["late", "leave_balance", "expenses", "attendance_detail", "payroll_detail"];
+type DatasetKey = ReportDataset | "late" | "leave_balance" | "expenses" | "attendance_detail" | "payroll_detail" | "breaks";
+const MONTH_DATASETS: DatasetKey[] = ["late", "leave_balance", "expenses", "attendance_detail", "payroll_detail", "breaks"];
 
 const DATASETS: Array<{
   key: DatasetKey;
@@ -88,6 +90,7 @@ const DATASETS: Array<{
   { key: "leave", label: "Leave", icon: CalendarDays, description: "Leave requests and approvals" },
   { key: "payroll", label: "Payroll", icon: Banknote, description: "Run register with gross, deductions & net pay" },
   { key: "attendance_detail", label: "Attendance Detail", icon: CalendarCheck, description: "Every punch — clock-in/out times, shift, late minutes & OT" },
+  { key: "breaks", label: "Break & Movement", icon: Coffee, description: "Break sessions with GPS — out-of-area movement per employee" },
   { key: "payroll_detail", label: "Payroll Details", icon: FileSpreadsheet, description: "Component-level payroll with statutory PF / ESI columns" },
   { key: "loans", label: "Loans & advances", icon: PiggyBank, description: "Disbursements & repayment collections" },
   { key: "late", label: "Late Arrival", icon: CalendarClock, description: "Late check-ins, minutes lost & habitual late markers" },
@@ -290,6 +293,51 @@ interface AttendanceDetailData {
     onLeave: number;
     totalHours: number;
     totalOvertime: number;
+  };
+}
+
+// ---- v3.44.0 — Break & Movement report (per break row + per-employee summary) ----
+
+interface BreakReportRow {
+  breakId: string;
+  date: string;
+  employeeId: string;
+  employeeName: string;
+  employeeCode: string | null;
+  department: string | null;
+  branch: string | null;
+  breakType: string;
+  startedAt: string;
+  endedAt: string | null;
+  minutes: number | null;
+  startDistanceMeters: number | null;
+  endDistanceMeters: number | null;
+  outsideGeofence: boolean;
+  note: string | null;
+  open: boolean;
+}
+
+interface BreakReportData {
+  month: number;
+  year: number;
+  rows: BreakReportRow[];
+  summary: {
+    employees: number;
+    totalBreaks: number;
+    totalBreakMinutes: number;
+    outsideBreaks: number;
+    employeesSummary: Array<{
+      employeeId: string;
+      employeeName: string;
+      employeeCode: string | null;
+      department: string | null;
+      branch: string | null;
+      breakCount: number;
+      totalBreakMinutes: number;
+      outsideCount: number;
+      outsideMinutes: number;
+      longestBreakMinutes: number;
+    }>;
   };
 }
 
@@ -498,6 +546,16 @@ function ReportsPageInner() {
     enabled: dataset === "attendance_detail",
   });
 
+  // v3.44.0 — Break & movement report: every break with GPS + per-employee summary
+  const { data: breakReport, isLoading: breakReportLoading } = useQuery({
+    queryKey: ["breakMovementReport", repParams],
+    queryFn: async () => {
+      const res = await api.get("/attendance/breaks/report", { params: repParams });
+      return res.data as BreakReportData;
+    },
+    enabled: dataset === "breaks",
+  });
+
   // v3.20.1 — Payroll detail: component-level rows (same engine as the
   // Detailed Payroll Excel workbook)
   const { data: payrollDetail, isLoading: payrollDetailLoading } = useQuery({
@@ -518,7 +576,8 @@ function ReportsPageInner() {
     (dataset === "leave_balance" && leaveLoading) ||
     (dataset === "expenses" && expenseLoading) ||
     (dataset === "attendance_detail" && attendanceDetailLoading) ||
-    (dataset === "payroll_detail" && payrollDetailLoading);
+    (dataset === "payroll_detail" && payrollDetailLoading) ||
+    (dataset === "breaks" && breakReportLoading);
 
   // ----- Exports -----
 
@@ -579,7 +638,7 @@ function ReportsPageInner() {
               { header: "Dept", width: 1.6 },
               { header: "Branch", width: 1.6 },
               { header: "Late Days", width: 1.1, align: "right" },
-              { header: "Late Minutes", width: 1.3, align: "right" },
+              { header: "Total Late (HH:MM)", width: 1.3, align: "right" },
               { header: "Habitual", width: 1, align: "center" },
             ],
             rows: rows.map((r) => [
@@ -587,10 +646,10 @@ function ReportsPageInner() {
               r.department || "—",
               r.branch || "—",
               r.lateCount ?? 0,
-              r.totalLateMinutes ?? 0,
+              formatHM((r.totalLateMinutes ?? 0) / 60),
               r.habitualLate ? "Yes" : "No",
             ]),
-            footerRow: ["Totals", "", "", sumLateDays, sumLateMins, `${habitual} habitual`],
+            footerRow: ["Totals", "", "", sumLateDays, formatHM(sumLateMins / 60), `${habitual} habitual`],
           });
           downloadPdf(doc, `${filename}.pdf`);
         }
@@ -737,17 +796,67 @@ function ReportsPageInner() {
               r.shiftName || "—",
               r.checkInTime || "--:--",
               r.checkOutTime || "--:--",
-              r.workingHours ?? 0,
-              r.overtimeHours ?? 0,
+              formatHM(r.workingHours ?? 0),
+              r.overtimeHours ? `+${formatHM(r.overtimeHours)}` : "00:00",
               r.lateMinutes ?? 0,
               prettyStatus(r.status),
             ]),
             footerRow: [
               "Totals", "", `${attendanceDetail?.summary.employees ?? rows.length} emp`, "", "",
-              "", "", "", sum((r) => r.workingHours), sum((r) => r.overtimeHours), "", "",
+              "", "", "", formatHM(sum((r) => r.workingHours)), formatHM(sum((r) => r.overtimeHours)), "", "",
             ],
           });
           downloadPdf(doc, `${filename}.pdf`);
+        }
+        toast({ title: `${format.toUpperCase()} export downloaded` });
+        return;
+      }
+
+      // v3.44.0 — Break & movement report export (CSV / Excel = same server
+      // CSV; PDF via the shared table generator).
+      if (dataset === "breaks") {
+        const filename = `break-movement-${repMonth}-${repYear}`;
+        const rows = breakReport?.rows || [];
+        if (format === "pdf") {
+          const doc = await generateTablePdf({
+            title: "Break & Movement Report",
+            orgName,
+            logoDataUrl: branding.logoDataUrl,
+            poweredBy: branding.poweredBy,
+            subtitle: `${monthLabel} — break sessions with recorded GPS movement`,
+            filename: `${filename}.pdf`,
+            columns: [
+              { header: "Date", width: 1.1 },
+              { header: "Code", width: 1 },
+              { header: "Employee", width: 1.8 },
+              { header: "Type", width: 0.9 },
+              { header: "Start", width: 0.9 },
+              { header: "End", width: 0.9 },
+              { header: "Min", width: 0.6, align: "right" },
+              { header: "Out m", width: 0.8, align: "right" },
+              { header: "Back m", width: 0.8, align: "right" },
+              { header: "Out-of-area", width: 1.1 },
+            ],
+            rows: rows.map((r) => [
+              r.date || "—",
+              r.employeeCode || "—",
+              r.employeeName || "—",
+              r.breakType || "—",
+              r.startedAt || "—",
+              r.endedAt || (r.open ? "OPEN" : "—"),
+              r.minutes ?? 0,
+              r.startDistanceMeters ?? "—",
+              r.endDistanceMeters ?? "—",
+              r.outsideGeofence ? "YES" : "No",
+            ]),
+          });
+          downloadPdf(doc, `${filename}.pdf`);
+        } else {
+          await downloadBlobCsv(
+            "/attendance/breaks/report/csv",
+            repParams,
+            `${filename}.csv`
+          );
         }
         toast({ title: `${format.toUpperCase()} export downloaded` });
         return;
@@ -1239,7 +1348,11 @@ function ReportsPageInner() {
                                           <TableRow key={i}>
                                             <TableCell className="text-xs">{fmtDay(inc.date)}</TableCell>
                                             <TableCell className="text-xs font-mono">{inc.checkInTime || "—"}</TableCell>
-                                            <TableCell className="text-xs text-right tabular-nums">{inc.lateMinutes}</TableCell>
+                                            <TableCell className="text-xs text-right tabular-nums">
+                                              {inc.lateMinutes != null
+                                                ? `${formatHM(inc.lateMinutes / 60)} (${inc.lateMinutes}m)`
+                                                : "—"}
+                                            </TableCell>
                                           </TableRow>
                                         ))}
                                       </TableBody>
@@ -1445,8 +1558,8 @@ function ReportsPageInner() {
               <SummaryChip label="Punch days" value={attendanceDetail.summary.totalDays} />
               <SummaryChip label="Present" value={attendanceDetail.summary.present} />
               <SummaryChip label="Late" value={attendanceDetail.summary.late} />
-              <SummaryChip label="Total hours" value={attendanceDetail.summary.totalHours} />
-              <SummaryChip label="Overtime hrs" value={attendanceDetail.summary.totalOvertime} />
+              <SummaryChip label="Total hours" value={formatHM(attendanceDetail.summary.totalHours ?? 0)} />
+              <SummaryChip label="Overtime hrs" value={formatHM(attendanceDetail.summary.totalOvertime ?? 0)} />
               <SummaryChip label="Absent" value={attendanceDetail.summary.absent} />
               <SummaryChip label="On leave" value={attendanceDetail.summary.onLeave} />
               <SummaryChip label="Half days" value={attendanceDetail.summary.halfDay} />
@@ -1501,8 +1614,8 @@ function ReportsPageInner() {
                           <TableCell className="whitespace-nowrap font-mono text-xs">
                             {r.checkOutTime || <span className="text-muted-foreground">--:--</span>}
                           </TableCell>
-                          <TableCell className="text-right tabular-nums text-xs">{r.workingHours}</TableCell>
-                          <TableCell className="text-right tabular-nums text-xs">{r.overtimeHours || "—"}</TableCell>
+                          <TableCell className="text-right tabular-nums text-xs font-mono">{formatHM(r.workingHours)}</TableCell>
+                          <TableCell className="text-right tabular-nums text-xs font-mono">{r.overtimeHours > 0 ? `+${formatHM(r.overtimeHours)}` : "—"}</TableCell>
                           <TableCell className="text-right tabular-nums text-xs">
                             {r.isLate ? <span className="text-red-600 font-semibold">{r.lateMinutes ?? 0}</span> : "—"}
                           </TableCell>
@@ -1516,7 +1629,11 @@ function ReportsPageInner() {
                                     ? "border-blue-200 bg-blue-50 text-blue-800"
                                     : r.status === "LATE"
                                       ? "border-amber-200 bg-amber-50 text-amber-800"
-                                      : "border-emerald-200 bg-emerald-50 text-emerald-800"
+                                      : r.status === "HOLIDAY"
+                                        ? "border-violet-200 bg-violet-50 text-violet-800"
+                                        : r.status === "WEEK_OFF"
+                                          ? "border-slate-200 bg-slate-50 text-slate-700"
+                                          : "border-emerald-200 bg-emerald-50 text-emerald-800"
                               }`}
                             >
                               {prettyStatus(r.status)}
@@ -1537,6 +1654,155 @@ function ReportsPageInner() {
           <p className="text-[11px] text-muted-foreground">
             Every attendance day of the month with the actual punch times (tenant timezone), assigned shift, late minutes, overtime and
             verification method. The Excel download is the full monthly register workbook (Time In / Time Out pairs per day).
+          </p>
+        </>
+      )}
+
+      {/* ==================== v3.44.0: Break & MOVEMENT report ==================== */}
+      {dataset === "breaks" && (
+        <>
+          {breakReport && (
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+              <SummaryChip label="Employees" value={breakReport.summary.employees} />
+              <SummaryChip label="Breaks" value={breakReport.summary.totalBreaks} />
+              <SummaryChip
+                label="Total break time"
+                value={formatHM(breakReport.summary.totalBreakMinutes / 60)}
+              />
+              <SummaryChip label="Out-of-area" value={breakReport.summary.outsideBreaks} />
+              <SummaryChip
+                label="Avg per break"
+                value={
+                  breakReport.summary.totalBreaks > 0
+                    ? `${Math.round(breakReport.summary.totalBreakMinutes / breakReport.summary.totalBreaks)} min`
+                    : "—"
+                }
+              />
+            </div>
+          )}
+
+          {/* Per-employee management summary */}
+          {breakReport && breakReport.summary.employeesSummary.length > 0 && (
+            <Card>
+              <CardContent className="p-0">
+                <div className="border-b border-border bg-muted/30 px-4 py-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                  Per-employee summary — {monthLabel}
+                </div>
+                <div className="overflow-x-auto">
+                  <Table>
+                    <TableHeader>
+                      <TableRow className="text-left text-[10px] sm:text-[11px] uppercase tracking-wide text-muted-foreground">
+                        <TableHead>Employee</TableHead>
+                        <TableHead>Department</TableHead>
+                        <TableHead>Branch</TableHead>
+                        <TableHead className="text-right">Breaks</TableHead>
+                        <TableHead className="text-right">Total break</TableHead>
+                        <TableHead className="text-right">Longest</TableHead>
+                        <TableHead className="text-right">Out-of-area</TableHead>
+                        <TableHead className="text-right">Out-of-area time</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {breakReport.summary.employeesSummary.map((s) => (
+                        <TableRow key={s.employeeId} className="border-b border-border/50 hover:bg-muted/30">
+                          <TableCell>
+                            <span className="font-medium text-foreground">{s.employeeName}</span>
+                            {s.employeeCode && (
+                              <span className="ml-2 text-[10px] font-mono text-muted-foreground">{s.employeeCode}</span>
+                            )}
+                          </TableCell>
+                          <TableCell className="whitespace-nowrap text-xs">{s.department || "—"}</TableCell>
+                          <TableCell className="whitespace-nowrap text-xs">{s.branch || "—"}</TableCell>
+                          <TableCell className="text-right tabular-nums text-xs">{s.breakCount}</TableCell>
+                          <TableCell className="text-right tabular-nums text-xs font-mono">{formatHM(s.totalBreakMinutes / 60)}</TableCell>
+                          <TableCell className="text-right tabular-nums text-xs">{s.longestBreakMinutes} min</TableCell>
+                          <TableCell className="text-right tabular-nums text-xs">
+                            {s.outsideCount > 0 ? (
+                              <span className="font-semibold text-amber-700 dark:text-amber-400">{s.outsideCount}</span>
+                            ) : (
+                              "—"
+                            )}
+                          </TableCell>
+                          <TableCell className="text-right tabular-nums text-xs">
+                            {s.outsideMinutes > 0 ? formatHM(s.outsideMinutes / 60) : "—"}
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                </div>
+              </CardContent>
+            </Card>
+          )}
+
+          {/* Per-break detail rows */}
+          <Card>
+            <CardContent className="p-0">
+              {monthLoading ? (
+                <div className="py-16 flex justify-center">
+                  <Loader2 className="h-8 w-8 animate-spin text-primary" />
+                </div>
+              ) : !breakReport || breakReport.rows.length === 0 ? (
+                <div className="py-16 text-center text-sm text-muted-foreground">
+                  No breaks recorded for {monthLabel}.
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <Table>
+                    <TableHeader>
+                      <TableRow className="text-left text-[10px] sm:text-[11px] uppercase tracking-wide text-muted-foreground">
+                        <TableHead>Date</TableHead>
+                        <TableHead>Employee</TableHead>
+                        <TableHead>Type</TableHead>
+                        <TableHead>Out</TableHead>
+                        <TableHead>Back In</TableHead>
+                        <TableHead className="text-right">Minutes</TableHead>
+                        <TableHead className="text-right">Out dist.</TableHead>
+                        <TableHead className="text-right">Return dist.</TableHead>
+                        <TableHead>Movement</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {breakReport.rows.map((r) => (
+                        <TableRow key={r.breakId} className="border-b border-border/50 hover:bg-muted/30">
+                          <TableCell className="whitespace-nowrap text-xs">{r.date}</TableCell>
+                          <TableCell>
+                            <span className="font-medium text-foreground">{r.employeeName}</span>
+                            {r.employeeCode && (
+                              <span className="ml-2 text-[10px] font-mono text-muted-foreground">{r.employeeCode}</span>
+                            )}
+                          </TableCell>
+                          <TableCell className="whitespace-nowrap text-xs">
+                            {r.breakType === "TEA" ? "Tea" : r.breakType === "LUNCH" ? "Lunch" : r.breakType === "PERSONAL" ? "Personal" : r.breakType}
+                          </TableCell>
+                          <TableCell className="whitespace-nowrap font-mono text-xs">{r.startedAt}</TableCell>
+                          <TableCell className="whitespace-nowrap font-mono text-xs">
+                            {r.endedAt || (r.open ? <span className="text-amber-700">OPEN</span> : "—")}
+                          </TableCell>
+                          <TableCell className="text-right tabular-nums text-xs font-mono">{r.minutes ?? "—"}</TableCell>
+                          <TableCell className="text-right tabular-nums text-xs">{r.startDistanceMeters ?? "—"}</TableCell>
+                          <TableCell className="text-right tabular-nums text-xs">{r.endDistanceMeters ?? "—"}</TableCell>
+                          <TableCell>
+                            {r.outsideGeofence ? (
+                              <Badge variant="outline" className="border-amber-300 bg-amber-50 text-amber-800 text-[10px] font-semibold">
+                                Out-of-area
+                              </Badge>
+                            ) : (
+                              <span className="text-[11px] text-muted-foreground">In area</span>
+                            )}
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                </div>
+              )}
+            </CardContent>
+          </Card>
+          <p className="text-[11px] text-muted-foreground">
+            Every tea / lunch / personal break with the GPS distance from the work reference point at break start ("Out") and break end
+            ("Back In"). Breaks that began beyond the movement radius (default 50 m) are flagged <span className="font-semibold">Out-of-area</span> so
+            management can review unnecessary movement of personnel. CSV/Excel downloads carry all columns.
           </p>
         </>
       )}

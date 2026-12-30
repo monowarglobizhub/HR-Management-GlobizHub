@@ -50,7 +50,9 @@ export default function TasksPage() {
   // Consume profile and active role from global ViewModeContext
   const { user, activeRole, isLoading: loadingProfile } = useViewMode();
 
-  const isAdmin = activeRole !== "EMPLOYEE";
+  const isAdmin = ["SUPER_ADMIN", "OWNER", "HR_HEAD", "MANAGER"].includes(
+    String(activeRole || ""),
+  );
 
   // 2. Fetch Employee's Own Tasks
   const { data: myTasks, isLoading: loadingMyTasks } = useQuery({

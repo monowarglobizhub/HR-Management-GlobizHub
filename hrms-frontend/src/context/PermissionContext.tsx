@@ -63,10 +63,39 @@ export function PermissionProvider({ children }: { children: React.ReactNode }) 
         // hidden while the backend allowed them. Merge the grants in.
         if (data?.grants) {
           const merged = { ...(data.designation || {}) } as any;
-          merged.sidebarModules = Array.from(new Set([...(merged.sidebarModules || []), ...Object.entries(data.grants).filter(([, g]: any) => g?.sidebar?.length).flatMap(([k]) => [k])]));
-          merged.modulePermissions = { ...(merged.modulePermissions || {}) };
+          // Backend returns grants[k] = { sidebar: boolean, actions: string[] }
+          // (handle boolean OR legacy array gracefully).
+          const grantedSidebar = Object.entries(data.grants as Record<string, any>)
+            .filter(([, g]) =>
+              typeof g?.sidebar === "boolean"
+                ? g.sidebar
+                : Array.isArray(g?.sidebar) && g.sidebar.length > 0,
+            )
+            .flatMap(([k, g]) => (Array.isArray(g?.sidebar) ? [k, ...g.sidebar] : [k]));
+          if (grantedSidebar.length > 0) {
+            merged.sidebarModules = Array.from(
+              new Set([...(merged.sidebarModules || []), ...grantedSidebar]),
+            );
+          }
+          // Merge grant actions ON TOP of default role permissions when the
+          // designation had no explicit modulePermissions map, so a single
+          // grant never wipes out defaults for every other module.
+          const basePerms =
+            data.designation?.modulePermissions &&
+            Object.keys(data.designation.modulePermissions).length > 0
+              ? data.designation.modulePermissions
+              : getDefaultModulePermissions(data.role || "EMPLOYEE");
+          merged.modulePermissions = { ...basePerms };
           for (const [k, g] of Object.entries(data.grants as Record<string, any>)) {
-            merged.modulePermissions[k] = Array.from(new Set([...(merged.modulePermissions[k] || []), ...(g?.actions || [])]));
+            const extraActions = Array.isArray(g?.actions) ? g.actions : [];
+            if (extraActions.length > 0) {
+              merged.modulePermissions[k] = Array.from(
+                new Set([...(merged.modulePermissions[k] || []), ...extraActions]),
+              );
+            }
+          }
+          if (Array.isArray(data.effectiveRoles)) {
+            merged._effectiveRoles = data.effectiveRoles;
           }
           return merged;
         }

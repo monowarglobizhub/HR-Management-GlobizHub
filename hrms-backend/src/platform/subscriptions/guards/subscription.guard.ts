@@ -62,7 +62,9 @@ interface CompanyAccessState {
 @Injectable()
 export class SubscriptionGuard implements CanActivate {
   private readonly logger = new Logger(SubscriptionGuard.name);
-  private readonly stateCache = new Map<
+  // Shared static cache across APP_GUARD and DI-injected instances so
+  // invalidate() always clears the live enforcing cache immediately.
+  private static readonly stateCache = new Map<
     string,
     { state: CompanyAccessState; at: number }
   >();
@@ -81,9 +83,10 @@ export class SubscriptionGuard implements CanActivate {
 
     // Never touch platform admin surface, public careers page or static files.
     // ('/' matches the health endpoint exactly — a prefix match would match all paths.)
+    // Exact path boundary match prevents /uploads-foo or /platform-x bypasses
     const isPublic =
       path === '/' ||
-      PUBLIC_PREFIXES.some((p) => p !== '/' && path.startsWith(p));
+      PUBLIC_PREFIXES.some((p) => p !== '/' && (path === p || path.startsWith(p + '/')));
     if (isPublic) {
       return true;
     }
@@ -110,7 +113,7 @@ export class SubscriptionGuard implements CanActivate {
 
     // Locked accounts may still reach billing & basic self-service
     const allowedWhileLocked = ALWAYS_ALLOWED_PREFIXES.some(
-      (p) => path === p || path.startsWith(p),
+      (p) => path === p || path.startsWith(p + '/'),
     );
     if (allowedWhileLocked) return true;
 
@@ -147,7 +150,7 @@ export class SubscriptionGuard implements CanActivate {
   }
 
   private async resolveState(companyId: string): Promise<CompanyAccessState> {
-    const cached = this.stateCache.get(companyId);
+    const cached = SubscriptionGuard.stateCache.get(companyId);
     if (cached && Date.now() - cached.at < this.CACHE_TTL_MS) return cached.state;
 
     const company = await this.prisma.company.findUnique({
@@ -222,12 +225,12 @@ export class SubscriptionGuard implements CanActivate {
   }
 
   private cache(companyId: string, state: CompanyAccessState): CompanyAccessState {
-    this.stateCache.set(companyId, { state, at: Date.now() });
+    SubscriptionGuard.stateCache.set(companyId, { state, at: Date.now() });
     return state;
   }
 
   invalidate(companyId?: string) {
-    if (companyId) this.stateCache.delete(companyId);
-    else this.stateCache.clear();
+    if (companyId) SubscriptionGuard.stateCache.delete(companyId);
+    else SubscriptionGuard.stateCache.clear();
   }
 }

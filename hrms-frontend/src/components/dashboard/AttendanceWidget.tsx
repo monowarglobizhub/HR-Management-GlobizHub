@@ -1,13 +1,24 @@
 "use client";
 
 import { useState, useEffect, useRef } from "react";
+import { PunchMap } from "@/components/attendance/PunchLocation";
 import Link from "next/link";
 import { attendanceApi, organizationApi } from "@/lib/api";
+import { formatHM } from "@/lib/hours";
+import { istDayKey } from "@/lib/ist";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Clock, MapPin, Loader2, LogIn, LogOut, AlertCircle, CheckCircle, Building2, Clock3, ShieldAlert, Coffee , Wifi } from "lucide-react";
+import { Clock, MapPin, Loader2, LogIn, LogOut, AlertCircle, CheckCircle, Building2, Clock3, ShieldAlert, Coffee , Wifi, MapPinned } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Alert, AlertDescription } from "@/components/ui/alert";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 
 /** Best-effort reverse geocode (OpenStreetMap Nominatim). Fails silently. */
 async function reverseGeocode(lat: number, lon: number): Promise<string | null> {
@@ -27,6 +38,33 @@ async function reverseGeocode(lat: number, lon: number): Promise<string | null> 
   }
 }
 
+/** Haversine distance in meters (v3.44.0 movement geofence checks). */
+function haversineMeters(lat1: number, lng1: number, lat2: number, lng2: number): number {
+  const R = 6371000;
+  const toRad = (v: number) => (v * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
+  return Math.round(2 * R * Math.asin(Math.sqrt(a)));
+}
+
+/** One-shot GPS fix (fresh position for break start/end). */
+function getPositionOnce(timeoutMs = 8000): Promise<{ lat: number; lng: number } | null> {
+  return new Promise((resolve) => {
+    if (typeof navigator === "undefined" || !navigator.geolocation) {
+      resolve(null);
+      return;
+    }
+    navigator.geolocation.getCurrentPosition(
+      (p) => resolve({ lat: p.coords.latitude, lng: p.coords.longitude }),
+      () => resolve(null),
+      { enableHighAccuracy: true, timeout: timeoutMs, maximumAge: 20000 }
+    );
+  });
+}
+
 /** 75 → "1h 15m", 45 → "45m", 180 → "3h" — break usage counters display. */
 function formatBreakDuration(minutes: number): string {
   const m = Math.max(0, Math.round(minutes));
@@ -41,12 +79,26 @@ function formatBreakDuration(minutes: number): string {
  *  message — it is forwarded as a note the moment the API accepts one. */
 const BREAK_TYPES = ["Tea", "Lunch", "Personal"] as const;
 type BreakType = (typeof BREAK_TYPES)[number];
+// v3.44.0 — server-side break type enum for the movement report
+const BREAK_TYPE_ENUM: Record<BreakType, string> = {
+  Tea: "TEA",
+  Lunch: "LUNCH",
+  Personal: "PERSONAL",
+};
 
 export function AttendanceWidget() {
   const queryClient = useQueryClient();
   const [locationError, setLocationError] = useState("");
   const [locationNotice, setLocationNotice] = useState("");
   const [successMessage, setSuccessMessage] = useState("");
+  // v3.25.1 — clock-out map system: keep the coordinates of the punch that
+  // just happened so the widget can show the location on a map right after
+  // clock-in / clock-out.
+  const [punchMap, setPunchMap] = useState<{
+    lat: number;
+    lng: number;
+    kind: "in" | "out";
+  } | null>(null);
   // Live wall-clock time (ticking) so the widget doubles as an office clock
   const [now, setNow] = useState<Date | null>(null);
   useEffect(() => {
@@ -158,6 +210,27 @@ export function AttendanceWidget() {
     "ok" as "ok" | "warn" | "over"
   );
 
+  // ── v3.44.0 BREAK MOVEMENT GEOFENCE (50 m default) ────────────────────
+  // While the employee is clocked in, the widget polls GPS against the work
+  // reference point (clock-in branch / office). Inside the radius is fine;
+  // beyond it a prompt asks the employee to mark a break so the movement is
+  // recorded OUT and IN — cutting silent off-site “work” time.
+  const breakMovementCfg: {
+    enabled: boolean;
+    radiusMeters: number;
+    ref: { lat: number; lng: number } | null;
+    refLabel?: string;
+  } | null = (stats as any)?.breakMovement ?? null;
+  const lastPositionRef = useRef<{ lat: number; lng: number } | null>(null);
+  const [movement, setMovement] = useState<{
+    distance: number;
+    outside: boolean;
+  } | null>(null);
+  const [movementPromptOpen, setMovementPromptOpen] = useState(false);
+  const [backPromptOpen, setBackPromptOpen] = useState(false);
+  const movementSnoozeRef = useRef(0);
+  const wasOutsideRef = useRef(false);
+
   // Mutation for Clocking In
   const clockInMutation = useMutation({
     mutationFn: (payload: {
@@ -207,12 +280,30 @@ export function AttendanceWidget() {
   const [breakError, setBreakError] = useState("");
 
   // Mutation for starting a break (POST /attendance/break-start)
+  // v3.44.0 — carries the fresh GPS fix + the TEA/LUNCH/PERSONAL enum so
+  // the break records WHERE it started (movement geofence report).
   const startBreakMutation = useMutation({
-    mutationFn: () => attendanceApi.startBreak(`${breakType} break`),
-    onSuccess: (data) => {
+    mutationFn: async (opts: { movement?: boolean } = {}) => {
+      const pos = await getPositionOnce();
+      if (pos) lastPositionRef.current = pos;
+      return attendanceApi.startBreak(
+        `${breakType} break${opts.movement ? " (movement)" : ""}`,
+        {
+          latitude: pos?.lat,
+          longitude: pos?.lng,
+          breakType: BREAK_TYPE_ENUM[breakType],
+        },
+      );
+    },
+    onSuccess: (data, opts) => {
       setBreakError("");
       setBreakWarning(data.warning || "");
-      setSuccessMessage(`${breakType} break started — timer running.`);
+      setSuccessMessage(
+        data.movementNotice ||
+          `${breakType} break started — timer running.`,
+      );
+      setMovementPromptOpen(false); // the out-of-area prompt is resolved
+      void opts;
       queryClient.invalidateQueries({ queryKey: ["myDashboardStats"] });
     },
     onError: (error: any) => {
@@ -224,12 +315,24 @@ export function AttendanceWidget() {
   });
 
   // Mutation for ending a break (POST /attendance/break-end)
+  // v3.44.0 — carries the fresh GPS fix (the return-to-work point).
   const endBreakMutation = useMutation({
-    mutationFn: () => attendanceApi.endBreak(),
+    mutationFn: async () => {
+      const pos = await getPositionOnce();
+      if (pos) lastPositionRef.current = pos;
+      return attendanceApi.endBreak({ latitude: pos?.lat, longitude: pos?.lng });
+    },
     onSuccess: (data) => {
       setBreakError("");
       setBreakWarning(data.warning || "");
-      setSuccessMessage(`Break ended — ${data.minutes} min this break.`);
+      setSuccessMessage(
+        `Break ended — ${data.minutes} min${
+          data.distanceMeters != null
+            ? ` · back at ${data.distanceMeters} m from base`
+            : ""
+        }.`,
+      );
+      setBackPromptOpen(false);
       queryClient.invalidateQueries({ queryKey: ["myDashboardStats"] });
     },
     onError: (error: any) => {
@@ -243,7 +346,7 @@ export function AttendanceWidget() {
   const handleStartBreak = () => {
     setBreakError("");
     setBreakWarning("");
-    startBreakMutation.mutate();
+    startBreakMutation.mutate({});
   };
 
   const handleEndBreak = () => {
@@ -266,6 +369,10 @@ export function AttendanceWidget() {
       accuracy?: number;
       address?: string;
     }) => {
+      // v3.25.1 — remember the punch spot for the post-punch map panel
+      if (coords.latitude != null && coords.longitude != null) {
+        setPunchMap({ lat: coords.latitude, lng: coords.longitude, kind: "in" });
+      }
       clockInMutation.mutate({
         latitude: coords.latitude,
         longitude: coords.longitude,
@@ -330,6 +437,12 @@ export function AttendanceWidget() {
 
     navigator.geolocation.getCurrentPosition(
       (position) => {
+        // v3.25.1 — remember the clock-out spot for the post-punch map panel
+        setPunchMap({
+          lat: position.coords.latitude,
+          lng: position.coords.longitude,
+          kind: "out",
+        });
         clockOutMutation.mutate({
           latitude: position.coords.latitude,
           longitude: position.coords.longitude,
@@ -358,9 +471,67 @@ export function AttendanceWidget() {
   const isClockedIn = !!openSession;
   const hasClockedOut = !openSession && !!stats?.checkInTime && !!stats?.checkOutTime;
   const hasNotClockedIn = !openSession && !stats?.checkInTime;
-  const todayStr = new Date().toISOString().slice(0, 10);
+  const todayStr = istDayKey();
   const openSessionIsStale =
     !!openSession && String(openSession.date).slice(0, 10) !== todayStr;
+
+  // v3.44.0 — movement watcher: GPS check every 60s while clocked in.
+  // Outside radius + working → “mark a break?” prompt (snoozable 10 min);
+  // back inside while on break → “end break?” prompt. Declared AFTER
+  // isClockedIn exists (hook order + TDZ safety).
+  useEffect(() => {
+    const cfg = breakMovementCfg;
+    if (!isClockedIn || !cfg?.enabled || !cfg?.ref) {
+      // Clear stale movement pill immediately after clock-out or toggle-off
+      setMovement(null);
+      wasOutsideRef.current = false;
+      return;
+    }
+    let cancelled = false;
+    const check = () => {
+      if (!navigator.geolocation) return;
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          if (cancelled) return;
+          const { latitude, longitude } = pos.coords;
+          lastPositionRef.current = { lat: latitude, lng: longitude };
+          const distance = haversineMeters(
+            cfg.ref!.lat,
+            cfg.ref!.lng,
+            latitude,
+            longitude,
+          );
+          const outside = distance > (cfg.radiusMeters ?? 50);
+          setMovement({ distance, outside });
+          if (outside && !onBreak && Date.now() > movementSnoozeRef.current) {
+            setMovementPromptOpen(true);
+          }
+          if (!outside && wasOutsideRef.current && onBreak) {
+            setBackPromptOpen(true);
+          }
+          wasOutsideRef.current = outside;
+        },
+        () => {
+          /* GPS denied/unavailable — movement checks simply pause */
+        },
+        { enableHighAccuracy: true, timeout: 12000, maximumAge: 30000 },
+      );
+    };
+    check();
+    const timer = setInterval(check, 60000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    isClockedIn,
+    onBreak,
+    breakMovementCfg?.enabled,
+    breakMovementCfg?.radiusMeters,
+    breakMovementCfg?.ref?.lat,
+    breakMovementCfg?.ref?.lng,
+  ]);
   // v3.24.0 — branch Wi-Fi SSIDs (with HQ inheritance applied server-side)
   const branchWifiSsids: string[] =
     ((selectedBranch as any)?.effective?.wifiSsids?.length
@@ -489,6 +660,29 @@ export function AttendanceWidget() {
               <MapPin className="h-4 w-4 text-primary" />
               <AlertDescription className="text-xs ml-2 font-medium">{successMessage}</AlertDescription>
             </Alert>
+          )}
+          {/* v3.25.1 — CLOCK-OUT MAP SYSTEM: the punch just captured is
+              shown on a map (clock-in AND clock-out), with the total worked
+              time when the shift closes. */}
+          {punchMap && (
+            <div className="w-full rounded-lg border border-border bg-muted/30 p-2 space-y-1.5">
+              <div className="flex items-center justify-between text-[11px] font-semibold text-foreground">
+                <span className="inline-flex items-center gap-1">
+                  {punchMap.kind === "in" ? "Clock-in location" : "Clock-out location"}
+                </span>
+                {punchMap.kind === "out" && stats?.workingHours ? (
+                  <span className="text-muted-foreground font-normal">
+                    Total worked: {formatHM(stats.workingHours)}
+                  </span>
+                ) : null}
+              </div>
+              <PunchMap
+                lat={punchMap.lat}
+                lng={punchMap.lng}
+                label={punchMap.kind === "in" ? "You clocked in here" : "You clocked out here"}
+                height={120}
+              />
+            </div>
           )}
           {locationNotice && (
             <Alert className="py-2 bg-muted text-muted-foreground border-border">
@@ -710,6 +904,20 @@ export function AttendanceWidget() {
 
         {/* BREAKS — isolated sub-section: allowance caption, break-type
             picker, Start/End break with live elapsed timer + usage caps */}
+        {/* v3.44.0 — live movement status (distance to the work area) */}
+        {movement && breakMovementCfg?.enabled && (
+          <div
+            className={`w-full flex items-center justify-center gap-1.5 text-[11px] rounded-md border px-2 py-1 ${
+              movement.outside
+                ? "border-amber-300 bg-amber-50 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-500/30"
+                : "border-emerald-200 bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-500/30"
+            }`}
+          >
+            <MapPinned className="h-3 w-3" />
+            {movement.distance} m from {breakMovementCfg?.refLabel || "your work location"}
+            {movement.outside ? " — outside the work area" : " — inside the work area"}
+          </div>
+        )}
         <div className="w-full rounded-xl border border-border bg-muted/20 p-3 space-y-2">
           <div className="flex items-center justify-between gap-2 flex-wrap">
             <span className="text-xs font-semibold uppercase tracking-wide text-foreground flex items-center gap-1.5">
@@ -802,20 +1010,109 @@ export function AttendanceWidget() {
           )}
         </div>
 
-        <div className="flex items-center justify-between w-full text-xs px-1">
+        <div className="flex items-center justify-end w-full text-xs px-1">
           <Link
             href="/workspace/attendance"
             className="text-primary hover:underline font-medium text-[11px]"
+            title="View muster roll, clock-in/out history, and submit leave or attendance regularization requests"
           >
-            Muster Roll & History →
-          </Link>
-          <Link
-            href="/workspace/attendance"
-            className="text-muted-foreground hover:text-foreground text-[11px]"
-          >
-            Regularize
+            History &amp; Regularize →
           </Link>
         </div>
+
+        {/* v3.44.0 — OUT-OF-AREA PROMPT: the employee moved beyond the
+            movement radius while clocked in. Prompt to mark a break so the
+            movement is recorded (like a biometric device would). */}
+        <Dialog
+          open={movementPromptOpen}
+          onOpenChange={(o) => {
+            if (!o) {
+              // “I'm at my post” → snooze 10 minutes before re-prompting
+              movementSnoozeRef.current = Date.now() + 10 * 60 * 1000;
+              setMovementPromptOpen(false);
+            }
+          }}
+        >
+          <DialogContent className="max-w-sm">
+            <DialogHeader>
+              <DialogTitle className="flex items-center gap-2 text-amber-700 dark:text-amber-400">
+                <MapPinned className="h-5 w-5" /> You have moved away from your
+                work location
+              </DialogTitle>
+              <DialogDescription>
+                {movement
+                  ? `You are ${movement.distance} m from ${
+                      breakMovementCfg?.refLabel || "your work location"
+                    } (allowed ${breakMovementCfg?.radiusMeters ?? 50} m).`
+                  : ""}{" "}
+                If you are stepping out, mark a break — your movement out and
+                back in will be recorded for management.
+              </DialogDescription>
+            </DialogHeader>
+            <DialogFooter className="flex-col gap-2 sm:flex-col">
+              <Button
+                onClick={() => startBreakMutation.mutate({ movement: true })}
+                disabled={startBreakMutation.isPending}
+                className="w-full bg-amber-600 hover:bg-amber-700 text-white font-bold"
+              >
+                {startBreakMutation.isPending ? (
+                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                ) : (
+                  <Coffee className="mr-2 h-4 w-4" />
+                )}
+                Mark {breakType} break (out)
+              </Button>
+              <Button
+                variant="outline"
+                className="w-full"
+                onClick={() => {
+                  movementSnoozeRef.current = Date.now() + 10 * 60 * 1000;
+                  setMovementPromptOpen(false);
+                }}
+              >
+                I'm at my post — remind me in 10 min
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+
+        {/* v3.44.0 — BACK-TO-WORK PROMPT: the employee returned inside the
+            work area while on break — record the break IN punch. */}
+        <Dialog open={backPromptOpen} onOpenChange={setBackPromptOpen}>
+          <DialogContent className="max-w-sm">
+            <DialogHeader>
+              <DialogTitle className="flex items-center gap-2 text-emerald-700 dark:text-emerald-400">
+                <CheckCircle className="h-5 w-5" /> Welcome back to your work
+                area
+              </DialogTitle>
+              <DialogDescription>
+                You are back within the work radius. End your break so the
+                return is recorded and work time resumes.
+              </DialogDescription>
+            </DialogHeader>
+            <DialogFooter className="flex-col gap-2 sm:flex-col">
+              <Button
+                onClick={() => endBreakMutation.mutate()}
+                disabled={endBreakMutation.isPending}
+                className="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-bold"
+              >
+                {endBreakMutation.isPending ? (
+                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                ) : (
+                  <CheckCircle className="mr-2 h-4 w-4" />
+                )}
+                End break (back in)
+              </Button>
+              <Button
+                variant="outline"
+                className="w-full"
+                onClick={() => setBackPromptOpen(false)}
+              >
+                Stay on break
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
 
         <p className="text-[11px] text-muted-foreground/60 text-center">
           Your location or IP address will be securely recorded for verification.

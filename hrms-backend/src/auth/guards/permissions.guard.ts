@@ -34,16 +34,38 @@ export class PermissionsGuard implements CanActivate {
 
     if (!user) throw new ForbiddenException('User not authenticated');
 
-    // 2. System Admins & Owners bypass all granular permission checks
-    if (user.role === 'SUPER_ADMIN' || user.role === 'OWNER') {
-      return true;
-    }
-
-    // 3. Fetch the user's custom role/designation and permissions from the database
+    // 2. Fetch authoritative employee record scoped to companyId (never trust
+    // stale JWT role claims after a demotion or removal).
     const employee = await this.prisma.employee.findFirst({
-      where: { id: user.sub },
+      where: { id: user.sub, companyId: user.companyId },
       include: { customRole: true, designation: true },
     });
+    if (
+      !employee ||
+      employee.isActive === false ||
+      ['RESIGNED', 'TERMINATED'].includes(employee.employmentStatus)
+    ) {
+      throw new ForbiddenException(
+        'Your account is inactive or no longer belongs to this organization. Please sign in again or contact your HR admin.',
+      );
+    }
+
+    const dbEffectiveRoles = Array.from(
+      new Set([
+        ...(employee.role ? [employee.role] : []),
+        ...(Array.isArray((employee as any).extraRoles)
+          ? (employee as any).extraRoles
+          : []),
+      ]),
+    );
+
+    // System Admins & Owners bypass all granular permission checks
+    if (
+      dbEffectiveRoles.includes('SUPER_ADMIN') ||
+      dbEffectiveRoles.includes('OWNER')
+    ) {
+      return true;
+    }
 
     const userPermissions = employee?.customRole?.permissions || [];
     const designation = employee?.designation;
@@ -59,66 +81,52 @@ export class PermissionsGuard implements CanActivate {
       // Check legacy custom role permissions
       if (userPermissions.includes(perm)) return true;
 
-      // Check new Designation modulePermissions
-      if (designation) {
-        // Parse e.g. "employee.delete" -> module: "employee", action: "delete"
-        const [rawModule, action] = perm.split('.');
-        if (!rawModule || !action) return false;
+      const [rawModule, action] = perm.split('.');
+      if (!rawModule || !action) return false;
 
-        // Normalise module names to match designations config keys
-        let moduleKey = rawModule.toLowerCase();
-        if (moduleKey === 'employee') moduleKey = 'employees';
-        if (moduleKey === 'task') moduleKey = 'tasks';
-        if (moduleKey === 'document') moduleKey = 'documents';
-        if (moduleKey === 'schedule') moduleKey = 'schedules';
-        if (moduleKey === 'announcement') moduleKey = 'employees';
-        if (moduleKey === 'system') moduleKey = 'settings';
-        if (moduleKey === 'leaves') moduleKey = 'leave';
-        if (moduleKey === 'shift') moduleKey = 'shifts';
+      let moduleKey = rawModule.toLowerCase();
+      // Normalise module names to match designations config keys
+      if (moduleKey === 'employee') moduleKey = 'employees';
+      if (moduleKey === 'task') moduleKey = 'tasks';
+      if (moduleKey === 'document') moduleKey = 'documents';
+      if (moduleKey === 'schedule') moduleKey = 'schedules';
+      if (moduleKey === 'announcement') moduleKey = 'employees';
+      if (moduleKey === 'system') moduleKey = 'settings';
+      if (moduleKey === 'leaves') moduleKey = 'leave';
+      if (moduleKey === 'shift') moduleKey = 'shifts';
 
-        const grantEntry = grantMap.get(moduleKey);
-        const modulePerms = [
-          ...(((designation.modulePermissions as any)?.[moduleKey] || []) as string[]),
-          ...(grantEntry ? Array.from(grantEntry.actions) : []),
-        ] as string[];
-
-        // 'manage' requires any mutation permission (create/edit/delete)
-        if (action === 'manage') {
-          return (
-            modulePerms.includes('create') ||
-            modulePerms.includes('edit') ||
-            modulePerms.includes('delete')
-          );
-        }
-
-        return modulePerms.includes(action);
-      }
-
-      // Default role fallback for HR_HEAD and MANAGER if no designation was assigned
-      if (user.role === 'HR_HEAD') {
-        return true;
-      }
-
-      if (user.role === 'MANAGER') {
-        const [rawModule, action] = perm.split('.');
-        let moduleKey = rawModule?.toLowerCase();
-        if (moduleKey === 'employee') moduleKey = 'employees';
-        if (moduleKey === 'task') moduleKey = 'tasks';
-        if (moduleKey === 'document') moduleKey = 'documents';
-        if (moduleKey === 'schedule') moduleKey = 'schedules';
-        if (moduleKey === 'leaves') moduleKey = 'leave';
-
-        // Managers can view and edit attendance, leave, tasks, schedules, employees
+      // v3.45.0 — SYSTEM-ROLE FLOOR checks BOTH primary role and extraRoles
+      // (effectiveRoles), so multi-role HR_HEADs and MANAGERs never get 403
+      // on the Company Register or day-to-day modules.
+      if (dbEffectiveRoles.includes('HR_HEAD')) return true;
+      if (dbEffectiveRoles.includes('MANAGER')) {
+        // Managers keep view/edit/manage on the day-to-day modules.
         if (
           ['employees', 'attendance', 'leave', 'tasks', 'schedules'].includes(
             moduleKey,
-          )
+          ) &&
+          ['view', 'edit', 'manage'].includes(action)
         ) {
-          return action === 'view' || action === 'edit' || action === 'manage';
+          return true;
         }
       }
 
-      return false;
+      const grantEntry = grantMap.get(moduleKey);
+      const modulePerms = [
+        ...(((designation?.modulePermissions as any)?.[moduleKey] || []) as string[]),
+        ...(grantEntry ? Array.from(grantEntry.actions) : []),
+      ] as string[];
+
+      // 'manage' requires any mutation permission (create/edit/delete)
+      if (action === 'manage') {
+        return (
+          modulePerms.includes('create') ||
+          modulePerms.includes('edit') ||
+          modulePerms.includes('delete')
+        );
+      }
+
+      return modulePerms.includes(action);
     });
 
     if (!hasPermission) {

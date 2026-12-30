@@ -82,6 +82,9 @@ export class UpdateCompanySettingsDto {
   @IsBoolean()
   @IsOptional()
   allowMultiPunch?: boolean;
+  // v3.42.6 — auto clock-out at shift end
+  autoClockOutEnabled?: boolean;
+  autoClockOutGraceMinutes?: number;
 
   @IsBoolean()
   @IsOptional()
@@ -131,6 +134,26 @@ export class UpdateCompanySettingsDto {
   @IsIn(['WARN', 'BLOCK'])
   @IsOptional()
   breakEnforcement?: string;
+
+  // ── v3.44.0 — Break movement geofence + Face ID attendance ──────────────
+  @IsBoolean()
+  @IsOptional()
+  breakMovementEnabled?: boolean;
+
+  @IsNumber()
+  @Min(0)
+  @IsOptional()
+  breakMovementRadiusMeters?: number;
+
+  @IsBoolean()
+  @IsOptional()
+  faceIdEnabled?: boolean;
+
+  @IsNumber()
+  @Min(0)
+  @Max(2)
+  @IsOptional()
+  faceIdMaxDistance?: number;
 
   // Leave Defaults
   @IsNumber()
@@ -234,6 +257,63 @@ export class UpdateCompanySettingsDto {
   @IsString()
   @IsOptional()
   payslipHeaderUrl?: string;
+
+  // v3.47.0 — Global Salary Slip PDF Template, Dual Address, Signature & Late Penalty
+  @IsString()
+  @IsOptional()
+  payslipTemplate?: string;
+
+  @IsString()
+  @IsOptional()
+  payslipAddressMode?: string;
+
+  @IsBoolean()
+  @IsOptional()
+  payslipShowBankDetails?: boolean;
+
+  @IsBoolean()
+  @IsOptional()
+  payslipShowSignature?: boolean;
+
+  @IsString()
+  @IsOptional()
+  payslipSignatoryName?: string;
+
+  @IsString()
+  @IsOptional()
+  payslipSignatoryDesignation?: string;
+
+  @IsString()
+  @IsOptional()
+  payslipSignatureUrl?: string;
+
+  @IsString()
+  @IsOptional()
+  payslipSecondarySignatoryName?: string;
+
+  @IsString()
+  @IsOptional()
+  payslipSecondarySignatoryDesignation?: string;
+
+  @IsString()
+  @IsOptional()
+  payslipSecondarySignatureUrl?: string;
+
+  @IsBoolean()
+  @IsOptional()
+  latePenaltyEnabled?: boolean;
+
+  @IsString()
+  @IsOptional()
+  latePenaltyMode?: string;
+
+  @IsNumber()
+  @IsOptional()
+  latePenaltyThreshold?: number;
+
+  @IsNumber()
+  @IsOptional()
+  latePenaltyRate?: number;
 
   @IsBoolean()
   @IsOptional()

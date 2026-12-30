@@ -191,13 +191,14 @@ export class StatutoryChallanService {
         epsWages: totalEpsWages,
         edliWages: totalEdliWages,
       },
-      // A/c heads exactly as the EPFO portal challan entry screen expects them
+      // A/c heads exactly as the EPFO portal ECR challan entry screen expects them
+      // (A/c 1 = EPF EE + ER diff, A/c 2 = EPF Admin, A/c 10 = EPS, A/c 21 = EDLI, A/c 22 = EDLI Admin)
       accounts: [
-        { accountNo: 'A/c 1', label: 'EPF Employee Share', basis: `12% of EPF wages (ceiling ₹${EPFO_WAGE_CEILING})`, amount: totalEeEpf },
-        { accountNo: 'A/c 2', label: 'EPS Employer Share', basis: `8.33% of EPS wages, max ₹${EPS_MAX_SHARE}/member`, amount: totalErEps },
-        { accountNo: 'A/c 10', label: 'EPF Employer Difference', basis: '12% − 8.33% employer balance', amount: totalErEpfDiff },
+        { accountNo: 'A/c 1', label: 'EPF Employee Share + Employer Diff', basis: `12% EE + 3.67% ER diff of EPF wages (ceiling ₹${EPFO_WAGE_CEILING})`, amount: totalEeEpf + totalErEpfDiff },
+        { accountNo: 'A/c 2', label: 'EPF Admin Charges', basis: `${(adminRate * 100).toFixed(2)}% of EPF wages (min ₹500)`, amount: totalAdmin },
+        { accountNo: 'A/c 10', label: 'EPS Employer Share (Pension)', basis: `8.33% of EPS wages, max ₹${EPS_MAX_SHARE}/member`, amount: totalErEps },
         { accountNo: 'A/c 21', label: 'EDLI Charges', basis: `${((rates['EDLI'] ?? 0.005) * 100).toFixed(2)}% of EDLI wages`, amount: totalEdli },
-        { accountNo: 'A/c 22', label: 'EPF Admin Charges', basis: `${(adminRate * 100).toFixed(2)}% of EPF wages (min ₹500)`, amount: totalAdmin },
+        { accountNo: 'A/c 22', label: 'EDLI Admin Charges', basis: '0.00% (waived by EPFO)', amount: 0 },
       ],
       grandTotal: pfGrandTotal,
       members: pfMembers,

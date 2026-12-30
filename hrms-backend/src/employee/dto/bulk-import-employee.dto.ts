@@ -99,6 +99,24 @@ export class BulkImportEmployeeRowDto {
   @IsString()
   pfAccountNumber?: string;
 
+  // ── v3.43.0 — bank details columns (round-trip with the export template's
+  // "PAN / Bank A/C / IFSC" columns). Encrypted at rest by the service layer.
+  @IsOptional()
+  @IsString()
+  bankName?: string;
+
+  @IsOptional()
+  @IsString()
+  accountNumber?: string;
+
+  @IsOptional()
+  @IsString()
+  ifscCode?: string;
+
+  @IsOptional()
+  @IsString()
+  panNumber?: string;
+
   @IsOptional()
   @IsString()
   confirmationDate?: string;

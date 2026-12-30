@@ -138,9 +138,25 @@ function PayrollDashboardInner() {
 
   // Bulk status transition (DRAFT/PENDING → APPROVED, APPROVED → PAID) via
   // POST /payroll/bulk-status { ids, status } → { updated, skipped }
+  const [payoutMeta, setPayoutMeta] = useState({
+    paymentMode: "NEFT",
+    paymentBankName: "",
+    paymentBankAccount: "",
+    paymentRef: "",
+    paidDate: new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(new Date()),
+    paymentRemarks: "",
+  });
+
   const bulkMutation = useMutation({
-    mutationFn: async ({ ids, status }: { ids: string[]; status: "APPROVED" | "PAID" }) =>
-      payrollApi.bulkStatus(ids, status),
+    mutationFn: async ({
+      ids,
+      status,
+      paymentMeta,
+    }: {
+      ids: string[];
+      status: "APPROVED" | "PAID";
+      paymentMeta?: typeof payoutMeta;
+    }) => payrollApi.bulkStatus(ids, status, paymentMeta),
     onSuccess: (result: { updated: number; skipped?: Array<{ id: string; reason: string }> }, vars) => {
       queryClient.invalidateQueries({ queryKey: ["companyPayroll"] });
       const verb = vars.status === "APPROVED" ? "approved" : "marked paid";
@@ -857,6 +873,75 @@ function PayrollDashboardInner() {
               </p>
             )}
           </div>
+          {bulkAction === "PAID" && (
+            <div className="space-y-2.5 text-xs pt-1">
+              <div className="grid grid-cols-2 gap-2.5">
+                <label className="space-y-1">
+                  <span className="font-medium text-foreground">Payment Mode</span>
+                  <select
+                    className="w-full h-9 rounded-md border border-input bg-background px-2.5 text-xs"
+                    value={payoutMeta.paymentMode}
+                    onChange={(e) => setPayoutMeta((p) => ({ ...p, paymentMode: e.target.value }))}
+                  >
+                    <option value="NEFT">NEFT</option>
+                    <option value="RTGS">RTGS</option>
+                    <option value="IMPS">IMPS</option>
+                    <option value="UPI">UPI</option>
+                    <option value="BANK_TRANSFER">Bank Transfer</option>
+                    <option value="CHEQUE">Cheque</option>
+                    <option value="CASH">Cash</option>
+                  </select>
+                </label>
+                <label className="space-y-1">
+                  <span className="font-medium text-foreground">Paid Date (IST)</span>
+                  <Input
+                    type="date"
+                    className="h-9 text-xs"
+                    value={payoutMeta.paidDate}
+                    onChange={(e) => setPayoutMeta((p) => ({ ...p, paidDate: e.target.value }))}
+                  />
+                </label>
+              </div>
+              <div className="grid grid-cols-2 gap-2.5">
+                <label className="space-y-1">
+                  <span className="font-medium text-foreground">Source Bank Name</span>
+                  <Input
+                    placeholder="e.g. HDFC Bank"
+                    className="h-9 text-xs"
+                    value={payoutMeta.paymentBankName}
+                    onChange={(e) => setPayoutMeta((p) => ({ ...p, paymentBankName: e.target.value }))}
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="font-medium text-foreground">Source A/C (last 4)</span>
+                  <Input
+                    placeholder="e.g. ••4821"
+                    className="h-9 text-xs font-mono"
+                    value={payoutMeta.paymentBankAccount}
+                    onChange={(e) => setPayoutMeta((p) => ({ ...p, paymentBankAccount: e.target.value }))}
+                  />
+                </label>
+              </div>
+              <label className="space-y-1 block">
+                <span className="font-medium text-foreground">UTR / Transaction / Cheque Ref</span>
+                <Input
+                  placeholder="Optional bank transfer reference"
+                  className="h-9 text-xs font-mono"
+                  value={payoutMeta.paymentRef}
+                  onChange={(e) => setPayoutMeta((p) => ({ ...p, paymentRef: e.target.value }))}
+                />
+              </label>
+              <label className="space-y-1 block">
+                <span className="font-medium text-foreground">Remarks (Finance Ledger)</span>
+                <Input
+                  placeholder="e.g. Dec 2026 salary batch"
+                  className="h-9 text-xs"
+                  value={payoutMeta.paymentRemarks}
+                  onChange={(e) => setPayoutMeta((p) => ({ ...p, paymentRemarks: e.target.value }))}
+                />
+              </label>
+            </div>
+          )}
           <DialogFooter>
             <Button variant="outline" onClick={() => setBulkAction(null)}>Cancel</Button>
             <Button
@@ -865,6 +950,15 @@ function PayrollDashboardInner() {
                 bulkMutation.mutate({
                   ids: (bulkAction === "APPROVED" ? approveableSelected : payableSelected).map((r) => r.id),
                   status: bulkAction!,
+                  paymentMeta:
+                    bulkAction === "PAID"
+                      ? {
+                          ...payoutMeta,
+                          paidDate: payoutMeta.paidDate
+                            ? new Date(`${payoutMeta.paidDate}T12:00:00+05:30`).toISOString()
+                            : undefined,
+                        }
+                      : undefined,
                 })
               }
               disabled={bulkMutation.isPending || eligibleForBulk === 0}

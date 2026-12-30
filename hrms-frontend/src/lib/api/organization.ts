@@ -12,6 +12,13 @@ export interface Branch {
   longitude?: number | null;
   allowedRadiusMeters?: number | null;
   clockOutRadiusEnforced?: boolean | null;
+  breakMovementEnabled?: boolean | null;
+  breakMovementRadiusMeters?: number | null;
+  payslipTemplate?: string | null;
+  payslipAddressMode?: string | null;
+  payslipSignatoryName?: string | null;
+  payslipSignatoryDesignation?: string | null;
+  payslipSignatureUrl?: string | null;
   isHeadquarters?: boolean;
   headEmployeeId?: string | null;
   headEmployee?: { id: string; firstName: string; lastName: string; email: string } | null;
@@ -92,6 +99,8 @@ export const organizationApi = {
     longitude?: number | null;
     allowedRadiusMeters?: number | null;
     clockOutRadiusEnforced?: boolean | null;
+    breakMovementEnabled?: boolean | null;
+    breakMovementRadiusMeters?: number | null;
     isHeadquarters?: boolean;
     headEmployeeId?: string | null;
     // v3.41.0 — per-branch HR head
@@ -120,6 +129,13 @@ export const organizationApi = {
       longitude?: number | null;
       allowedRadiusMeters?: number | null;
       clockOutRadiusEnforced?: boolean | null;
+      breakMovementEnabled?: boolean | null;
+      breakMovementRadiusMeters?: number | null;
+      payslipTemplate?: string | null;
+      payslipAddressMode?: string | null;
+      payslipSignatoryName?: string | null;
+      payslipSignatoryDesignation?: string | null;
+      payslipSignatureUrl?: string | null;
       isHeadquarters?: boolean;
       headEmployeeId?: string | null;
       // v3.41.0 — per-branch HR head

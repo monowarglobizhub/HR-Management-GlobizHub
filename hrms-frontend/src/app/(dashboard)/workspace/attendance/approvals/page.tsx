@@ -155,6 +155,9 @@ export default function AttendanceApprovalsPage() {
                       {req.type === "OUT_PERMISSION" && (
                         <Badge variant="outline" className="bg-sky-50 text-sky-700 border-sky-200">Permission (out)</Badge>
                       )}
+                      {req.type === "HOLIDAY_WORK" && (
+                        <Badge variant="outline" className="bg-violet-50 text-violet-700 border-violet-200">Work on holiday</Badge>
+                      )}
                       {(!req.type || req.type === "CHECK_IN_OUT") && (
                         <Badge variant="outline" className="bg-slate-50 text-slate-700 border-slate-200">Clock fix</Badge>
                       )}

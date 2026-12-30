@@ -1,17 +1,16 @@
 "use client";
 
 /**
- * v3.35.0 — dedicated Branches page (direct Core HR sidebar item).
- *
- * Branches (office locations with attendance geofences) were previously only
- * editable inside the Company Settings tab. This page gives Core HR a direct
- * list with inline create/delete; geofence/Wi-Fi/IP policy editing stays in
- * the full settings page.
+ * v3.45.0 — Branches management page with:
+ *  - Inline create / delete / search
+ *  - Branch Head & Branch HR Head assignment (entire branch reporting managers!)
+ *  - Per-branch every-minute GPS tracking override (Inherit / ON / OFF + radius)
+ *  - Per-branch clock-out radius toggle
  */
 
 import { useMemo, useState } from "react";
 import Link from "next/link";
-import { organizationApi } from "@/lib/api";
+import { organizationApi, employeesApi } from "@/lib/api";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   Plus,
@@ -21,15 +20,20 @@ import {
   Building2,
   Search,
   Star,
+  UserCheck,
+  Navigation,
 } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
+import { useToast } from "@/components/ToastProvider";
+import { PAYSLIP_TEMPLATES } from "@/lib/payslipTemplates";
 
 export default function BranchesPage() {
   const queryClient = useQueryClient();
+  const { toast } = useToast();
 
   // v3.38.1 — per-branch clock-out policy: within geofence radius vs any location
   const toggleClockOutRadius = (branch: any) =>
@@ -37,7 +41,32 @@ export default function BranchesPage() {
       .updateBranch(branch.id, {
         clockOutRadiusEnforced: branch.clockOutRadiusEnforced === false,
       })
-      .then(() => queryClient.invalidateQueries({ queryKey: ["branches"] }));
+      .then(() => {
+        queryClient.invalidateQueries({ queryKey: ["branches"] });
+        toast({ title: "Updated clock-out policy", variant: "success" });
+      })
+      .catch((err: any) =>
+        toast({
+          title: err?.response?.data?.message || "Failed to update branch",
+          variant: "error",
+        }),
+      );
+
+  // v3.45.0 — cycle per-branch every-minute GPS tracking: inherit (null) → ON (true) → OFF (false)
+  const updateBranchMutation = useMutation({
+    mutationFn: ({ id, data }: { id: string; data: any }) =>
+      organizationApi.updateBranch(id, data),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["branches"] });
+      toast({ title: "Branch updated", variant: "success" });
+    },
+    onError: (err: any) =>
+      toast({
+        title: err?.response?.data?.message || "Failed to update branch",
+        variant: "error",
+      }),
+  });
+
   const [newName, setNewName] = useState("");
   const [newCity, setNewCity] = useState("");
   const [search, setSearch] = useState("");
@@ -47,6 +76,14 @@ export default function BranchesPage() {
     queryFn: () => organizationApi.getBranches(),
   });
 
+  const { data: employeesData } = useQuery({
+    queryKey: ["employees-branch-heads"],
+    queryFn: () => employeesApi.getAll({ limit: 1000 }),
+  });
+  const employees: any[] = Array.isArray(employeesData)
+    ? employeesData
+    : employeesData?.data || employeesData?.employees || [];
+
   const createMutation = useMutation({
     mutationFn: (data: { name: string; city?: string }) =>
       organizationApi.createBranch({ name: data.name, city: data.city }),
@@ -54,14 +91,26 @@ export default function BranchesPage() {
       queryClient.invalidateQueries({ queryKey: ["branches"] });
       setNewName("");
       setNewCity("");
+      toast({ title: "Branch added", variant: "success" });
     },
-    onError: (err: any) => alert(err.response?.data?.message || "Failed to add branch"),
+    onError: (err: any) =>
+      toast({
+        title: err?.response?.data?.message || "Failed to add branch",
+        variant: "error",
+      }),
   });
 
   const deleteMutation = useMutation({
     mutationFn: (id: string) => organizationApi.deleteBranch(id),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["branches"] }),
-    onError: (err: any) => alert(err.response?.data?.message || "Failed to delete branch"),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["branches"] });
+      toast({ title: "Branch deleted", variant: "success" });
+    },
+    onError: (err: any) =>
+      toast({
+        title: err?.response?.data?.message || "Failed to delete branch",
+        variant: "error",
+      }),
   });
 
   const filtered = useMemo(() => {
@@ -76,14 +125,14 @@ export default function BranchesPage() {
   }, [branches, search]);
 
   return (
-    <div className="max-w-4xl mx-auto space-y-5">
+    <div className="max-w-5xl mx-auto space-y-5">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-border">
         <div>
           <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-foreground">
-            Branches
+            Branches &amp; Branch Heads
           </h1>
           <p className="text-xs text-muted-foreground mt-1">
-            Office locations used for attendance geofences, holidays and employee assignment. Geofence / Wi-Fi policies are edited in Company Settings.
+            Assign Branch Head &amp; Branch HR Head (entire-branch reporting managers), configure every-minute GPS tracking per branch, and control clock-out policy.
           </p>
         </div>
         <Link
@@ -140,9 +189,9 @@ export default function BranchesPage() {
       </div>
 
       {isLoading ? (
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
           {[0, 1, 2, 3].map((i) => (
-            <Skeleton key={i} className="h-24 rounded-xl" />
+            <Skeleton key={i} className="h-44 rounded-xl" />
           ))}
         </div>
       ) : filtered.length === 0 ? (
@@ -160,61 +209,191 @@ export default function BranchesPage() {
           </CardContent>
         </Card>
       ) : (
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          {filtered.map((branch: any) => (
-            <Card key={branch.id} className="group">
-              <CardContent className="p-4 flex items-start justify-between gap-3">
-                <div className="min-w-0 flex items-start gap-3">
-                  <div className="size-9 rounded-xl bg-primary/10 flex items-center justify-center shrink-0">
-                    <MapPin className="size-4.5 text-primary" />
-                  </div>
-                  <div className="min-w-0">
-                    <p className="text-sm font-semibold text-foreground truncate flex items-center gap-1.5">
-                      {branch.name}
-                      {branch.isHeadquarters && (
-                        <Badge variant="secondary" className="text-[10px] gap-0.5">
-                          <Star className="size-2.5" /> HQ
-                        </Badge>
-                      )}
-                    </p>
-                    <p className="text-xs text-muted-foreground truncate mt-0.5">
-                      {[branch.city, branch.address].filter(Boolean).join(" · ") || "No address set"}
-                    </p>
-                    {branch.allowedRadiusMeters != null && (
-                      <p className="text-[11px] text-muted-foreground/80 mt-0.5">
-                        Geofence radius: {branch.allowedRadiusMeters} m
-                      </p>
-                    )}
-                    <div className="mt-1.5">
-                      <Badge
-                        variant={branch.clockOutRadiusEnforced === false ? "secondary" : "default"}
-                        className="text-[10px] cursor-pointer"
-                        title="Click to switch this branch's clock-out policy"
-                        onClick={() => toggleClockOutRadius(branch)}
-                      >
-                        {branch.clockOutRadiusEnforced === false
-                          ? "Clock-out: any location"
-                          : "Clock-out: within radius"}
-                      </Badge>
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+          {filtered.map((branch: any) => {
+            const gpsMode =
+              branch.breakMovementEnabled === true
+                ? "on"
+                : branch.breakMovementEnabled === false
+                  ? "off"
+                  : "inherit";
+            return (
+              <Card key={branch.id} className="group">
+                <CardContent className="p-4 space-y-3">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0 flex items-start gap-3">
+                      <div className="size-9 rounded-xl bg-primary/10 flex items-center justify-center shrink-0">
+                        <MapPin className="size-4.5 text-primary" />
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-sm font-semibold text-foreground truncate flex items-center gap-1.5">
+                          {branch.name}
+                          {branch.isHeadquarters && (
+                            <Badge variant="secondary" className="text-[10px] gap-0.5">
+                              <Star className="size-2.5" /> HQ
+                            </Badge>
+                          )}
+                        </p>
+                        <p className="text-xs text-muted-foreground truncate mt-0.5">
+                          {[branch.city, branch.address].filter(Boolean).join(" · ") || "No address set"}
+                        </p>
+                        {branch.allowedRadiusMeters != null && (
+                          <p className="text-[11px] text-muted-foreground/80 mt-0.5">
+                            Geofence radius: {branch.allowedRadiusMeters} m
+                          </p>
+                        )}
+                      </div>
                     </div>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="text-destructive hover:bg-destructive/10 shrink-0"
+                      disabled={deleteMutation.isPending}
+                      onClick={() => {
+                        if (window.confirm(`Delete branch "${branch.name}"? Departments linked to it will be unassigned.`)) {
+                          deleteMutation.mutate(branch.id);
+                        }
+                      }}
+                    >
+                      <Trash2 className="size-4" />
+                    </Button>
                   </div>
-                </div>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  className="text-destructive hover:bg-destructive/10 shrink-0"
-                  disabled={deleteMutation.isPending}
-                  onClick={() => {
-                    if (window.confirm(`Delete branch "${branch.name}"? Departments linked to it will be unassigned.`)) {
-                      deleteMutation.mutate(branch.id);
-                    }
-                  }}
-                >
-                  <Trash2 className="size-4" />
-                </Button>
-              </CardContent>
-            </Card>
-          ))}
+
+                  {/* Entire-branch reporting managers */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-2 border-t border-border/60">
+                    <label className="space-y-1">
+                      <span className="flex items-center gap-1 text-[11px] font-medium text-muted-foreground">
+                        <UserCheck className="size-3" /> Branch Head
+                      </span>
+                      <select
+                        className="w-full h-8 rounded-md border border-input bg-background px-2 text-xs"
+                        value={branch.headEmployeeId || ""}
+                        onChange={(e) =>
+                          updateBranchMutation.mutate({
+                            id: branch.id,
+                            data: { headEmployeeId: e.target.value || null },
+                          })
+                        }
+                      >
+                        <option value="">— Unassigned —</option>
+                        {employees.map((emp: any) => (
+                          <option key={emp.id} value={emp.id}>
+                            {emp.firstName} {emp.lastName}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="space-y-1">
+                      <span className="flex items-center gap-1 text-[11px] font-medium text-muted-foreground">
+                        <UserCheck className="size-3" /> Branch HR Head
+                      </span>
+                      <select
+                        className="w-full h-8 rounded-md border border-input bg-background px-2 text-xs"
+                        value={branch.hrHeadEmployeeId || ""}
+                        onChange={(e) =>
+                          updateBranchMutation.mutate({
+                            id: branch.id,
+                            data: { hrHeadEmployeeId: e.target.value || null },
+                          })
+                        }
+                      >
+                        <option value="">— Unassigned —</option>
+                        {employees.map((emp: any) => (
+                          <option key={emp.id} value={emp.id}>
+                            {emp.firstName} {emp.lastName}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
+
+                  {/* Per-branch GPS & clock-out toggles */}
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <div className="flex items-center gap-1.5">
+                      <Navigation className="size-3 text-muted-foreground" />
+                      <span className="text-[11px] text-muted-foreground">1-min GPS:</span>
+                      <select
+                        className="h-7 rounded-md border border-input bg-background px-2 text-[11px]"
+                        value={gpsMode}
+                        onChange={(e) => {
+                          const val =
+                            e.target.value === "on"
+                              ? true
+                              : e.target.value === "off"
+                                ? false
+                                : null;
+                          updateBranchMutation.mutate({
+                            id: branch.id,
+                            data: { breakMovementEnabled: val },
+                          });
+                        }}
+                      >
+                        <option value="inherit">Use company default</option>
+                        <option value="on">Enabled for branch</option>
+                        <option value="off">Disabled for branch</option>
+                      </select>
+                    </div>
+                    <Badge
+                      variant={branch.clockOutRadiusEnforced === false ? "secondary" : "default"}
+                      className="text-[10px] cursor-pointer"
+                      title="Click to switch this branch's clock-out policy"
+                      onClick={() => toggleClockOutRadius(branch)}
+                    >
+                      {branch.clockOutRadiusEnforced === false
+                        ? "Clock-out: any location"
+                        : "Clock-out: within radius"}
+                    </Badge>
+                  </div>
+
+                  {/* Per-branch Salary Slip PDF Template & Address Mode override */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-2 border-t border-border/60">
+                    <label className="space-y-1">
+                      <span className="text-[11px] font-medium text-muted-foreground">
+                        Payslip Template Override
+                      </span>
+                      <select
+                        className="w-full h-8 rounded-md border border-input bg-background px-2 text-[11px]"
+                        value={branch.payslipTemplate || ""}
+                        onChange={(e) =>
+                          updateBranchMutation.mutate({
+                            id: branch.id,
+                            data: { payslipTemplate: e.target.value || null },
+                          })
+                        }
+                      >
+                        <option value="">Use company global template</option>
+                        {PAYSLIP_TEMPLATES.map((t) => (
+                          <option key={t.id} value={t.id}>
+                            {t.name}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="space-y-1">
+                      <span className="text-[11px] font-medium text-muted-foreground">
+                        Payslip Address Mode
+                      </span>
+                      <select
+                        className="w-full h-8 rounded-md border border-input bg-background px-2 text-[11px]"
+                        value={branch.payslipAddressMode || ""}
+                        onChange={(e) =>
+                          updateBranchMutation.mutate({
+                            id: branch.id,
+                            data: { payslipAddressMode: e.target.value || null },
+                          })
+                        }
+                      >
+                        <option value="">Use company default</option>
+                        <option value="BRANCH">Branch Office only</option>
+                        <option value="HQ">Head Office (HQ) only</option>
+                        <option value="BOTH">Both HQ &amp; Branch</option>
+                      </select>
+                    </label>
+                  </div>
+                </CardContent>
+              </Card>
+            );
+          })}
         </div>
       )}
 

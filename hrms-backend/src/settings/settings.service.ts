@@ -26,11 +26,17 @@ const ALLOWED_SETTINGS_FIELDS = new Set([
   'enableMockLocation',
   'oneDevicePerEmployee',
   'allowMultiPunch',
+  'autoClockOutEnabled',
+  'autoClockOutGraceMinutes',
   'enableSplitShifts',
   'breakAllowanceDailyMinutes',
   'breakAllowanceWeeklyMinutes',
   'breakAllowanceMonthlyMinutes',
   'breakEnforcement',
+  'breakMovementEnabled', // v3.44.0 — break movement geofence
+  'breakMovementRadiusMeters',
+  'faceIdEnabled', // v3.44.0 — Face ID attendance
+  'faceIdMaxDistance',
   'officeStartTime',
   'officeEndTime',
   'gracePeriodMinutes',
@@ -64,6 +70,20 @@ const ALLOWED_SETTINGS_FIELDS = new Set([
   'reportEmailRecipients',
   'reportEmailBranchId',
   'payslipHeaderUrl',
+  'payslipTemplate',
+  'payslipAddressMode',
+  'payslipShowBankDetails',
+  'payslipShowSignature',
+  'payslipSignatoryName',
+  'payslipSignatoryDesignation',
+  'payslipSignatureUrl',
+  'payslipSecondarySignatoryName',
+  'payslipSecondarySignatoryDesignation',
+  'payslipSecondarySignatureUrl',
+  'latePenaltyEnabled',
+  'latePenaltyMode',
+  'latePenaltyThreshold',
+  'latePenaltyRate',
   'overtimeIncludesShiftSwaps',
   'employeeIdFormat',
   'employeeIdPrefix',
@@ -270,10 +290,11 @@ export class SettingsService {
 
     let logoUrl: string | null = null;
     if (file) {
-      const okTypes = ['image/png', 'image/jpeg', 'image/webp', 'image/svg+xml'];
+      // SVG removed to prevent stored XSS when uploaded to public buckets / S3.
+      const okTypes = ['image/png', 'image/jpeg', 'image/webp'];
       if (!okTypes.includes(file.mimetype)) {
         throw new BadRequestException(
-          'Logo must be a PNG, JPG, WEBP or SVG image.',
+          'Logo must be a PNG, JPG or WEBP image.',
         );
       }
       if (file.size > 2 * 1024 * 1024) {
@@ -288,6 +309,8 @@ export class SettingsService {
       general: 'companyLogo',
       sidebar: 'sidebarLogo',
       payslip: 'payslipLogo',
+      signature: 'payslipSignatureUrl',
+      secondarySignature: 'payslipSecondarySignatureUrl',
     };
     const column = LOGO_COLUMN[(kind || 'general').toLowerCase()] || 'companyLogo';
 

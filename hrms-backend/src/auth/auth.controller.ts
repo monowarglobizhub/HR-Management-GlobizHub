@@ -1,5 +1,6 @@
 // src/auth/auth.controller.ts
 import {
+  BadRequestException,
   Controller,
   Post,
   Body,
@@ -27,6 +28,7 @@ import { ResetPasswordDto } from './dto/reset-password.dto';
 export class AuthController {
   constructor(private authService: AuthService) {}
 
+  @Throttle({ default: { limit: 5, ttl: 60000 } })
   @Post('register')
   async register(@Body() dto: RegisterWizardDto) {
     return this.authService.registerWizard(dto);
@@ -50,6 +52,7 @@ export class AuthController {
     );
   }
 
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
   @Post('check-registration-email')
   async checkRegistrationEmail(@Body() dto: CheckRegistrationEmailDto) {
     return this.authService.checkRegistrationEmail(dto.email);
@@ -72,6 +75,15 @@ export class AuthController {
   @HttpCode(HttpStatus.OK)
   @Post('login')
   async login(@Body() signInDto: Record<string, any>) {
+    if (
+      !signInDto ||
+      typeof signInDto.email !== 'string' ||
+      !signInDto.email.trim() ||
+      typeof signInDto.password !== 'string' ||
+      !signInDto.password
+    ) {
+      throw new BadRequestException('Email/username and password are required');
+    }
     return this.authService.login(signInDto.email, signInDto.password);
   }
 

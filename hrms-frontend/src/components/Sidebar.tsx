@@ -6,6 +6,8 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
   LayoutDashboard,
+  Activity,
+  ShieldCheck,
   Users,
   CalendarClock,
   CalendarDays,
@@ -90,12 +92,23 @@ export default function Sidebar({
   const { sidebarModuleKeys, designation, canAccessModule } = usePermissions();
   const { isEnabled: planModuleEnabled, moduleUpgradePlan } = usePlanModules();
 
-  const isManagerMode = user?.role === "MANAGER" && !isViewAsUser;
-  const isSimulatedUser = user?.role === "MANAGER" && isViewAsUser;
+  const effectiveRoles: string[] = Array.from(
+    new Set([
+      ...(user?.role ? [user.role] : []),
+      ...(Array.isArray((user as any)?.extraRoles) ? (user as any).extraRoles : []),
+      ...(Array.isArray((user as any)?.effectiveRoles) ? (user as any).effectiveRoles : []),
+      ...(Array.isArray((designation as any)?._effectiveRoles)
+        ? (designation as any)._effectiveRoles
+        : []),
+    ]),
+  );
+  const isManagerMode = effectiveRoles.includes("MANAGER") && !isViewAsUser;
+  const isSimulatedUser = effectiveRoles.includes("MANAGER") && isViewAsUser;
   const isAdminOrHR =
-    user?.role === "SUPER_ADMIN" ||
-    user?.role === "OWNER" ||
-    user?.role === "HR_HEAD";
+    effectiveRoles.includes("SUPER_ADMIN") ||
+    effectiveRoles.includes("OWNER") ||
+    effectiveRoles.includes("HR_HEAD");
+  const isManagerOrAbove = isAdminOrHR || isManagerMode;
 
   // v3.8: collapsible sidebar (icons-only rail). The choice persists per
   // browser in localStorage so the workspace opens the way the user left it.
@@ -267,9 +280,9 @@ export default function Sidebar({
         {
           key: "my_shifts",
           name: "My Shifts",
-          href: "/workspace/shifts",
+          href: "/workspace/schedules",
           icon: ArrowLeftRight,
-          planModuleKey: "shift_swaps",
+          planModuleKey: "schedules",
         },
         {
           key: "my_performance",
@@ -417,6 +430,38 @@ export default function Sidebar({
           planModuleKey: "attendance",
         },
         {
+          key: "attendance_live",
+          name: "Live Board",
+          href: "/workspace/attendance/live",
+          icon: Activity,
+          adminOnly: true,
+          planModuleKey: "attendance",
+        },
+        {
+          key: "attendance_approvals",
+          name: "Attendance Approvals",
+          href: "/workspace/attendance/approvals",
+          icon: UserCheck,
+          adminOnly: true,
+          planModuleKey: "attendance",
+        },
+        {
+          key: "shift_templates",
+          name: "Shift Templates",
+          href: "/workspace/shifts",
+          icon: Clock,
+          adminOnly: true,
+          planModuleKey: "shifts",
+        },
+        {
+          key: "manage_holidays",
+          name: "Holiday Calendar",
+          href: "/workspace/settings/holidays",
+          icon: CalendarDays,
+          adminOnly: true,
+          planModuleKey: "leave",
+        },
+        {
           key: "leave_approvals",
           name: "Leave Approvals",
           href: "/workspace/leave/admin",
@@ -484,8 +529,22 @@ export default function Sidebar({
                 planModuleKey: "payroll_console",
               },
               {
-                // v3.15.0: Gratuity (India) — Payment of Gratuity Act 1972
-                // estimator on its own page under the payroll module
+                key: "salary_sheet",
+                name: "Editable Salary Sheet",
+                href: "/workspace/payroll/salary-sheet",
+                icon: FileSpreadsheet,
+                adminOnly: true,
+                planModuleKey: "payroll",
+              },
+              {
+                key: "statutory_epf_esi",
+                name: "EPF & ESIC Statutory",
+                href: "/workspace/payroll/statutory",
+                icon: ShieldCheck,
+                adminOnly: true,
+                planModuleKey: "payroll",
+              },
+              {
                 key: "gratuity",
                 name: "Gratuity",
                 href: "/workspace/payroll/gratuity",
@@ -598,6 +657,7 @@ export default function Sidebar({
           name: "OCR Assistant",
           href: "/workspace/ocr",
           icon: ScanLine,
+          adminOnly: true,
           badge: "New",
           planModuleKey: "ocr_assistant",
         },
@@ -607,7 +667,21 @@ export default function Sidebar({
 
   // Helper to test if a user has access to a nav item
   const isItemVisible = (item: NavItem): boolean => {
-    if (item.adminOnly && !isAdminOrHR) return false;
+    // Strict adminOnly gate: NEVER let plain EMPLOYEE see "Manage Attendance",
+    // "Live Board", "Company Register", or "Leave Approvals" via the shared
+    // "attendance" / "leave" self-service sidebar key!
+    if (item.adminOnly && !isAdminOrHR) {
+      const canUseManagerOps =
+        !isViewAsUser &&
+        isManagerMode &&
+        [
+          "attendance",
+          "attendance_live",
+          "attendance_approvals",
+          "leave_approvals",
+        ].includes(item.key);
+      if (!canUseManagerOps) return false;
+    }
 
     // v3.30.0 — plan-wise gating: modules NOT included in the tenant's plan
     // stay VISIBLE but render disabled with an "Upgrade to {plan}" badge
@@ -788,14 +862,14 @@ export default function Sidebar({
       )}
     >
       <div className="flex flex-col flex-1 min-h-0">
-        {/* Brand Header */}
+        {/* Brand Header — clean single-row layout (role & designation display lives cleanly in top Navbar) */}
         <div
           className={cn(
-            "h-16 flex border-b border-hairline border-separator shrink-0",
-            collapsed ? "flex-col items-center justify-center gap-1 px-1.5" : "flex-col justify-center px-4"
+            "h-16 flex items-center border-b border-hairline border-separator shrink-0",
+            collapsed ? "flex-col justify-center gap-1 px-1.5" : "justify-between gap-2 px-4"
           )}
         >
-          <div className="flex items-center justify-between gap-1 w-full">
+          <div className="flex items-center justify-between gap-2 w-full min-w-0">
             {collapsed ? (
               <Link
                 href="/workspace/dashboard"
@@ -827,21 +901,21 @@ export default function Sidebar({
                 )}
               </Link>
             ) : (
-              <Link href="/workspace/dashboard" className="flex items-center gap-2.5" title={companyName}>
+              <Link href="/workspace/dashboard" className="flex items-center gap-2.5 min-w-0" title={companyName}>
                 {/* eslint-disable-next-line @next/next/no-img-element */}
                 {companyLogoUrl ? (
                   <img
                     src={companyLogoUrl}
                     alt={companyName}
-                    className="h-8 w-auto max-w-[150px] object-contain"
+                    className="h-8 w-auto max-w-[165px] object-contain"
                   />
                 ) : brandLogoUrl ? (
                   <Image
                     src={brandLogoUrl}
                     alt="GlobizHR"
-                    width={150}
+                    width={165}
                     height={32}
-                    className="h-8 w-auto max-w-[150px] object-contain"
+                    className="h-8 w-auto max-w-[165px] object-contain"
                   />
                 ) : (
                   <span className="flex items-center gap-2 min-w-0">
@@ -857,45 +931,15 @@ export default function Sidebar({
             )}
 
             {!collapsed && (
-              <div className="flex items-center gap-1.5">
-                {/* Role Badge */}
-                {isManagerMode && (
-                  <span className="text-[10px] font-semibold bg-primary/15 text-primary px-2 py-0.5 rounded-full border border-primary/20">
-                    Manager
-                  </span>
-                )}
-                {isSimulatedUser && (
-                  <span className="text-[10px] font-semibold bg-muted text-muted-foreground px-2 py-0.5 rounded-full border border-border">
-                    User
-                  </span>
-                )}
-                {isAdminOrHR && !isManagerMode && !isSimulatedUser && (
-                  <span className="text-[10px] font-semibold bg-primary/15 text-primary px-2 py-0.5 rounded-full border border-primary/20">
-                    Admin
-                  </span>
-                )}
-                {!isAdminOrHR && !isManagerMode && !isSimulatedUser && (
-                  <span
-                    className="text-[10px] font-semibold bg-muted text-muted-foreground px-2 py-0.5 rounded-full border border-border max-w-[120px] truncate"
-                    title={designation?.name || "Employee"}
-                  >
-                    {/* v3.35.3 — show the designation once set; "Employee" is
-                        only the fallback until a designation exists. */}
-                    {designation?.name || "Employee"}
-                  </span>
-                )}
-
-                {/* Collapse toggle */}
-                <button
-                  type="button"
-                  onClick={toggleCollapse}
-                  title="Collapse sidebar"
-                  aria-label="Collapse sidebar"
-                  className="p-1.5 rounded-lg text-muted-foreground hover:text-foreground hover:bg-muted/60 transition-colors outline-none focus-visible:ring-2 focus-visible:ring-primary"
-                >
-                  <PanelLeftClose className="size-4" />
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={toggleCollapse}
+                title="Collapse sidebar"
+                aria-label="Collapse sidebar"
+                className="p-1.5 rounded-lg shrink-0 text-muted-foreground hover:text-foreground hover:bg-muted/60 transition-colors outline-none focus-visible:ring-2 focus-visible:ring-primary"
+              >
+                <PanelLeftClose className="size-4" />
+              </button>
             )}
           </div>
 
@@ -909,23 +953,6 @@ export default function Sidebar({
             >
               <PanelLeftOpen className="size-4" />
             </button>
-          )}
-
-          {/* v3.35.3 — for plain employees the brand-row pill above already
-              carries the designation (or "Employee" until one is set), so the
-              colored designation badge only renders when the pill shows a
-              view-mode/admin label instead. */}
-          {!collapsed && designation && !isSimulatedUser && (isAdminOrHR || isManagerMode) && (
-            <span
-              className="mt-1 self-start text-[10px] font-medium px-2 py-0.5 rounded-full border border-hairline"
-              style={{
-                backgroundColor: `${designation.color}15`,
-                borderColor: `${designation.color}40`,
-                color: designation.color,
-              }}
-            >
-              {designation.name}
-            </span>
           )}
         </div>
 

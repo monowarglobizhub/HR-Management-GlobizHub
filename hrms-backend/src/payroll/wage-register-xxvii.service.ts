@@ -384,7 +384,8 @@ export class WageRegisterXxviiService {
         if (fill) {
           c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: fill } };
         }
-        if (numeric && typeof value === 'number') c.numFmt = '#,##0';
+        // Apply number format to BOTH numeric literals AND formula objects ({ formula })
+        if (numeric) c.numFmt = '#,##0';
       };
 
       set(COL.sl, idx + 1, GROUP_FILL.id);

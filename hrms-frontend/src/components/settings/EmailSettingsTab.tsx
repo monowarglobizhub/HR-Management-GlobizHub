@@ -560,9 +560,11 @@ export default function EmailSettingsTab() {
                 </Button>
               </div>
               {showPreview ? (
-                <div
-                  className="max-h-72 min-h-[200px] overflow-y-auto rounded-lg border bg-white p-4"
-                  dangerouslySetInnerHTML={{ __html: editBody }}
+                <iframe
+                  title="Email template preview"
+                  sandbox=""
+                  srcDoc={editBody}
+                  className="h-64 w-full rounded-lg border bg-white"
                 />
               ) : (
                 <textarea

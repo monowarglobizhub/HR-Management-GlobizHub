@@ -129,8 +129,8 @@ export class ModuleEntitlementGuard implements CanActivate {
         error: 'MODULE_NOT_INCLUDED',
         moduleKey: requiredModule,
         plan: plan.planName,
-        message: `The "${requiredModule}" module is not included in your ${plan.planName} plan. Upgrade your subscription to unlock it.`,
-        upgradeUrl: '/workspace/billing',
+        message: `Access blocked: The "${requiredModule}" module is not included in your current "${plan.planName}" plan. What to do: ask your Organization Owner to upgrade your plan under Settings → Billing (or contact GlobizHR support to enable a per-organization override).`,
+        upgradeUrl: '/workspace/settings/billing',
       },
       HttpStatus.FORBIDDEN,
     );

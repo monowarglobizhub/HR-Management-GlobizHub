@@ -4,6 +4,7 @@ import {
   BadRequestException,
   NotFoundException,
   ForbiddenException,
+  ConflictException,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { NotificationService } from '../notification/notification.service';
@@ -365,7 +366,7 @@ export class AttendanceService {
     for (let i = 0; i < openSessions.length; i++) {
       const s = openSessions[i];
       const next = openSessions[i + 1];
-      const endAt = next ? next.checkInTime : recordDayEnd;
+      const endAt = next ? next.checkInTime : sealAt;
       const hours =
         Math.round(
           ((endAt.getTime() - s.checkInTime.getTime()) / (1000 * 60 * 60)) *
@@ -390,7 +391,7 @@ export class AttendanceService {
       );
       await this.prisma.attendanceBreak.update({
         where: { id: openBreak.id },
-        data: { endedAt: recordDayEnd, minutes, endedBy: 'SYSTEM' },
+        data: { endedAt: sealAt, minutes, endedBy: 'SYSTEM' },
       });
       totalBreakMinutes += minutes;
     }
@@ -416,7 +417,7 @@ export class AttendanceService {
     await this.prisma.attendance.update({
       where: { id: rec.id },
       data: {
-        checkOutTime: recordDayEnd,
+        checkOutTime: sealAt,
         workingHours: totalWorkingHours,
         totalBreakMinutes,
       },
@@ -432,6 +433,199 @@ export class AttendanceService {
       adminId: rec.employeeId,
       note: 'Session sealed automatically at day end',
     }).catch(() => undefined);
+  }
+
+  /**
+  /**
+   * v3.42.6 — AUTO CLOCK-OUT AT SHIFT END (cron sweep, every 5 min).
+   * Forgets happen: an employee clocks in, works their shift, and leaves
+   * without punching out. This sweep closes today's open sessions at the
+   * shift's end time (+ a configurable grace window) so the hours land on
+   * the record the same day instead of being sealed "at day end" by the
+   * nightly stale sweep. Cross-midnight night shifts are skipped — their
+   * end time falls tomorrow and the existing sweeps own them.
+   */
+  async sweepAutoClockOuts(): Promise<number> {
+    const companies = await this.prisma.company.findMany({
+      select: { id: true, settings: true },
+    });
+    let closed = 0;
+    for (const company of companies) {
+      const settings: any = company.settings;
+      if (settings && settings.autoClockOutEnabled === false) continue;
+      const timeZone = settings?.timeZone || 'Asia/Kolkata';
+      const { startOfDay } = this.getTenantDayBounds(timeZone, new Date());
+      const now = new Date();
+      const nowMinutes = this.getWallClockMinutes(now, timeZone);
+      const grace = Math.max(0, Number(settings?.autoClockOutGraceMinutes ?? 60));
+
+      const openRecords = await this.prisma.attendance.findMany({
+        where: {
+          companyId: company.id,
+          checkOutTime: null,
+          checkInTime: { gte: startOfDay },
+          employee: { employmentStatus: { not: 'TERMINATED' } },
+        },
+        include: {
+          shift: true,
+          // v3.44.0 — name/code for the auto clock-out manager notification
+          employee: {
+            select: { firstName: true, lastName: true, employeeCode: true },
+          },
+          sessions: { orderBy: { sessionIndex: 'asc' } },
+        },
+      });
+
+      for (const rec of openRecords) {
+        try {
+          let endMinutes: number | null = null;
+          if (rec.shift?.startTime && rec.shift?.endTime) {
+            const [sh, sm] = String(rec.shift.startTime).split(':').map(Number);
+            const [eh, em] = String(rec.shift.endTime).split(':').map(Number);
+            const startH = sh + sm / 60;
+            const endH = eh + em / 60;
+            // Cross-midnight shift: ends tomorrow — leave it to the stale sweep.
+            if (rec.shift.isNightShift || endH < startH) continue;
+            endMinutes = eh * 60 + em;
+          } else if (settings?.officeEndTime) {
+            const [eh, em] = String(settings.officeEndTime)
+              .split(':')
+              .map(Number);
+            if (Number.isFinite(eh) && Number.isFinite(em)) {
+              endMinutes = eh * 60 + em;
+            }
+          }
+          if (endMinutes == null) continue;
+          if (nowMinutes < endMinutes + grace) continue;
+
+          // The shift-end instant of TODAY in tenant time.
+          let closeAt = new Date(startOfDay.getTime() + endMinutes * 60_000);
+          if (rec.checkInTime && closeAt <= rec.checkInTime) {
+            closeAt = now; // malformed data — clamp
+          }
+          if (closeAt > now) closeAt = now;
+
+          const openSessions = (rec.sessions || []).filter(
+            (s: any) => !s.checkOutTime,
+          );
+          for (let i = 0; i < openSessions.length; i++) {
+            const s = openSessions[i];
+            const endAt = closeAt;
+            const hours =
+              Math.round(
+                ((endAt.getTime() - s.checkInTime.getTime()) /
+                  (1000 * 60 * 60)) *
+                  100,
+              ) / 100;
+            await this.prisma.attendanceSession.update({
+              where: { id: s.id },
+              data: { checkOutTime: endAt, workingHours: Math.max(0, hours) },
+            });
+          }
+
+          const openBreak = await this.prisma.attendanceBreak.findFirst({
+            where: { attendanceId: rec.id, endedAt: null },
+            orderBy: { startedAt: 'desc' },
+          });
+          let totalBreakMinutes = rec.totalBreakMinutes ?? 0;
+          if (openBreak) {
+            const minutes = Math.max(
+              1,
+              Math.round((closeAt.getTime() - openBreak.startedAt.getTime()) / 60000),
+            );
+            await this.prisma.attendanceBreak.update({
+              where: { id: openBreak.id },
+              data: { endedAt: closeAt, minutes, endedBy: 'SYSTEM' },
+            });
+            totalBreakMinutes += minutes;
+          }
+
+          const allSessions = await this.prisma.attendanceSession.findMany({
+            where: { attendanceId: rec.id },
+            select: { workingHours: true },
+          });
+          let totalWorkingHours = allSessions.reduce(
+            (acc, s) => acc + (s.workingHours || 0),
+            0,
+          );
+          totalWorkingHours = Math.max(
+            0,
+            Math.round(totalWorkingHours * 100) / 100 -
+              totalBreakMinutes / 60,
+          );
+          totalWorkingHours = Math.round(totalWorkingHours * 100) / 100;
+
+          await this.prisma.attendance.update({
+            where: { id: rec.id },
+            data: {
+              checkOutTime: closeAt,
+              workingHours: totalWorkingHours,
+              totalBreakMinutes,
+              // v3.42.6 — visible provenance: the UI shows an "Auto out" chip
+              verificationMethod: 'AUTO_CLOCKOUT',
+            },
+          });
+
+          await this.writeAuditTrail({
+            employeeId: rec.employeeId,
+            date: rec.date,
+            attendanceId: rec.id,
+            checkIn: rec.checkInTime,
+            checkOut: closeAt,
+            reason: 'Auto clock-out: shift end time reached and no punch was recorded.',
+            adminId: rec.employeeId,
+            note: 'Closed automatically at shift end (auto clock-out)',
+          }).catch(() => undefined);
+
+          // v3.25.1 — POPUP SYSTEM: tell the employee immediately (in-app
+          // notification → the header bell shows a toast popup within its
+          // 30s poll) that the shift was closed automatically, with the
+          // closed-at time and the total worked hours.
+          const fmtHM = (h: number) => {
+            const total = Math.max(0, Math.round(h * 60));
+            return `${String(Math.floor(total / 60)).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`;
+          };
+          const closedAtStr = new Intl.DateTimeFormat('en-IN', {
+            timeZone,
+            hour: '2-digit',
+            minute: '2-digit',
+            hour12: true,
+          }).format(closeAt);
+          await this.prisma.notification
+            .create({
+              data: {
+                companyId: company.id,
+                userId: rec.employeeId,
+                title: 'Auto clock-out completed',
+                message: `Your shift ended and no clock-out was recorded, so you were clocked out automatically at ${closedAtStr}. Total worked: ${fmtHM(totalWorkingHours)}. Contact HR if this looks wrong.`,
+                type: 'ATTENDANCE',
+              },
+            })
+            .catch(() => undefined);
+
+          // v3.44.0 — managers (Dept Head / Branch Head / HR / reporting
+          // managers) also learn that the shift was closed automatically.
+          await this.handleClockOutNotifications({
+            companyId: company.id,
+            employeeId: rec.employeeId,
+            employeeName: `${rec.employee?.firstName ?? ''} ${rec.employee?.lastName ?? ''}`.trim(),
+            employeeCode: rec.employee?.employeeCode ?? null,
+            clockOutAt: closeAt,
+            timeZone,
+            workedHours: totalWorkingHours,
+            breakMinutes: totalBreakMinutes,
+            afterHoursMinutes: 0,
+            auto: true,
+          }).catch(() => undefined);
+          closed++;
+        } catch (err: any) {
+          console.warn(
+            `[attendance] auto clock-out failed for record ${rec.id}: ${err?.message}`,
+          );
+        }
+      }
+    }
+    return closed;
   }
 
   /**
@@ -1033,6 +1227,10 @@ export class AttendanceService {
       },
       include: {
         shift: true,
+        // v3.44.0 — name/code for the clock-out manager notification
+        employee: {
+          select: { firstName: true, lastName: true, employeeCode: true },
+        },
         sessions: {
           where: { checkOutTime: null },
           orderBy: { sessionIndex: 'desc' },
@@ -1363,6 +1561,73 @@ export class AttendanceService {
       },
     });
 
+    // ── v3.44.0 Clock-out notifications ────────────────────────────────────
+    // Dept Head / Branch Head / Reporting Manager / HR get an in-app alert
+    // for every clock-out (with a popup + sound on the frontend), and the
+    // alert is escalated as [After-hours] when the punch lands beyond the
+    // shift end + grace period ("Notification for log out after working
+    // hours has not yet been implemented" → implemented here).
+    try {
+      const timeZone = settings?.timeZone || 'Asia/Kolkata';
+
+      // Shift-end instant: assigned shift when present, else office end time
+      // placed on the check-in's tenant-local day.
+      let shiftEndInstant: Date | null = null;
+      if (record.shift && record.checkInTime) {
+        shiftEndInstant = this.computeShiftEndInstant(
+          { shift: record.shift, checkInTime: record.checkInTime },
+          timeZone,
+        );
+      } else if (record.checkInTime && settings?.officeEndTime) {
+        const [oh, om] = String(settings.officeEndTime)
+          .split(':')
+          .map(Number);
+        if (Number.isFinite(oh) && Number.isFinite(om)) {
+          const parts = this.getTenantDateParts(record.checkInTime, timeZone);
+          const offsetMs = this.getTenantUtcOffsetMs(record.checkInTime, timeZone);
+          shiftEndInstant = new Date(
+            Date.UTC(
+              parts.year,
+              parts.month - 1,
+              parts.day,
+              oh,
+              om,
+              0,
+            ) - offsetMs,
+          );
+        }
+      }
+
+      const grace = settings?.gracePeriodMinutes ?? 15;
+      let afterHoursMinutes = 0;
+      if (shiftEndInstant && now.getTime() > shiftEndInstant.getTime()) {
+        afterHoursMinutes = Math.round(
+          (now.getTime() - shiftEndInstant.getTime()) / 60000,
+        );
+      }
+      const isAfterHours = afterHoursMinutes > Math.max(0, grace);
+
+      await this.handleClockOutNotifications({
+        companyId,
+        employeeId,
+        employeeName: `${record.employee?.firstName ?? ''} ${
+          record.employee?.lastName ?? ''
+        }`.trim() || 'Employee',
+        employeeCode: record.employee?.employeeCode ?? null,
+        clockOutAt: now,
+        timeZone,
+        workedHours: totalWorkingHours,
+        breakMinutes: totalBreakMinutes,
+        afterHoursMinutes: isAfterHours ? afterHoursMinutes : 0,
+        auto: false,
+      });
+    } catch (notifErr: any) {
+      console.error(
+        '[Attendance] clock-out notification error:',
+        notifErr?.message,
+      );
+    }
+
     return {
       message:
         (isFieldApprovalGated
@@ -1485,7 +1750,13 @@ export class AttendanceService {
     };
   }
 
-  async startBreak(employeeId: string, companyId: string, note?: string) {
+  async startBreak(
+    employeeId: string,
+    companyId: string,
+    note?: string,
+    coords?: { latitude?: number; longitude?: number },
+    breakType?: string,
+  ) {
     const now = new Date();
     const settings = await this.prisma.companySettings.findUnique({
       where: { companyId },
@@ -1511,6 +1782,17 @@ export class AttendanceService {
         createdAt: { gte: new Date(Date.now() - 28 * 60 * 60 * 1000) },
       },
       orderBy: { createdAt: 'desc' },
+      include: {
+        branch: {
+          select: {
+            id: true,
+            name: true,
+            latitude: true,
+            longitude: true,
+            allowedRadiusMeters: true,
+          },
+        },
+      },
     });
     if (!record) {
       throw new BadRequestException('Clock in before starting a break.');
@@ -1540,6 +1822,64 @@ export class AttendanceService {
       warning = `${msg} Starting anyway (company policy: warn only).`;
     }
 
+    // ── v3.45.0 Break movement geofence (per-branch override → company → clock-in coords) ─
+    const branchRec = record.branchId
+      ? await this.prisma.branch.findUnique({
+          where: { id: record.branchId },
+          select: {
+            latitude: true,
+            longitude: true,
+            allowedRadiusMeters: true,
+            breakMovementEnabled: true,
+            breakMovementRadiusMeters: true,
+          },
+        })
+      : null;
+    const refLat =
+      branchRec?.latitude ??
+      record.branch?.latitude ??
+      settings?.officeLatitude ??
+      (record as any).clockInLatitude ??
+      record.checkInLatitude ??
+      null;
+    const refLng =
+      branchRec?.longitude ??
+      record.branch?.longitude ??
+      settings?.officeLongitude ??
+      (record as any).clockInLongitude ??
+      record.checkInLongitude ??
+      null;
+    let startDistanceMeters: number | null = null;
+    if (
+      coords?.latitude != null &&
+      coords?.longitude != null &&
+      refLat != null &&
+      refLng != null
+    ) {
+      startDistanceMeters = Math.round(
+        this.calculateDistance(refLat, refLng, coords.latitude, coords.longitude),
+      );
+    }
+    const movementRadius =
+      branchRec?.breakMovementRadiusMeters ??
+      settings?.breakMovementRadiusMeters ??
+      branchRec?.allowedRadiusMeters ??
+      record.branch?.allowedRadiusMeters ??
+      settings?.allowedRadiusMeters ??
+      50;
+    const movementActive =
+      branchRec?.breakMovementEnabled ?? settings?.breakMovementEnabled ?? true;
+    const outsideGeofence =
+      movementActive &&
+      startDistanceMeters != null &&
+      startDistanceMeters > movementRadius;
+
+    const allowedBreakTypes = ['TEA', 'LUNCH', 'PERSONAL', 'OTHER'];
+    const normalizedBreakType =
+      breakType && allowedBreakTypes.includes(breakType.toUpperCase())
+        ? breakType.toUpperCase()
+        : 'OTHER';
+
     const created = await this.prisma.attendanceBreak.create({
       data: {
         attendanceId: record.id,
@@ -1547,12 +1887,30 @@ export class AttendanceService {
         companyId,
         startedAt: now,
         note: note?.trim() || null,
+        // v3.44.0 movement metadata
+        breakType: normalizedBreakType,
+        startLatitude: coords?.latitude ?? null,
+        startLongitude: coords?.longitude ?? null,
+        startDistanceMeters,
+        outsideGeofence,
       },
     });
+
+    // v3.44.0 — surface the movement verdict so the app can warn instantly.
+    const movementNotice =
+      outsideGeofence && startDistanceMeters != null
+        ? `Break started ${startDistanceMeters} m from ${
+            record.branch?.name ?? 'the office'
+          } — recorded as out-of-area movement.`
+        : null;
+
     return {
       breakId: created.id,
       startedAt: created.startedAt,
       warning,
+      movementNotice,
+      outsideGeofence,
+      distanceMeters: startDistanceMeters,
       usage: {
         dailyMinutes: usage.daily,
         dailyAllowance: policy.daily,
@@ -1564,7 +1922,11 @@ export class AttendanceService {
     };
   }
 
-  async endBreak(employeeId: string, companyId: string) {
+  async endBreak(
+    employeeId: string,
+    companyId: string,
+    coords?: { latitude?: number; longitude?: number },
+  ) {
     const now = new Date();
     const settings = await this.prisma.companySettings.findUnique({
       where: { companyId },
@@ -1577,13 +1939,59 @@ export class AttendanceService {
     if (!openBreak) {
       throw new BadRequestException('No open break found. Start a break first.');
     }
+
+    // v3.45.0 — record where the break ended (return-to-work point), using
+    // branch → office → clock-in coords fallback so field punches work too.
+    const record = await this.prisma.attendance.findUnique({
+      where: { id: openBreak.attendanceId },
+      select: {
+        checkInLatitude: true,
+        checkInLongitude: true,
+        clockInLatitude: true,
+        clockInLongitude: true,
+        branch: {
+          select: { name: true, latitude: true, longitude: true },
+        },
+      },
+    });
+    const refLat =
+      record?.branch?.latitude ??
+      settings?.officeLatitude ??
+      record?.clockInLatitude ??
+      record?.checkInLatitude ??
+      null;
+    const refLng =
+      record?.branch?.longitude ??
+      settings?.officeLongitude ??
+      record?.clockInLongitude ??
+      record?.checkInLongitude ??
+      null;
+    let endDistanceMeters: number | null = null;
+    if (
+      coords?.latitude != null &&
+      coords?.longitude != null &&
+      refLat != null &&
+      refLng != null
+    ) {
+      endDistanceMeters = Math.round(
+        this.calculateDistance(refLat, refLng, coords.latitude, coords.longitude),
+      );
+    }
+
     const minutes = Math.max(
       1,
       Math.round((now.getTime() - openBreak.startedAt.getTime()) / 60000),
     );
     await this.prisma.attendanceBreak.update({
       where: { id: openBreak.id },
-      data: { endedAt: now, minutes, endedBy: 'EMPLOYEE' },
+      data: {
+        endedAt: now,
+        minutes,
+        endedBy: 'EMPLOYEE',
+        endLatitude: coords?.latitude ?? null,
+        endLongitude: coords?.longitude ?? null,
+        endDistanceMeters,
+      },
     });
     const totalBreakMinutes = await this.prisma.attendanceBreak.aggregate({
       where: { attendanceId: openBreak.attendanceId, endedAt: { not: null } },
@@ -1617,7 +2025,12 @@ export class AttendanceService {
     ) {
       warning = `Weekly break allowance exceeded (${usage.weekly}/${policy.weekly} min).`;
     }
-    return { minutes, totalBreakMinutes: dayTotal, warning };
+    return {
+      minutes,
+      totalBreakMinutes: dayTotal,
+      distanceMeters: endDistanceMeters,
+      warning,
+    };
   }
 
   async getMyHistory(employeeId: string, companyId: string) {
@@ -1688,7 +2101,41 @@ export class AttendanceService {
       (record) => record.status === 'LATE',
     ).length;
 
-    const absentToday = totalEmployees - todayRecords.length;
+    // v3.25.1 — HOLIDAY / WEEK-OFF: the naive "total - records" formula
+    // reported the ENTIRE company absent on every Sunday / public holiday.
+    // Detect the day type and report zero absences with the day label so
+    // the dashboard shows "Holiday"/"Week off" instead of a red wall.
+    const dayNamesStats = [
+      'SUNDAY',
+      'MONDAY',
+      'TUESDAY',
+      'WEDNESDAY',
+      'THURSDAY',
+      'FRIDAY',
+      'SATURDAY',
+    ];
+    const partsStats = this.getTenantDateParts(today, timeZone);
+    const dayNameStats = dayNamesStats[partsStats.weekdayIndex];
+    const settingsStats = await this.prisma.companySettings.findUnique({
+      where: { companyId },
+      select: { workingDays: true },
+    });
+    const workingDaysStats = Array.isArray(settingsStats?.workingDays)
+      ? settingsStats!.workingDays.map((d) => String(d).toUpperCase())
+      : [];
+    const isWorkingDayStats =
+      workingDaysStats.length === 0 || workingDaysStats.includes(dayNameStats);
+    const holidayStats = await this.prisma.holiday.findFirst({
+      where: { companyId, date: { gte: today, lte: endOfDay } },
+      select: { name: true, branchId: true },
+    });
+    const isHolidayStats = !!holidayStats;
+    const isWeekOffStats = !isHolidayStats && !isWorkingDayStats;
+
+    const absentToday =
+      isHolidayStats || isWeekOffStats
+        ? 0
+        : totalEmployees - todayRecords.length;
 
     return {
       totalEmployees,
@@ -1696,6 +2143,14 @@ export class AttendanceService {
       lateToday,
       absentToday,
       branchId: branchId || null,
+      // v3.25.1 — day-type flags for the dashboard banner
+      isHoliday: isHolidayStats,
+      isWeekOff: isWeekOffStats,
+      dayLabel: isHolidayStats
+        ? holidayStats!.name || 'Holiday'
+        : isWeekOffStats
+          ? 'Week off'
+          : null,
     };
   }
 
@@ -1786,7 +2241,26 @@ export class AttendanceService {
       },
     });
 
-    const startOfMonth = new Date(today.getFullYear(), today.getMonth(), 1);
+    // Compute month start & day-of-month strictly in tenant TZ (IST),
+    // never server-local getFullYear()/getMonth()/getDate() which shifts
+    // on the 1st of the month in UTC!
+    const monthParts = new Intl.DateTimeFormat('en-CA', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).formatToParts(new Date());
+    const mYear = Number(monthParts.find((p) => p.type === 'year')?.value);
+    const mMonth = Number(monthParts.find((p) => p.type === 'month')?.value);
+    const currentDayOfMonth = Math.max(
+      1,
+      Number(monthParts.find((p) => p.type === 'day')?.value || 1),
+    );
+    const monthStartKey = `${mYear}-${String(mMonth).padStart(2, '0')}-01`;
+    const { startOfDay: startOfMonth } = this.getTenantDayBounds(
+      timeZone,
+      new Date(`${monthStartKey}T12:00:00.000+05:30`),
+    );
 
     const monthRecords = await this.prisma.attendance.findMany({
       where: {
@@ -1806,8 +2280,6 @@ export class AttendanceService {
     const absentDays = monthRecords.filter(
       (record) => record.status === 'ABSENT',
     ).length;
-
-    const currentDayOfMonth = today.getDate();
 
     const attendancePercentage =
       Math.round((presentDays / currentDayOfMonth) * 100) || 0;
@@ -1927,6 +2399,66 @@ export class AttendanceService {
       }
     }
 
+    // v3.45.0 — every-minute GPS / break movement geofence contract:
+    // resolves per-branch override first (branch.breakMovementEnabled),
+    // falling back to company-wide CompanySettings.breakMovementEnabled.
+    // Works on openSessionRecord (handles cross-midnight / active shifts)
+    // and falls back to the punch's clock-in coordinates when branch/office
+    // GPS isn't configured.
+    const activeMovementRecord: any = openSessionRecord || todayRecord;
+    const companyMovementEnabled = settings?.breakMovementEnabled ?? true;
+    const companyMovementRadius = settings?.breakMovementRadiusMeters ?? 50;
+    let breakMovement: {
+      enabled: boolean;
+      radiusMeters: number;
+      ref: { lat: number; lng: number } | null;
+      refLabel?: string;
+      source?: 'branch' | 'company';
+    } = {
+      enabled: false,
+      radiusMeters: companyMovementRadius,
+      ref: null,
+      source: 'company',
+    };
+    if (activeMovementRecord) {
+      const ref = activeMovementRecord.branchId
+        ? await this.prisma.branch.findUnique({
+            where: { id: activeMovementRecord.branchId },
+            select: {
+              id: true,
+              name: true,
+              latitude: true,
+              longitude: true,
+              breakMovementEnabled: true,
+              breakMovementRadiusMeters: true,
+            },
+          })
+        : null;
+      const effectiveEnabled =
+        ref?.breakMovementEnabled ?? companyMovementEnabled;
+      const effectiveRadius =
+        ref?.breakMovementRadiusMeters ?? companyMovementRadius;
+      const lat =
+        ref?.latitude ??
+        settings?.officeLatitude ??
+        activeMovementRecord.clockInLatitude ??
+        activeMovementRecord.checkInLatitude ??
+        null;
+      const lng =
+        ref?.longitude ??
+        settings?.officeLongitude ??
+        activeMovementRecord.clockInLongitude ??
+        activeMovementRecord.checkInLongitude ??
+        null;
+      breakMovement = {
+        enabled: effectiveEnabled && lat != null && lng != null,
+        radiusMeters: effectiveRadius,
+        ref: lat != null && lng != null ? { lat, lng } : null,
+        refLabel: ref?.name ?? (settings?.officeAddress || 'Work location'),
+        source: ref?.breakMovementEnabled != null ? 'branch' : 'company',
+      };
+    }
+
     return {
       todayStatus: todayRecord ? todayRecord.status : 'PENDING',
 
@@ -1958,6 +2490,9 @@ export class AttendanceService {
         monthBreakAllowanceMinutes: policy.monthly,
         effectiveWorkedSeconds,
       },
+
+      // v3.44.0 — break movement geofence contract for the clock widget.
+      breakMovement,
 
       presentDays,
       absentDays,
@@ -2205,8 +2740,13 @@ export class AttendanceService {
       date: Date;
       requestedCheckIn?: Date;
       requestedCheckOut?: Date;
-      // v3.40.5 — typed timing requests
-      type?: 'CHECK_IN_OUT' | 'LATE_ARRIVAL' | 'EARLY_LEAVE' | 'OUT_PERMISSION';
+      // v3.40.5 — typed timing requests; v3.25.1 adds HOLIDAY_WORK
+      type?:
+        | 'CHECK_IN_OUT'
+        | 'LATE_ARRIVAL'
+        | 'EARLY_LEAVE'
+        | 'OUT_PERMISSION'
+        | 'HOLIDAY_WORK';
       fromTime?: Date;
       toTime?: Date;
       reason: string;
@@ -2235,6 +2775,38 @@ export class AttendanceService {
         throw new BadRequestException(
           'The away window must end after it starts.',
         );
+      }
+    }
+    // v3.25.1 — a holiday-work request needs only the date + reason: the
+    // employee asks for PERMISSION to work that day, no clock times involved.
+    if (type === 'HOLIDAY_WORK') {
+      // Reject duplicate PENDING holiday-work requests for the same day.
+      const employeeForDedupe = await this.prisma.employee.findUnique({
+        where: { id: employeeId },
+        select: { companyId: true },
+      });
+      if (employeeForDedupe) {
+        const tzDup = await this.getCompanyTimeZone(employeeForDedupe.companyId);
+        const { startOfDay, endOfDay } = this.getTenantDayBounds(
+          tzDup,
+          new Date(data.date),
+        );
+        const dup = await this.prisma.attendanceCorrection.findFirst({
+          where: {
+            employeeId,
+            type: 'HOLIDAY_WORK',
+            status: { in: ['PENDING', 'APPROVED'] },
+            date: { gte: startOfDay, lte: endOfDay },
+          },
+          select: { id: true, status: true },
+        });
+        if (dup) {
+          throw new ConflictException(
+            dup.status === 'PENDING'
+              ? 'You already have a pending request to work on this day.'
+              : 'Working on this day has already been approved.',
+          );
+        }
       }
     }
     const employee = this.prisma.employee?.findUnique
@@ -2377,7 +2949,14 @@ export class AttendanceService {
     //                    hours recomputed, early penalty excused on approval
     //   OUT_PERMISSION → authorisation only — the attendance clock is NOT
     //                    touched (they clock out/in themselves as usual)
-    if (status === 'APPROVED' && (correction as any).type !== 'OUT_PERMISSION') {
+    //   HOLIDAY_WORK   → authorisation only — the approved day counts as a
+    //                    working day (register/cron treat the punch as work);
+    //                    the attendance clock is NOT touched here.
+    if (
+      status === 'APPROVED' &&
+      (correction as any).type !== 'OUT_PERMISSION' &&
+      (correction as any).type !== 'HOLIDAY_WORK'
+    ) {
       const type = ((correction as any).type || 'CHECK_IN_OUT') as
         | 'CHECK_IN_OUT'
         | 'LATE_ARRIVAL'
@@ -2515,6 +3094,32 @@ export class AttendanceService {
           },
         });
       }
+    }
+
+    // v3.25.1 — HOLIDAY_WORK decision popup: the employee asked for permission
+    // to work on a holiday / weekly-off; tell them the outcome immediately.
+    if ((correction as any).type === 'HOLIDAY_WORK') {
+      const tzHoliday = await this.getCompanyTimeZone(companyId);
+      const dayLabel = new Intl.DateTimeFormat('en-IN', {
+        timeZone: tzHoliday,
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric',
+      }).format(correction.date);
+      await this.prisma.notification
+        .create({
+          data: {
+            companyId,
+            userId: correction.employeeId,
+            title: status === 'APPROVED' ? 'Holiday work approved' : 'Holiday work request rejected',
+            message:
+              status === 'APPROVED'
+                ? `Your request to work on ${dayLabel} was APPROVED. Clock in that day and your hours will count as work.`
+                : `Your request to work on ${dayLabel} was not approved.${reviewerNote ? ` Note: ${reviewerNote}` : ''}`,
+            type: 'ATTENDANCE',
+          },
+        })
+        .catch(() => undefined);
     }
 
     return updatedCorrection;
@@ -2869,6 +3474,177 @@ export class AttendanceService {
       // Notifications are best-effort; never fail the clock-in itself.
       console.error(
         '[Attendance] late-arrival notification error:',
+        err?.message,
+      );
+    }
+  }
+
+  // ==========================================
+  // v3.44.0 — CLOCK-OUT NOTIFICATIONS (Dept Head / managers)
+  // Every clock-out alerts the same management hierarchy as late arrivals
+  // (Management → Branch Head → HR Head → Dept & branch-wise HR/Accounts),
+  // PLUS the employee's explicit reporting managers. When the punch lands
+  // beyond shift end + grace, the alert is escalated with the
+  // [After-hours] marker so the frontend can play a louder tone.
+  // Also used by the auto clock-out sweep (auto: true).
+  // ==========================================
+  private async handleClockOutNotifications(params: {
+    companyId: string;
+    employeeId: string;
+    employeeName: string;
+    employeeCode: string | null;
+    clockOutAt: Date;
+    timeZone: string;
+    workedHours: number;
+    breakMinutes: number;
+    afterHoursMinutes: number;
+    auto: boolean;
+  }) {
+    try {
+      const displayName = params.employeeName || 'Employee';
+      const code = params.employeeCode || params.employeeId.slice(0, 8);
+      const clockOutLabel = this.formatTenantTime(
+        params.clockOutAt,
+        params.timeZone,
+      );
+      const workedLabel = `${String(
+        Math.floor(Math.max(0, params.workedHours)),
+      ).padStart(2, '0')}h ${String(
+        Math.round((Math.max(0, params.workedHours) % 1) * 60),
+      ).padStart(2, '0')}m`;
+      const breakLabel =
+        params.breakMinutes > 0 ? ` (break ${params.breakMinutes} min)` : '';
+
+      const title = params.auto
+        ? '[After-hours] Auto clock-out'
+        : params.afterHoursMinutes > 0
+          ? '[After-hours] Clock-out alert'
+          : 'Clock-out alert';
+      const baseMessage = params.auto
+        ? `${displayName} (${code}) did not clock out — the shift was closed automatically at ${clockOutLabel}. Worked ${workedLabel}${breakLabel}.`
+        : params.afterHoursMinutes > 0
+          ? `${displayName} (${code}) clocked out at ${clockOutLabel} — ${params.afterHoursMinutes} min after shift end. Worked ${workedLabel}${breakLabel}.`
+          : `${displayName} (${code}) clocked out at ${clockOutLabel}. Worked ${workedLabel}${breakLabel}.`;
+
+      // recipientId -> applicable level label (first level found wins)
+      const recipients = new Map<string, string>();
+      const addRecipient = (
+        recipientId: string | null | undefined,
+        label: string,
+      ) => {
+        if (!recipientId || recipientId === params.employeeId) return;
+        if (!recipients.has(recipientId)) recipients.set(recipientId, label);
+      };
+
+      const employee = await this.prisma.employee.findUnique({
+        where: { id: params.employeeId },
+        select: {
+          branchId: true,
+          departmentId: true,
+          branch: { select: { id: true, headEmployeeId: true } },
+          department: {
+            select: {
+              headId: true,
+              branch: { select: { id: true, headEmployeeId: true } },
+            },
+          },
+        },
+      });
+      const empBranchId =
+        employee?.branchId ?? employee?.department?.branch?.id ?? null;
+
+      // Explicit reporting managers first (multi-manager support, v3.40.0)
+      const reportingLinks = await this.prisma.employeeReportingManager.findMany(
+        {
+          where: { employeeId: params.employeeId },
+          select: { managerId: true },
+        },
+      );
+      for (const link of reportingLinks) {
+        addRecipient(link.managerId, 'Reporting Manager');
+      }
+
+      // Level 1 · Management (Business Admin / Owner)
+      const management = await this.prisma.employee.findMany({
+        where: {
+          companyId: params.companyId,
+          role: { in: ['OWNER', 'SUPER_ADMIN'] },
+        },
+        select: { id: true },
+      });
+      for (const mgmr of management) {
+        addRecipient(mgmr.id, 'Management');
+      }
+
+      // Level 2 · Branch Head (direct employee branch first, then dept branch)
+      const branchHeadId =
+        employee?.branch?.headEmployeeId ??
+        employee?.department?.branch?.headEmployeeId;
+      if (branchHeadId) {
+        addRecipient(branchHeadId, 'Branch Head');
+      }
+
+      // Level 3 · Main HR Head
+      const mainHrUsers = await this.prisma.employee.findMany({
+        where: { companyId: params.companyId, role: 'HR_HEAD' },
+        select: { id: true },
+      });
+      for (const hr of mainHrUsers) {
+        addRecipient(hr.id, 'HR Head');
+      }
+
+      // Level 4 · Department head (per-branch DepartmentBranchHead wins!)
+      let deptHeadId: string | null = null;
+      if (employee?.departmentId && empBranchId) {
+        const branchDeptHead = await this.prisma.departmentBranchHead.findUnique({
+          where: {
+            departmentId_branchId: {
+              departmentId: employee.departmentId,
+              branchId: empBranchId,
+            },
+          },
+          select: { headId: true },
+        });
+        deptHeadId = branchDeptHead?.headId ?? null;
+      }
+      addRecipient(deptHeadId ?? employee?.department?.headId, 'Dept Head');
+
+      // Branch-scoped HR / Accounts (avoid spamming unrelated branches!)
+      const branchWiseStaff = await this.prisma.employee.findMany({
+        where: {
+          companyId: params.companyId,
+          ...(empBranchId
+            ? {
+                OR: [
+                  { branchId: empBranchId },
+                  { branchAccess: { has: empBranchId } },
+                ],
+              }
+            : {}),
+          customRole: {
+            name: { in: ['HR', 'ACCOUNTS'], mode: 'insensitive' },
+          },
+        },
+        select: { id: true },
+      });
+      for (const staff of branchWiseStaff) {
+        addRecipient(staff.id, 'Branch HR/Accounts');
+      }
+
+      for (const [recipientId, label] of recipients) {
+        await this.notifications.sendInternalNotification(
+          params.companyId,
+          recipientId,
+          title,
+          `[${label}] ${baseMessage}`,
+          'ATTENDANCE',
+          '/workspace/attendance',
+        );
+      }
+    } catch (err: any) {
+      // Notifications are best-effort; never fail the clock-out itself.
+      console.error(
+        '[Attendance] clock-out notification error:',
         err?.message,
       );
     }
@@ -3767,16 +4543,86 @@ export class AttendanceService {
       dayOverrideShifts.map((s) => [s.id, s]),
     );
 
+    // ==========================================
+    // v3.25.1 — HOLIDAY / WEEK-OFF AWARENESS ("if holiday still it shows
+    // absent why day off also shows absent"). The nightly cron SKIPS
+    // creating records on holidays and non-working days, so the register
+    // defaulted every such employee to ABSENT. Fetch the day's holidays
+    // (company-wide + branch-specific), the company working-days config and
+    // approved holiday-work permissions so the register can label the day
+    // correctly instead of shouting ABSENT.
+    // ==========================================
+    const settingsForDay = await this.prisma.companySettings.findUnique({
+      where: { companyId },
+      select: { workingDays: true },
+    });
+    const dayHolidays = await this.prisma.holiday.findMany({
+      where: { companyId, date: { gte: targetDate, lte: endOfDay } },
+      select: { id: true, name: true, branchId: true },
+    });
+    // Employees with an APPROVED "work on holiday" request for this day are
+    // expected to work — they keep the normal ABSENT/present logic instead
+    // of being hidden behind a HOLIDAY label.
+    const holidayWorkApproved = await this.prisma.attendanceCorrection.findMany({
+      where: {
+        employeeId: { in: registerEmployeeIds.length ? registerEmployeeIds : ['-'] },
+        status: 'APPROVED',
+        type: 'HOLIDAY_WORK',
+        date: { gte: targetDate, lte: endOfDay },
+      },
+      select: { employeeId: true },
+    });
+    const holidayWorkSet = new Set(holidayWorkApproved.map((c) => c.employeeId));
+
+    const dayNamesFull = [
+      'SUNDAY',
+      'MONDAY',
+      'TUESDAY',
+      'WEDNESDAY',
+      'THURSDAY',
+      'FRIDAY',
+      'SATURDAY',
+    ];
+    const dayPartsForRegister = this.getTenantDateParts(targetDate, timeZone);
+    const registerDayName = dayNamesFull[dayPartsForRegister.weekdayIndex];
+    const configuredWorkingDays = Array.isArray(settingsForDay?.workingDays)
+      ? settingsForDay!.workingDays.map((d) => String(d).toUpperCase())
+      : [];
+    const isCompanyWorkingDay =
+      configuredWorkingDays.length === 0 ||
+      configuredWorkingDays.includes(registerDayName);
+    // Company-wide holidays (branchId null) apply to everyone; branch
+    // holidays apply only to employees of that branch (direct or inherited).
+    const companyHolidayNames = dayHolidays
+      .filter((h) => !h.branchId)
+      .map((h) => h.name);
+    const branchHolidayNames = new Map<string, string>();
+    dayHolidays
+      .filter((h) => !!h.branchId)
+      .forEach((h) => branchHolidayNames.set(h.branchId!, h.name));
+
     // Merge employee records
     let rows = employees.map((emp) => {
       const att = attendanceMap.get(emp.id);
       const leave = leaveMap.get(emp.id);
+
+      // Status resolution order: real punch record → approved leave →
+      // HOLIDAY → WEEK_OFF → ABSENT. An approved holiday-work request
+      // cancels the HOLIDAY/WEEK_OFF labels for that employee.
+      const empBranchId = emp.branchId || emp.department?.branch?.id || null;
+      const empHolidayName =
+        companyHolidayNames[0] || branchHolidayNames.get(empBranchId || '') || null;
+      const scheduledDayOff = dayScheduleMap.get(emp.id)?.isDayOff === true;
+      const expectedToWork =
+        isCompanyWorkingDay && !scheduledDayOff && !empHolidayName;
 
       let status = 'ABSENT';
       if (att) {
         status = att.status;
       } else if (leave) {
         status = 'ON_LEAVE';
+      } else if (!expectedToWork && !holidayWorkSet.has(emp.id)) {
+        status = empHolidayName ? 'HOLIDAY' : 'WEEK_OFF';
       }
 
       // Effective assigned shift for the day: active swap/proxy override wins,
@@ -3807,6 +4653,8 @@ export class AttendanceService {
         branchId: emp.branchId || emp.department?.branch?.id || null,
         designation: emp.designation?.name || emp.role,
         date: this.formatTenantDate(targetDate, timeZone),
+        // v3.25.1 — holiday context for the register UI
+        holidayName: status === 'HOLIDAY' ? empHolidayName : null,
         checkInTime: att?.checkInTime || null,
         checkOutTime: att?.checkOutTime || null,
         workingHours: att?.workingHours ?? 0,
@@ -3819,9 +4667,14 @@ export class AttendanceService {
         // deputationPoint / distanceFromExpected / clockInAddress were
         // already returned below; the raw GPS pair + accuracy complete the
         // picture so the register & live views can show and map the spot.
-        clockInLatitude: att?.clockInLatitude ?? null,
-        clockInLongitude: att?.clockInLongitude ?? null,
+        clockInLatitude: att?.clockInLatitude ?? att?.checkInLatitude ?? null,
+        clockInLongitude: att?.clockInLongitude ?? att?.checkInLongitude ?? null,
         clockInAccuracy: att?.clockInAccuracy ?? null,
+        // v3.45.0 — include clock-out coordinates & distance so PunchLocation
+        // renders BOTH clock-in AND clock-out map links on Register & Live Board.
+        checkOutLatitude: att?.checkOutLatitude ?? null,
+        checkOutLongitude: att?.checkOutLongitude ?? null,
+        checkOutDistanceMeters: att?.checkOutDistanceMeters ?? null,
         // Shift-aware register fields (additive). shiftName now reflects the
         // day's roster assignment (swap override → schedule → attendance
         // punch), preserving the previous 'Standard' fallback when no shift
@@ -3932,8 +4785,10 @@ export class AttendanceService {
 
     const escapeCsv = (val: any) => {
       if (val === null || val === undefined) return '""';
-      const str = String(val).replace(/"/g, '""');
-      return `"${str}"`;
+      if (typeof val === 'number' && Number.isFinite(val)) return String(val);
+      let str = String(val);
+      if (/^[=+\-@\t\r]/.test(str)) str = `'${str}`;
+      return `"${str.replace(/"/g, '""')}"`;
     };
 
     const csvRows = [headers.join(',')];
@@ -4057,6 +4912,7 @@ export class AttendanceService {
             firstName: true,
             lastName: true,
             employeeCode: true,
+            branch: { select: { name: true } },
             designation: { select: { name: true } },
             department: {
               select: { name: true, branch: { select: { name: true } } },
@@ -4066,6 +4922,11 @@ export class AttendanceService {
       },
       orderBy: { date: 'asc' },
     });
+
+    const fmtHM = (mins: number) => {
+      const m = Math.max(0, Math.round(mins || 0));
+      return `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+    };
 
     const rowsMap = new Map<
       string,
@@ -4078,8 +4939,11 @@ export class AttendanceService {
         branch: string;
         lateCount: number;
         totalLateMinutes: number;
+        totalLateHM: string;
+        worstLateMinutes: number;
+        worstLateHM: string;
         lastLateDate: string | null;
-        incidents: { date: string; checkInTime: string | null; lateMinutes: number | null }[];
+        incidents: { date: string; checkInTime: string | null; lateMinutes: number | null; lateHM: string }[];
       }
     >();
 
@@ -4094,9 +4958,15 @@ export class AttendanceService {
           name: `${emp.firstName} ${emp.lastName}`.trim(),
           designation: emp.designation?.name || 'Unassigned',
           department: emp.department?.name || 'Unassigned',
-          branch: emp.department?.branch?.name || 'Unassigned',
+          branch:
+            (emp as any).branch?.name ||
+            emp.department?.branch?.name ||
+            'Unassigned',
           lateCount: 0,
           totalLateMinutes: 0,
+          totalLateHM: '00:00',
+          worstLateMinutes: 0,
+          worstLateHM: '00:00',
           lastLateDate: null,
           incidents: [],
         };
@@ -4104,8 +4974,14 @@ export class AttendanceService {
       }
 
       const dateLabel = this.formatTenantDate(rec.date, timeZone);
+      const mins = rec.lateMinutes ?? 0;
       row.lateCount += 1;
-      row.totalLateMinutes += rec.lateMinutes ?? 0;
+      row.totalLateMinutes += mins;
+      row.totalLateHM = fmtHM(row.totalLateMinutes);
+      if (mins > row.worstLateMinutes) {
+        row.worstLateMinutes = mins;
+        row.worstLateHM = fmtHM(mins);
+      }
       if (!row.lastLateDate || dateLabel > row.lastLateDate) {
         row.lastLateDate = dateLabel;
       }
@@ -4115,6 +4991,7 @@ export class AttendanceService {
           ? this.formatTenantTime(rec.checkInTime, timeZone)
           : null,
         lateMinutes: rec.lateMinutes ?? null,
+        lateHM: fmtHM(mins),
       });
     }
 
@@ -4125,6 +5002,7 @@ export class AttendanceService {
       }))
       .sort((a, b) => a.name.localeCompare(b.name));
 
+    const totalMinsAll = rows.reduce((sum, r) => sum + r.totalLateMinutes, 0);
     return {
       month: targetMonth,
       year: targetYear,
@@ -4132,7 +5010,8 @@ export class AttendanceService {
       summary: {
         employeesWithLates: rows.length,
         totalLateIncidents: rows.reduce((sum, r) => sum + r.lateCount, 0),
-        totalLateMinutes: rows.reduce((sum, r) => sum + r.totalLateMinutes, 0),
+        totalLateMinutes: totalMinsAll,
+        totalLateHM: fmtHM(totalMinsAll),
         habitualCount: rows.filter((r) => r.habitualLate).length,
       },
     };
@@ -4150,35 +5029,65 @@ export class AttendanceService {
     const headers = [
       'Employee Code',
       'Name',
+      'Designation',
       'Department',
       'Branch',
       'Late Days',
+      'Total Late (HH:MM)',
       'Total Late Minutes',
-      'Habitual',
+      'Worst Late (HH:MM)',
+      'Habitual (>=5)',
+      'Incident Dates',
     ];
 
     const escapeCsv = (val: any) => {
       if (val === null || val === undefined) return '""';
-      const str = String(val).replace(/"/g, '""');
-      return `"${str}"`;
+      if (typeof val === 'number' && Number.isFinite(val)) return String(val);
+      let str = String(val);
+      if (/^[=+\-@\t\r]/.test(str)) str = `'${str}`;
+      return `"${str.replace(/"/g, '""')}"`;
     };
 
     const csvRows = [headers.map(escapeCsv).join(',')];
     for (const r of report.rows) {
       csvRows.push(
         [
-          escapeCsv(r.employeeCode),
-          escapeCsv(r.name),
-          escapeCsv(r.department),
-          escapeCsv(r.branch),
-          escapeCsv(r.lateCount),
-          escapeCsv(r.totalLateMinutes),
-          escapeCsv(r.habitualLate ? 'YES' : 'NO'),
-        ].join(','),
+          r.employeeCode,
+          r.name,
+          r.designation,
+          r.department,
+          r.branch,
+          r.lateCount,
+          r.totalLateHM,
+          r.totalLateMinutes,
+          r.worstLateHM,
+          r.habitualLate ? 'YES' : 'NO',
+          r.incidents
+            .map((i) => `${i.date} (${i.checkInTime || '-'}, +${i.lateHM})`)
+            .join('; '),
+        ]
+          .map(escapeCsv)
+          .join(','),
       );
     }
-
-    return '\uFEFF' + csvRows.join('\r\n');
+    csvRows.push(
+      [
+        'TOTAL',
+        `${report.summary.employeesWithLates} employee(s)`,
+        '',
+        '',
+        '',
+        report.summary.totalLateIncidents,
+        report.summary.totalLateHM,
+        report.summary.totalLateMinutes,
+        '',
+        `${report.summary.habitualCount} habitual`,
+        '',
+      ]
+        .map(escapeCsv)
+        .join(','),
+    );
+    return `\uFEFF${csvRows.join('\r\n')}`;
   }
 
   // ==========================================
@@ -4402,8 +5311,10 @@ export class AttendanceService {
 
     const escapeCsv = (val: any) => {
       if (val === null || val === undefined) return '""';
-      const str = String(val).replace(/"/g, '""');
-      return `"${str}"`;
+      if (typeof val === 'number' && Number.isFinite(val)) return String(val);
+      let str = String(val);
+      if (/^[=+\-@\t\r]/.test(str)) str = `'${str}`;
+      return `"${str.replace(/"/g, '""')}"`;
     };
 
     const csvRows = [headers.map(escapeCsv).join(',')];
@@ -4516,6 +5427,243 @@ export class AttendanceService {
   // ==========================================
   // SHIFT-START REMINDER PREFERENCE (self-service)
   // ==========================================
+
+  // ==========================================
+  // v3.44.0 — BREAK & MOVEMENT REPORT (management)
+  // Every break session (tea / lunch / personal) with its recorded GPS:
+  // where it started, where the employee returned, how long it lasted and
+  // whether it began outside the movement geofence. Summary is per employee
+  // so management can see total break time + out-of-area movement per head.
+  // ==========================================
+  async getBreakReport(
+    companyId: string,
+    params: {
+      month?: number;
+      year?: number;
+      branchId?: string;
+      departmentId?: string;
+      employeeId?: string;
+    },
+  ) {
+    const timeZone = await this.getCompanyTimeZone(companyId);
+
+    let defaultMonth = 1;
+    let defaultYear = new Date().getUTCFullYear();
+    try {
+      const parts = this.getTenantDateParts(new Date(), timeZone);
+      defaultMonth = parts.month;
+      defaultYear = parts.year;
+    } catch {
+      defaultMonth = new Date().getUTCMonth() + 1;
+    }
+    const targetMonth = params.month ?? defaultMonth;
+    const targetYear = params.year ?? defaultYear;
+    if (
+      !Number.isInteger(targetMonth) ||
+      targetMonth < 1 ||
+      targetMonth > 12
+    ) {
+      throw new BadRequestException(
+        'month must be an integer between 1 and 12.',
+      );
+    }
+    if (!Number.isInteger(targetYear) || targetYear < 2000 || targetYear > 2100) {
+      throw new BadRequestException('year must be a sensible 4-digit year.');
+    }
+
+    // Tenant-timezone bounds of the requested month
+    const { startOfDay: monthStart } = this.getTenantDayBounds(
+      timeZone,
+      new Date(Date.UTC(targetYear, targetMonth - 1, 1)),
+    );
+    const { startOfDay: nextMonthStart } = this.getTenantDayBounds(
+      timeZone,
+      new Date(Date.UTC(targetYear, targetMonth, 1)),
+    );
+    const monthEnd = new Date(nextMonthStart.getTime() - 1);
+
+    const breaks = await this.prisma.attendanceBreak.findMany({
+      where: {
+        companyId,
+        startedAt: { gte: monthStart, lte: monthEnd },
+        ...(params.branchId
+          ? {
+              employee: {
+                OR: [
+                  { branchId: params.branchId },
+                  { department: { branchId: params.branchId } },
+                ],
+              },
+            }
+          : {}),
+        ...(params.departmentId ? { employee: { departmentId: params.departmentId } } : {}),
+        ...(params.employeeId ? { employeeId: params.employeeId } : {}),
+      },
+      include: {
+        employee: {
+          select: {
+            id: true,
+            firstName: true,
+            lastName: true,
+            employeeCode: true,
+            designation: { select: { name: true } },
+            department: { select: { name: true } },
+            branch: { select: { name: true } },
+          },
+        },
+        attendance: { select: { id: true, date: true } },
+      },
+      orderBy: { startedAt: 'asc' },
+    });
+
+    const fmtTime = (d: Date) =>
+      new Intl.DateTimeFormat('en-IN', {
+        timeZone,
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: true,
+      }).format(d);
+    const fmtDay = (d: Date) =>
+      new Intl.DateTimeFormat('en-CA', {
+        timeZone,
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+      }).format(d);
+
+    const rows = breaks.map((b) => ({
+      breakId: b.id,
+      date: fmtDay(b.startedAt),
+      employeeId: b.employeeId,
+      employeeName: `${b.employee.firstName} ${b.employee.lastName}`.trim(),
+      employeeCode: b.employee.employeeCode,
+      department: b.employee.department?.name ?? null,
+      branch: b.employee.branch?.name ?? null,
+      breakType: b.breakType,
+      startedAt: fmtTime(b.startedAt),
+      endedAt: b.endedAt ? fmtTime(b.endedAt) : null,
+      minutes: b.minutes,
+      startDistanceMeters: b.startDistanceMeters,
+      endDistanceMeters: b.endDistanceMeters,
+      outsideGeofence: b.outsideGeofence,
+      note: b.note,
+      open: !b.endedAt,
+    }));
+
+    // Per-employee summary
+    const summaryMap = new Map<
+      string,
+      {
+        employeeId: string;
+        employeeName: string;
+        employeeCode: string | null;
+        department: string | null;
+        branch: string | null;
+        breakCount: number;
+        totalBreakMinutes: number;
+        outsideCount: number;
+        outsideMinutes: number;
+        longestBreakMinutes: number;
+      }
+    >();
+    for (const b of breaks) {
+      const key = b.employeeId;
+      if (!summaryMap.has(key)) {
+        summaryMap.set(key, {
+          employeeId: key,
+          employeeName: `${b.employee.firstName} ${b.employee.lastName}`.trim(),
+          employeeCode: b.employee.employeeCode,
+          department: b.employee.department?.name ?? null,
+          branch: b.employee.branch?.name ?? null,
+          breakCount: 0,
+          totalBreakMinutes: 0,
+          outsideCount: 0,
+          outsideMinutes: 0,
+          longestBreakMinutes: 0,
+        });
+      }
+      const agg = summaryMap.get(key)!;
+      agg.breakCount += 1;
+      agg.totalBreakMinutes += b.minutes ?? 0;
+      if (b.outsideGeofence) {
+        agg.outsideCount += 1;
+        agg.outsideMinutes += b.minutes ?? 0;
+      }
+      agg.longestBreakMinutes = Math.max(agg.longestBreakMinutes, b.minutes ?? 0);
+    }
+
+    return {
+      month: targetMonth,
+      year: targetYear,
+      rows,
+      summary: {
+        employees: summaryMap.size,
+        totalBreaks: breaks.length,
+        totalBreakMinutes: breaks.reduce((a, b) => a + (b.minutes ?? 0), 0),
+        outsideBreaks: breaks.filter((b) => b.outsideGeofence).length,
+        employeesSummary: Array.from(summaryMap.values()).sort((a, b) =>
+          a.employeeName.localeCompare(b.employeeName),
+        ),
+      },
+    };
+  }
+
+  /** CSV of the break & movement report (same rows as getBreakReport). */
+  async exportBreakReportCsv(
+    companyId: string,
+    params: {
+      month?: number;
+      year?: number;
+      branchId?: string;
+      departmentId?: string;
+      employeeId?: string;
+    },
+  ): Promise<string> {
+    const report = await this.getBreakReport(companyId, params);
+    const header = [
+      'Date',
+      'Employee ID',
+      'Employee',
+      'Department',
+      'Branch',
+      'Break Type',
+      'Start',
+      'End',
+      'Minutes',
+      'Start Distance (m)',
+      'End Distance (m)',
+      'Outside Geofence',
+      'Note',
+    ];
+    const esc = (v: any) => {
+      if (v === null || v === undefined) return '';
+      const s = String(v);
+      return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+    };
+    const lines = [header.join(',')];
+    for (const r of report.rows) {
+      lines.push(
+        [
+          r.date,
+          r.employeeCode ?? '',
+          r.employeeName,
+          r.department ?? '',
+          r.branch ?? '',
+          r.breakType,
+          r.startedAt,
+          r.endedAt ?? 'OPEN',
+          r.minutes ?? '',
+          r.startDistanceMeters ?? '',
+          r.endDistanceMeters ?? '',
+          r.outsideGeofence ? 'YES' : 'NO',
+          r.note ?? '',
+        ]
+          .map(esc)
+          .join(','),
+      );
+    }
+    return '\uFEFF' + lines.join('\r\n');
+  }
 
   async getShiftReminderPreference(employeeId: string) {
     const employee = await this.prisma.employee.findUnique({

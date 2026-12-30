@@ -54,6 +54,11 @@ const nextConfig: NextConfig = {
     // (lower, flatter RSS) and no on-the-fly re-encodes per request.
     unoptimized: true,
   },
+  // Tree-shake heavy barrel packages across 229+ files -> smaller JS bundles
+  // and faster dev/prod builds.
+  experimental: {
+    optimizePackageImports: ['lucide-react', 'date-fns', '@tanstack/react-query'],
+  },
   trailingSlash: false,
   reactStrictMode: false,
   // Memory/bundle hygiene in production builds:

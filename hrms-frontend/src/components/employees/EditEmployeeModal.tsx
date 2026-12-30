@@ -372,7 +372,7 @@ export function EditEmployeeModal({ employee }: { employee: EmployeeForEdit }) {
                       <FormItem>
                         <FormLabel className="text-xs font-semibold text-slate-600">First Name</FormLabel>
                         <FormControl>
-                          <Input {...field} className="h-9 text-sm border-slate-200 focus-visible:ring-emerald-500 rounded-lg bg-white" />
+                          <Input {...field} className="h-9 text-sm border-input focus-visible:ring-primary rounded-lg bg-background text-foreground" />
                         </FormControl>
                         <FormMessage />
                       </FormItem>
@@ -381,7 +381,7 @@ export function EditEmployeeModal({ employee }: { employee: EmployeeForEdit }) {
                       <FormItem>
                         <FormLabel className="text-xs font-semibold text-slate-600">Last Name</FormLabel>
                         <FormControl>
-                          <Input {...field} className="h-9 text-sm border-slate-200 focus-visible:ring-emerald-500 rounded-lg bg-white" />
+                          <Input {...field} className="h-9 text-sm border-input focus-visible:ring-primary rounded-lg bg-background text-foreground" />
                         </FormControl>
                         <FormMessage />
                       </FormItem>
@@ -394,7 +394,7 @@ export function EditEmployeeModal({ employee }: { employee: EmployeeForEdit }) {
                       <FormControl>
                         <div className="relative">
                           <Mail className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
-                          <Input type="email" {...field} className="h-9 pl-9 text-sm border-slate-200 focus-visible:ring-emerald-500 rounded-lg bg-white" />
+                          <Input type="email" {...field} className="h-9 pl-9 text-sm border-input focus-visible:ring-primary rounded-lg bg-background text-foreground" />
                         </div>
                       </FormControl>
                       <FormMessage />
@@ -621,6 +621,9 @@ export function EditEmployeeModal({ employee }: { employee: EmployeeForEdit }) {
                       <FormLabel className="text-xs font-semibold text-slate-600">
                         Additional Reporting Managers <span className="font-normal text-slate-400">— optional extra reporting lines</span>
                       </FormLabel>
+                      <p className="text-[11px] text-slate-400 mt-0.5">
+                        The primary and every additional manager can approve leave &amp; attendance for this employee.
+                      </p>
                       {managers.filter((mgr) => mgr.id !== employee?.id).length === 0 ? (
                         <p className="text-[11px] text-slate-400 mt-1.5">No other employees available.</p>
                       ) : (

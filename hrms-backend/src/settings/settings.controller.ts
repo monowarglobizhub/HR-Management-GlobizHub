@@ -60,7 +60,11 @@ export class SettingsController {
   // photos); DELETE clears it ("no logo — org name only" mode).
   // v3.29.0 — ?kind=general|sidebar|payslip selects the branding surface
   @Patch('company/logo')
-  @UseInterceptors(FileInterceptor('logo'))
+  @UseInterceptors(
+    FileInterceptor('logo', {
+      limits: { fileSize: 2 * 1024 * 1024 }, // 2 MB cap before buffering into memory
+    }),
+  )
   async uploadCompanyLogo(
     @Request() req,
     @UploadedFile() file: any,

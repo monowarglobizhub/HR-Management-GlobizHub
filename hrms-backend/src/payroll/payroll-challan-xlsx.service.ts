@@ -185,6 +185,10 @@ export class PayrollChallanXlsxService {
     sheet.getColumn(1).width = 46;
     sheet.getColumn(2).width = 18;
     sheet.getColumn(3).width = 30;
+    // Set explicit widths for IP-wise table columns 4-6 (Wages, EE, ER) so Excel never shows ###
+    sheet.getColumn(4).width = 16;
+    sheet.getColumn(5).width = 14;
+    sheet.getColumn(6).width = 14;
 
     let r = 1;
     r = this.writeTitle(
@@ -474,6 +478,10 @@ export class PayrollChallanXlsxService {
     sheet.getColumn(1).width = 46;
     sheet.getColumn(2).width = 18;
     sheet.getColumn(3).width = 30;
+    // Set explicit widths for IP-wise table columns 4-6 (Wages, EE, ER) so Excel never shows ###
+    sheet.getColumn(4).width = 16;
+    sheet.getColumn(5).width = 14;
+    sheet.getColumn(6).width = 14;
 
     let r = 1;
     r = this.writeTitle(

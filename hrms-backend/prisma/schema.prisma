@@ -99,6 +99,7 @@ model Company {
   settings          CompanySettings?
   attendances       Attendance[]
   attendanceBreaks  AttendanceBreak[]
+  faceEnrollments   FaceEnrollment[] @relation("CompanyFaceEnrollments")
   bonusAwards       BonusAward[]
   gratuityPayouts   GratuityPayout[]
   leaveAllocations  LeaveAllocation[]
@@ -117,6 +118,7 @@ model Company {
   auditLogs        AuditLog[]
   holidays         Holiday[]
   payrollRecords   PayrollRecord[]
+  payrollAdjustments PayrollAdjustment[]
   leaveBalances    LeaveBalance[]
   salaryTemplates  SalaryTemplate[]
   // v3.40.5 — HR branch jurisdiction rows
@@ -239,8 +241,11 @@ model Employee {
   phone       String?
   password    String // Hashed
   // v3.28.0 — platform super-admin can deactivate a user; login refuses
-  isActive    Boolean      @default(true)
-  role        EmployeeRole @default(EMPLOYEE)
+  isActive       Boolean      @default(true)
+  // v3.46.0 — server-side JWT revocation: incremented on logout / forced
+  // sign-out so previously issued tokens become invalid immediately.
+  sessionVersion Int          @default(0)
+  role           EmployeeRole @default(EMPLOYEE)
   inviteToken String?      @unique
 
   // Prefix ID (e.g., ABC-0001)
@@ -269,6 +274,8 @@ model Employee {
   breakAllowanceWeeklyMinutes  Int?
   breakAllowanceMonthlyMinutes Int?
   attendanceBreaks AttendanceBreak[]
+  // v3.44.0 — Face ID attendance enrollment (one per employee)
+  faceEnrollment   FaceEnrollment? @relation("EmployeeFaceEnrollment")
   bonusAwards      BonusAward[]
   // Branches where this employee is the Branch Head (approves leaves etc.)
   managedBranches Branch[] @relation("BranchHead")
@@ -318,6 +325,7 @@ model Employee {
   // v3.40.5 — branches this HR user manages (empty list = whole company)
   hrBranchAccess  HrBranchAccess[]  @relation("HrBranchAccess")
   payrollRecords  PayrollRecord[]
+  payrollAdjustments PayrollAdjustment[]
   documents       Document[]
   statutoryProfiles      EmployeeStatutoryProfile[]
   statutoryContributions StatutoryContribution[]
@@ -488,6 +496,10 @@ model Employee {
 
   @@index([companyId, employmentStatus])
   @@index([companyId, role])
+  @@index([companyId, branchId])
+  @@index([companyId, departmentId])
+  @@index([companyId, designationId])
+  @@index([reportingManagerId])
 }
 
 // 4. Departments (Auto-generated during registration)
@@ -633,7 +645,7 @@ model CompanySettings {
   // on PAID plans it is hidden automatically regardless of this flag.
   showPoweredBy Boolean @default(true)
   officeAddress String?
-  timeZone      String   @default("UTC")
+  timeZone      String   @default("Asia/Kolkata") // v3.25.1 — India-first default
   // Company-wide currency for payroll/payslips/billing display (ISO 4217)
   currency      String   @default("INR")
   // v3.12.0: payroll legislation country — "IN" (India) today; more countries planned
@@ -661,6 +673,11 @@ model CompanySettings {
   enableMockLocation   Boolean  @default(true) // Block fake GPS apps
   oneDevicePerEmployee Boolean  @default(true)
   allowMultiPunch      Boolean  @default(false) // When false (e.g. IT 9-5), prevents second clock-in after checkout
+  // v3.42.6 — auto clock-out at shift end: the cron closes any forgotten
+  // session autoClockOutGraceMinutes after the employee's shift ends (or
+  // officeEndTime when no shift is assigned to that day).
+  autoClockOutEnabled      Boolean @default(true)
+  autoClockOutGraceMinutes Int     @default(60)
   enableSplitShifts    Boolean  @default(false) // Enables multi-session split shifts
 
   // Shift Settings
@@ -678,6 +695,19 @@ model CompanySettings {
   breakAllowanceWeeklyMinutes  Int?
   breakAllowanceMonthlyMinutes Int?
   breakEnforcement             String @default("WARN")
+
+  // v3.44.0 — Break movement geofence: while an employee is clocked in, the
+  // app checks their location against the work reference point (clock-in
+  // branch/office). Within `breakMovementRadiusMeters` is fine; beyond it the
+  // employee is PROMPTED to mark a break so the movement is recorded (in &
+  // out) instead of silently accumulating work time off-site.
+  breakMovementEnabled      Boolean @default(true)
+  breakMovementRadiusMeters Int     @default(50)
+
+  // v3.45.0 — Face ID attendance is in COMING SOON mode while under
+  // development (default false; API endpoints gated behind FACE_ID_ENABLED=true).
+  faceIdEnabled    Boolean @default(false)
+  faceIdMaxDistance Float  @default(0.55)
 
   // Leave Defaults (Default quotas for the company)
   defaultCasualLeaves Int @default(12)
@@ -719,6 +749,22 @@ model CompanySettings {
   // --- NEW FIELDS FROM WIZARD ---
   themeColor String? @default("#10b981") // Default emerald
   payslipHeaderUrl String?
+  // v3.47.0 — Global Salary Slip PDF Template, Dual Address & Signature Settings
+  payslipTemplate                     String  @default("classic-bank")
+  payslipAddressMode                  String  @default("BRANCH") // HQ | BRANCH | BOTH
+  payslipShowBankDetails              Boolean @default(true)
+  payslipShowSignature                Boolean @default(true)
+  payslipSignatoryName                String?
+  payslipSignatoryDesignation         String?
+  payslipSignatureUrl                 String?
+  payslipSecondarySignatoryName       String?
+  payslipSecondarySignatoryDesignation String?
+  payslipSecondarySignatureUrl        String?
+  // v3.47.0 — Late-Coming Penalty / Wages Deduction Policy
+  latePenaltyEnabled   Boolean @default(false)
+  latePenaltyMode      String  @default("NONE") // NONE | PER_LATE_HALF_DAY | PER_MINUTE | FIXED_PER_LATE
+  latePenaltyThreshold Int     @default(3) // e.g. 3 lates = 0.5 day LOP
+  latePenaltyRate      Float   @default(0) // Rs per minute or fixed Rs per late incident
   overtimeIncludesShiftSwaps Boolean @default(false)
 
   // --- Report auto-email (uses the company SMTP settings) ---
@@ -849,9 +895,18 @@ model Attendance {
   totalBreakMinutes Int                 @default(0)
   breaks            AttendanceBreak[]
 
+  // v3.44.0 — Face ID / biometric attendance: provenance for punches made
+  // through the camera face-match kiosk (verificationMethod = FACE_ID),
+  // with the match confidence for audit.
+  faceMatchConfidence Float?
+
   @@index([employeeId, companyId, date])
   @@index([companyId, date])
   @@index([companyId, fieldApprovalStatus])
+  @@index([companyId, checkOutTime, checkInTime])
+  @@index([companyId, branchId, date])
+  @@index([companyId, status, date])
+  @@index([companyId, isLate, date])
 }
 
 // v3.21.0 Break session — a tap-to-break start/end pair inside one attendance
@@ -874,6 +929,19 @@ model AttendanceBreak {
   note        String?
   createdAt   DateTime   @default(now())
   updatedAt   DateTime   @updatedAt
+
+  // v3.44.0 — Break movement geofence: GPS captured at break start/end and
+  // the distance from the work reference point (clock-in branch/office) at
+  // both moments. `outsideGeofence` marks breaks that began beyond the
+  // movement radius — powers the management movement report.
+  breakType            String   @default("OTHER") // TEA | LUNCH | PERSONAL | OTHER
+  startLatitude        Float?
+  startLongitude       Float?
+  startDistanceMeters  Float?
+  endLatitude          Float?
+  endLongitude         Float?
+  endDistanceMeters    Float?
+  outsideGeofence      Boolean  @default(false)
 
   @@index([attendanceId])
   @@index([employeeId, companyId, startedAt])
@@ -1016,6 +1084,29 @@ model Shift {
   @@index([companyId])
 }
 
+// v3.44.0 — Face ID attendance enrollment: one active row per employee
+// holding the face descriptors (128-d vectors) computed on-device by the
+// browser face-recognition runtime at enrollment time. Verification compares
+// the live descriptor against these on the server (euclidean distance).
+model FaceEnrollment {
+  id          String   @id @default(uuid())
+  employeeId  String
+  employee    Employee @relation("EmployeeFaceEnrollment", fields: [employeeId], references: [id], onDelete: Cascade)
+  companyId   String
+  company     Company  @relation("CompanyFaceEnrollments", fields: [companyId], references: [id], onDelete: Cascade)
+  // Array of number[128] descriptor arrays captured at enrollment time
+  descriptors Json
+  // Optional reference capture (selfie data URL / uploaded photo URL)
+  photoUrl    String?
+  isActive    Boolean  @default(true)
+  enrolledById String? // who performed the enrollment (self = same employee)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@unique([employeeId])
+  @@index([companyId])
+}
+
 model AttendanceSession {
   id                 String     @id @default(uuid())
   attendanceId       String
@@ -1105,6 +1196,18 @@ model Branch {
   // inside the geofence radius; false = clock-out allowed from any location
   // (coordinates are still recorded for audit either way).
   clockOutRadiusEnforced Boolean @default(true)
+  // v3.45.0 — Every-minute GPS / break movement tracking override for THIS
+  // branch. null = inherit company-wide CompanySettings.breakMovementEnabled /
+  // breakMovementRadiusMeters; true/false explicitly enables or disables it.
+  breakMovementEnabled      Boolean?
+  breakMovementRadiusMeters Int?
+  // v3.47.0 — Per-branch Salary Slip PDF Template, Address Mode & Signatory override
+  // (null = inherit CompanySettings global value)
+  payslipTemplate             String?
+  payslipAddressMode          String? // HQ | BRANCH | BOTH
+  payslipSignatoryName        String?
+  payslipSignatoryDesignation String?
+  payslipSignatureUrl         String?
   // v3.9.9: branch-level attendance network policy. WiFi SSIDs / office IP /
   // IP restriction override the company-wide settings for punches at THIS
   // branch; null/empty values fall back to the company configuration.
@@ -1334,6 +1437,7 @@ model Notification {
 
   @@index([userId, isRead, createdAt])
   @@index([companyId, createdAt])
+  @@index([userId, title, createdAt])
 }
 
 // ==========================================
@@ -1443,11 +1547,15 @@ model PayrollRecord {
   month Int // 1 to 12
   year  Int // e.g., 2026
 
-  // Attendance & Time Data Snapshot
+  // Attendance & Time Data Snapshot (Float so 0.5 half-day / LOP is never truncated)
   totalWorkingDays Int
-  presentDays      Int
-  unpaidLeaves     Int
+  presentDays      Float
+  unpaidLeaves     Float
   overtimeHours    Float @default(0)
+  // v3.46.0 — late-coming wages snapshot
+  lateCount        Int   @default(0)
+  lateMinutes      Int   @default(0)
+  lateDeduction    Float @default(0)
 
   // Financial Snapshot (Immutable once processed)
   basicPay   Float
@@ -1496,6 +1604,15 @@ model PayrollRecord {
   processedById String?
   processedDate DateTime?
 
+  // v3.46.0 — Payment / Disbursement recording for Accounts & Finance
+  paymentMode        String?   // NEFT, RTGS, IMPS, UPI, CHEQUE, CASH, BANK_TRANSFER
+  paymentRef         String?   // UTR / Transaction Ref / Cheque Number
+  paidDate           DateTime?
+  paymentBankName    String?   // Company bank account used for payout
+  paymentBankAccount String?   // Last-4 or masked source account ref
+  paymentRemarks     String?
+  paidById           String?
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
@@ -1506,6 +1623,34 @@ model PayrollRecord {
   @@unique([employeeId, month, year])
   @@index([companyId, month, year])
   @@index([companyId, status])
+  @@index([companyId, month, year, status])
+}
+
+// v3.42.6 — HR-entered manual adjustments BEFORE a payroll run: manual LOP
+// (loss-of-pay) days override, extra earnings and extra deductions per
+// employee per month. Consumed by generateMonthlyPayroll; lopDaysOverride
+// replaces the attendance-derived LOP when set.
+model PayrollAdjustment {
+  id              String   @id @default(uuid())
+  companyId       String
+  company         Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  employeeId      String
+  employee        Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  month           Int      // 1-12
+  year            Int
+  // null = use the attendance-derived LOP; number = force this many LOP days
+  lopDaysOverride       Float?
+  // null = use calculated late-coming deduction; number = force override
+  lateDeductionOverride Float?
+  extraEarnings         Float    @default(0)
+  extraDeductions Float    @default(0)
+  note            String?
+  createdById     String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@unique([employeeId, month, year])
+  @@index([companyId, month, year])
 }
 
 model PayrollBatchRun {
@@ -1530,6 +1675,7 @@ model PayrollBatchRun {
 
   @@index([companyId, month, year])
   @@index([companyId, status])
+  @@index([companyId, month, year, status])
 }
 
 model SalaryRevisionHistory {
@@ -1758,6 +1904,8 @@ model LeaveRequest {
   @@index([companyId, status, createdAt])
   @@index([employeeId, status])
   @@index([companyId, startDate, endDate])
+  @@index([managerId, status])
+  @@index([employeeId, createdAt])
 }
 
 // ==========================================
@@ -2857,7 +3005,7 @@ model TrainingSession {
   title             String
   startTime         DateTime
   endTime           DateTime
-  timeZone          String          @default("UTC")
+  timeZone          String          @default("Asia/Kolkata") // v3.25.1 — India-first default
   trainerName       String?
   trainerEmployeeId String?
   trainerEmployee   Employee?       @relation("TrainingSessionTrainer", fields: [trainerEmployeeId], references: [id])
@@ -3223,6 +3371,7 @@ model PlatformPlan {
   annualPrice  Decimal  @default(0.0) @db.Decimal(12, 2)
   currency     String   @default("INR")
   maxEmployees Int      @default(25)
+  maxBranches  Int?     // null = unlimited branches
   maxStorageGb Int      @default(5)
   trialDays    Int      @default(14)
   isPublic     Boolean  @default(true)
@@ -3345,11 +3494,18 @@ model Payment {
   invoice          Invoice       @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
   amount           Decimal       @db.Decimal(12, 2)
   currency         String        @default("INR")
-  gateway          String        // "STRIPE", "RAZORPAY", "MANUAL_BANK"
+  gateway          String        // "STRIPE", "RAZORPAY", "MANUAL_BANK", "NEFT", "RTGS", "IMPS", "UPI", "CHEQUE", "CASH", "COUPON"
   gatewayPaymentId String?       @unique
   idempotencyKey   String        @unique
   status           PaymentStatus @default(PENDING)
   failureReason    String?
+  // v3.46.0 — rich offline/manual payment ledger details for Super Admin
+  paymentMode      String?
+  paidAt           DateTime?
+  bankName         String?
+  utrNumber        String?
+  notes            String?
+  recordedBy       String?
   createdAt        DateTime      @default(now())
 
   @@index([invoiceId, status])

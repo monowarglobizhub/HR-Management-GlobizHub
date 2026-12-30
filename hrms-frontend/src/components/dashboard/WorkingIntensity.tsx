@@ -5,6 +5,8 @@
 // N days (employee: own hours; company scope: aggregated hours from
 // /attendance/intensity?scope=company[&branchId=]).
 
+import { formatHM } from "@/lib/hours";
+
 interface SeriesPoint {
   date: string; // yyyy-mm-dd
   hours: number;
@@ -81,11 +83,11 @@ export default function WorkingIntensity({
       <div className="grid grid-cols-3 gap-2 mt-3 pt-3 border-t border-border">
         <div>
           <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">Avg / Day</p>
-          <p className="text-sm font-bold text-foreground font-mono">{avgHours ?? 0}h</p>
+          <p className="text-sm font-bold text-foreground font-mono">{formatHM(avgHours ?? 0)}</p>
         </div>
         <div>
           <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">Total</p>
-          <p className="text-sm font-bold text-foreground font-mono">{totalHours}h</p>
+          <p className="text-sm font-bold text-foreground font-mono">{formatHM(totalHours)}</p>
         </div>
         <div>
           <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">Active Days</p>

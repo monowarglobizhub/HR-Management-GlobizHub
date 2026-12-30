@@ -1,1 +1,5 @@
-export { default } from "../settings/billing/page";
+import { redirect } from "next/navigation";
+
+export default function BillingRedirectPage() {
+  redirect("/workspace/settings/billing");
+}

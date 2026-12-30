@@ -179,6 +179,8 @@ export class EmployeeService {
         isActive: true, // ✅ v3.42.1 — show re-activate controls for deactivated accounts
         profilePhoto: true, // ✅ Fetch profile photo for card/list view
         employeeCode: true, // ✅ Ensure the code is fetched for the frontend list
+        loginUsername: true, // ✅ Needed by Settings → User Access to show issued logins
+        branchAccess: true, // ✅ Needed by Settings → User Access to show & preserve branch restrictions
         gender: true, // ✅ Fetch gender for stats
         extraRoles: true, // ✅ v3.40.0 — multiple roles per user
         createdAt: true, // ✅ Fetch createdAt for stats
@@ -352,6 +354,20 @@ export class EmployeeService {
         }),
       },
     });
+
+    // Keep EmployeeReportingManager join table in sync for no-email creation
+    if (dto.reportingManagerId) {
+      await this.prisma.employeeReportingManager
+        .create({
+          data: {
+            employeeId: newEmployee.id,
+            managerId: dto.reportingManagerId,
+            companyId,
+            isPrimary: true,
+          },
+        })
+        .catch(() => {});
+    }
 
     // Annual seat billing: charge the new seat prorated until contract end
     await this.limits.chargeNewSeats(companyId, 1);
@@ -654,6 +670,13 @@ export class EmployeeService {
           reportingManagerId: dto.reportingManagerId,
         }),
         ...(dto.uanNumber && { uanNumber: encrypt(dto.uanNumber) }),
+        // v3.43.0 — optional bank details captured at create time (encrypted).
+        ...(dto.bankName && { bankName: encrypt(dto.bankName.trim()) }),
+        ...(dto.accountNumber && { accountNumber: encrypt(dto.accountNumber.trim()) }),
+        ...(dto.ifscCode && { ifscCode: encrypt(dto.ifscCode.trim().toUpperCase()) }),
+        ...(dto.panNumber && { panNumber: encrypt(dto.panNumber.trim().toUpperCase()) }),
+        ...(dto.nationalId && { nationalId: encrypt(dto.nationalId.trim()) }),
+        ...(dto.pfAccountNumber && { pfAccountNumber: encrypt(dto.pfAccountNumber.trim()) }),
       },
     });
 
@@ -1089,6 +1112,57 @@ export class EmployeeService {
     if (targetEmployeeCode !== undefined) {
       (restDto as any).employeeCode = targetEmployeeCode;
     }
+    // v3.43.0 — BANK DETAILS write gate: the salary-disbursement fields are
+    // encrypted PII, so only the workspace owner, HR, platform admin and the
+    // accountant may change them — never a manager/employee with plain
+    // employee.edit. '' normalizes to null so clearing a field works and
+    // empty strings never get encrypted as values.
+    const BANK_FIELDS = [
+      'bankName',
+      'accountNumber',
+      'ifscCode',
+      'panNumber',
+      'nationalId',
+      'pfAccountNumber',
+      'uanNumber',
+    ] as const;
+    // Check `!== undefined` (NOT `!== null`) so unprivileged callers cannot
+    // wipe encrypted bank/statutory details by sending null.
+    const touchesBankFields = BANK_FIELDS.some(
+      (f) => (dto as any)[f] !== undefined,
+    );
+    if (touchesBankFields) {
+      const bankActor = actorId
+        ? await this.prisma.employee.findUnique({
+            where: { id: actorId },
+            select: { role: true, extraRoles: true },
+          })
+        : null;
+      const actorRoleSet = new Set<string>([
+        ...(bankActor?.role ? [bankActor.role] : []),
+        ...((bankActor?.extraRoles as string[]) || []),
+      ]);
+      const canEditBank = ['SUPER_ADMIN', 'OWNER', 'HR_HEAD', 'ACCOUNTANT'].some((r) =>
+        actorRoleSet.has(r),
+      );
+      if (!canEditBank) {
+        throw new ForbiddenException(
+          'Bank / statutory details can only be edited by the owner, HR, or the accountant.',
+        );
+      }
+    }
+    for (const f of [...BANK_FIELDS, 'uanNumber']) {
+      if ((restDto as any)[f] !== undefined) {
+        const raw = (restDto as any)[f];
+        if (typeof raw === 'string' && raw.trim() === '') {
+          (restDto as any)[f] = null;
+        } else if (typeof raw === 'string' && (f === 'ifscCode' || f === 'panNumber')) {
+          // IFSC / PAN are uppercase by RBI / ITD format — normalize so any
+          // client (API, import, UI) stores the canonical form.
+          (restDto as any)[f] = raw.trim().toUpperCase();
+        }
+      }
+    }
     // v3.38.0 SECURITY — role changes: only the workspace owner (or platform
     // admin) may change someone's role, never on their own record. The DTO
     // previously accepted `role` from ANY employee.edit holder, letting an
@@ -1124,13 +1198,14 @@ export class EmployeeService {
     }
     // v3.40.0 — multiple roles: sanitize extraRoles to the grantable set
     // (EMPLOYEE / MANAGER / HR_HEAD), dedupe, and never allow the primary
-    // role or OWNER / SUPER_ADMIN as extras. Stored on the Employee row.
+    // role (including any newly assigned dto.role) or OWNER / SUPER_ADMIN as extras.
+    const effectivePrimaryRole = dto.role ?? employee.role;
     if (dto.extraRoles !== undefined) {
       const GRANTABLE = ['EMPLOYEE', 'MANAGER', 'HR_HEAD'];
       const cleaned = [
         ...new Set(
           (Array.isArray(dto.extraRoles) ? dto.extraRoles : []).filter(
-            (r) => GRANTABLE.includes(r) && r !== employee.role,
+            (r) => GRANTABLE.includes(r) && r !== effectivePrimaryRole,
           ),
         ),
       ];
@@ -1138,9 +1213,15 @@ export class EmployeeService {
       // keep the DTO value from leaking into the payload unvalidated
       delete (dto as any).extraRoles;
     }
-    if (dto.reportingManagerIds !== undefined) {
-      // removed from restDto — written through the join table below
-      delete (dto as any).reportingManagerIds;
+    // Capture reportingManagerIds BEFORE deleting from restDto so the join
+    // table sync below actually runs!
+    const incomingManagerIds: string[] | undefined = Array.isArray(
+      (dto as any).reportingManagerIds,
+    )
+      ? ((dto as any).reportingManagerIds as string[])
+      : undefined;
+    if ((dto as any).reportingManagerIds !== undefined) {
+      delete (restDto as any).reportingManagerIds;
     }
     // v3.38.0 SECURITY — relation references must belong to this company:
     // a crafted departmentId/manager/designation previously pointed at
@@ -1167,10 +1248,10 @@ export class EmployeeService {
     // company, forbid self-reporting, and mirror the PRIMARY (first) manager
     // into the legacy reportingManagerId column.
     let managerIdsToSync: string[] | undefined;
-    if ((dto as any).reportingManagerIds !== undefined) {
+    if (incomingManagerIds !== undefined) {
       const ids = [
         ...new Set(
-          ((dto as any).reportingManagerIds as string[]).filter(
+          incomingManagerIds.filter(
             (v) => typeof v === 'string' && v.trim(),
           ),
         ),
@@ -1968,7 +2049,11 @@ export class EmployeeService {
     return exit;
   }
 
-  async findEmployeeById(companyId: string, employeeId: string) {
+  async findEmployeeById(
+    companyId: string,
+    employeeId: string,
+    viewerId?: string,
+  ) {
     const employee = await this.prisma.employee.findFirst({
       where: { id: employeeId, companyId },
       include: {
@@ -2031,6 +2116,50 @@ export class EmployeeService {
     }
     const decrypted = decryptEmployee(employee);
     const activeStat = employee.statutoryProfiles?.[0];
+
+    // v3.43.0 — bank-detail masking: the decrypted payload used to carry every
+    // colleague's full account number to ANY authenticated viewer of the
+    // detail endpoint. Mask the PII unless the viewer is the employee themself
+    // or a bank-privileged role (owner / HR / platform admin / accountant).
+    let isBankPrivilegedViewer = true;
+    if (viewerId && viewerId !== employeeId) {
+      const viewer = await this.prisma.employee.findUnique({
+        where: { id: viewerId },
+        select: { role: true, extraRoles: true },
+      });
+      const viewerRoleSet = new Set<string>([
+        ...(viewer?.role ? [viewer.role] : []),
+        ...((viewer?.extraRoles as string[]) || []),
+      ]);
+      const bankPrivileged = ['SUPER_ADMIN', 'OWNER', 'HR_HEAD', 'ACCOUNTANT'].some(
+        (r) => viewerRoleSet.has(r),
+      );
+      isBankPrivilegedViewer = bankPrivileged;
+      if (!bankPrivileged) {
+        const maskTail = (v: string | null | undefined, keep = 4) =>
+          v && String(v).length > keep
+            ? `••${String(v).slice(-keep)}`
+            : v
+              ? '••'
+              : null;
+        decrypted.accountNumber = maskTail(decrypted.accountNumber);
+        decrypted.nationalId = maskTail(decrypted.nationalId);
+        decrypted.panNumber = maskTail(decrypted.panNumber, 1);
+        decrypted.pfAccountNumber = maskTail(decrypted.pfAccountNumber, 2);
+        decrypted.bankName = decrypted.bankName ? 'Hidden' : null;
+        decrypted.ifscCode = decrypted.ifscCode ? '••••' : null;
+        (decrypted as any).uanNumber = (decrypted as any).uanNumber
+          ? maskTail((decrypted as any).uanNumber, 4)
+          : null;
+        (decrypted as any).esicIpNumber = (decrypted as any).esicIpNumber
+          ? maskTail((decrypted as any).esicIpNumber, 4)
+          : null;
+        (decrypted as any).salaryStructure = null;
+        (decrypted as any).payrollRecords = [];
+        (decrypted as any).employeeLoans = [];
+      }
+    }
+
 
     // Employment profile summary — gross/net from the latest payroll run (the
     // numbers actually paid), falling back to the configured salary structure
@@ -2114,8 +2243,11 @@ export class EmployeeService {
       ...decrypted,
       employmentProfile,
       ...(salarySummary ? { salarySummary } : {}),
-      uanNumber: decrypted.uanNumber || activeStat?.epfoUan || null,
-      esicIpNumber: activeStat?.esicIpNumber || null,
+      // Preserve masked statutory fields when viewer is not self/privileged
+      uanNumber: decrypted.uanNumber || (isBankPrivilegedViewer ? activeStat?.epfoUan || null : null),
+      esicIpNumber:
+        (decrypted as any).esicIpNumber ||
+        (isBankPrivilegedViewer ? activeStat?.esicIpNumber || null : null),
       establishmentId: activeStat?.establishmentId || null,
     };
   }
@@ -3003,9 +3135,25 @@ export class EmployeeService {
             // v3.23.0 — journey + statutory columns from the advanced import
             ...(employmentTypeValue ? { employmentType: employmentTypeValue } : {}),
             ...(probationMonths !== undefined ? { probationMonths } : {}),
-            ...(row.uanNumber?.trim() ? { uanNumber: row.uanNumber.trim() } : {}),
+            // v3.43.0 FIX — statutory/bank columns MUST be encrypted at rest
+            // like every other write path: plaintext values failed GCM
+            // decryption on read (fail-closed → null), silently wiping the
+            // imported data on first view.
+            ...(row.uanNumber?.trim()
+              ? { uanNumber: encrypt(row.uanNumber.trim()) }
+              : {}),
             ...(row.pfAccountNumber?.trim()
-              ? { pfAccountNumber: row.pfAccountNumber.trim() }
+              ? { pfAccountNumber: encrypt(row.pfAccountNumber.trim()) }
+              : {}),
+            ...(row.bankName?.trim() ? { bankName: encrypt(row.bankName.trim()) } : {}),
+            ...(row.accountNumber?.trim()
+              ? { accountNumber: encrypt(row.accountNumber.trim()) }
+              : {}),
+            ...(row.ifscCode?.trim()
+              ? { ifscCode: encrypt(row.ifscCode.trim().toUpperCase()) }
+              : {}),
+            ...(row.panNumber?.trim()
+              ? { panNumber: encrypt(row.panNumber.trim().toUpperCase()) }
               : {}),
             inviteToken,
             resetPasswordExpires: new Date(

@@ -21,7 +21,18 @@ export class RecordPaymentDto {
   currency?: string = 'INR';
 
   @IsString()
-  @IsIn(['STRIPE', 'RAZORPAY', 'MANUAL_BANK'])
+  @IsIn([
+    'STRIPE',
+    'RAZORPAY',
+    'MANUAL_BANK',
+    'NEFT',
+    'RTGS',
+    'IMPS',
+    'UPI',
+    'CHEQUE',
+    'CASH',
+    'COUPON',
+  ])
   gateway: string;
 
   @IsString()
@@ -39,4 +50,25 @@ export class RecordPaymentDto {
   @IsString()
   @IsOptional()
   failureReason?: string;
+
+  // v3.46.0 — rich offline payment recording metadata
+  @IsString()
+  @IsOptional()
+  paymentMode?: string;
+
+  @IsString()
+  @IsOptional()
+  paidAt?: string;
+
+  @IsString()
+  @IsOptional()
+  bankName?: string;
+
+  @IsString()
+  @IsOptional()
+  utrNumber?: string;
+
+  @IsString()
+  @IsOptional()
+  notes?: string;
 }

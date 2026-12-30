@@ -179,10 +179,22 @@ export default function InvoicesPage() {
     fetchInvoices();
   }, [fetchInvoices]);
 
-  const handleUpdateStatus = async (invoiceId: string, newStatus: string) => {
+  // Rich "Mark Paid" modal state (records mode, bank, UTR, paid date & notes)
+  const [payInvoice, setPayInvoice] = useState<InvoiceItem | null>(null);
+  const [payForm, setPayForm] = useState({
+    paymentMode: "NEFT",
+    bankName: "",
+    utrNumber: "",
+    paidAt: new Date().toISOString().slice(0, 10),
+    notes: "",
+  });
+  const [paySubmitting, setPaySubmitting] = useState(false);
+
+  const handleUpdateStatus = async (invoiceId: string, newStatus: string, meta?: any) => {
     try {
       await platformApi.put(`/platform/billing/invoices/${invoiceId}/status`, {
         status: newStatus,
+        ...(meta || {}),
       });
       fetchInvoices();
     } catch (err: any) {
@@ -190,16 +202,53 @@ export default function InvoicesPage() {
     }
   };
 
-  // Direct pay action: marks the pending invoice PAID (backend auto-records
-  // the shortfall as a MANUAL_BANK settlement) after confirmation.
-  const handlePayNow = async (inv: InvoiceItem) => {
-    if (
-      !confirm(
-        `Record payment and mark invoice ${inv.invoiceNumber} (${inv.currency} ${Number(inv.amountDue).toLocaleString()}) as PAID for ${inv.companyName}?`
-      )
-    )
-      return;
-    await handleUpdateStatus(inv.id, "PAID");
+  const handlePayNow = (inv: InvoiceItem) => {
+    setPayInvoice(inv);
+    setPayForm({
+      paymentMode: "NEFT",
+      bankName: "",
+      utrNumber: "",
+      paidAt: new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(new Date()),
+      notes: "",
+    });
+  };
+
+  const submitMarkPaid = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!payInvoice) return;
+    setPaySubmitting(true);
+    try {
+      await handleUpdateStatus(payInvoice.id, "PAID", {
+        paymentMode: payForm.paymentMode,
+        bankName: payForm.bankName || undefined,
+        utrNumber: payForm.utrNumber || undefined,
+        paidAt: payForm.paidAt ? new Date(`${payForm.paidAt}T12:00:00+05:30`).toISOString() : undefined,
+        notes: payForm.notes || undefined,
+      });
+      setPayInvoice(null);
+    } finally {
+      setPaySubmitting(false);
+    }
+  };
+
+  const handleReissue = async (inv: InvoiceItem) => {
+    if (!confirm(`Void ${inv.invoiceNumber} and reissue a fresh invoice with a new 14-day due date?`)) return;
+    try {
+      await platformApi.post(`/platform/billing/invoices/${inv.id}/reissue`, {});
+      fetchInvoices();
+    } catch (err: any) {
+      alert("Failed to reissue invoice: " + (err.response?.data?.message || err.message));
+    }
+  };
+
+  const handleDeleteInvoice = async (inv: InvoiceItem) => {
+    if (!confirm(`Permanently delete invoice ${inv.invoiceNumber}? (PAID invoices cannot be deleted.)`)) return;
+    try {
+      await platformApi.delete(`/platform/billing/invoices/${inv.id}`);
+      fetchInvoices();
+    } catch (err: any) {
+      alert("Failed to delete invoice: " + (err.response?.data?.message || err.message));
+    }
   };
 
   const handleCreateInvoice = async (e: React.FormEvent) => {
@@ -425,17 +474,37 @@ export default function InvoicesPage() {
                           {isIssued && (
                             <button
                               onClick={() => handlePayNow(inv)}
+                              title="Record payment details (NEFT/RTGS/UPI/Cheque/Cash + UTR) and mark invoice PAID"
                               className="px-3 py-1 rounded bg-primary text-primary-foreground border border-primary hover:bg-primary/90 transition-colors text-[11px] font-bold shadow-sm"
                             >
-                              Pay Now
+                              Mark Paid
+                            </button>
+                          )}
+                          {(isIssued || isVoid) && (
+                            <button
+                              onClick={() => handleReissue(inv)}
+                              title="Void and reissue with a fresh invoice number and 14-day due date"
+                              className="px-2.5 py-1 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30 hover:bg-amber-500/25 transition-colors text-[11px] font-medium"
+                            >
+                              Reissue
                             </button>
                           )}
                           {isIssued && (
                             <button
                               onClick={() => handleUpdateStatus(inv.id, "VOID")}
+                              title="Void this unpaid invoice"
                               className="px-2.5 py-1 rounded bg-destructive/15 text-destructive border border-destructive/25 hover:bg-destructive/25 transition-colors text-[11px] font-medium"
                             >
                               Void
+                            </button>
+                          )}
+                          {!isPaid && (
+                            <button
+                              onClick={() => handleDeleteInvoice(inv)}
+                              title="Delete draft/void/unpaid invoice"
+                              className="px-2 py-1 rounded bg-muted text-muted-foreground border border-border hover:bg-destructive/15 hover:text-destructive transition-colors text-[11px] font-medium"
+                            >
+                              Delete
                             </button>
                           )}
                           <button
@@ -607,6 +676,99 @@ export default function InvoicesPage() {
                     <Receipt className="h-3.5 w-3.5" />
                   )}
                   Issue Invoice
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Rich Mark Paid Modal */}
+      {payInvoice && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-md rounded-xl border border-border bg-card shadow-2xl">
+            <div className="border-b border-border px-5 py-4">
+              <h3 className="text-sm font-semibold text-foreground">
+                Mark Invoice Paid — {payInvoice.invoiceNumber}
+              </h3>
+              <p className="mt-0.5 text-xs text-muted-foreground">
+                {payInvoice.companyName} · {payInvoice.currency} {Number(payInvoice.amountDue).toLocaleString()}
+              </p>
+            </div>
+            <form onSubmit={submitMarkPaid} className="space-y-3 p-5 text-xs">
+              <div>
+                <label className="mb-1 block font-medium text-foreground">Payment Mode</label>
+                <select
+                  className="w-full rounded-lg border border-border bg-background px-3 py-2 text-xs"
+                  value={payForm.paymentMode}
+                  onChange={(e) => setPayForm((f) => ({ ...f, paymentMode: e.target.value }))}
+                >
+                  <option value="NEFT">NEFT</option>
+                  <option value="RTGS">RTGS</option>
+                  <option value="IMPS">IMPS</option>
+                  <option value="UPI">UPI</option>
+                  <option value="MANUAL_BANK">Manual Bank Transfer</option>
+                  <option value="CHEQUE">Cheque</option>
+                  <option value="CASH">Cash</option>
+                  <option value="COUPON">Coupon / Adjustment</option>
+                </select>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="mb-1 block font-medium text-foreground">Paid Date (IST)</label>
+                  <input
+                    type="date"
+                    required
+                    className="w-full rounded-lg border border-border bg-background px-3 py-2 text-xs"
+                    value={payForm.paidAt}
+                    onChange={(e) => setPayForm((f) => ({ ...f, paidAt: e.target.value }))}
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block font-medium text-foreground">Bank Name</label>
+                  <input
+                    type="text"
+                    placeholder="e.g. HDFC Bank"
+                    className="w-full rounded-lg border border-border bg-background px-3 py-2 text-xs"
+                    value={payForm.bankName}
+                    onChange={(e) => setPayForm((f) => ({ ...f, bankName: e.target.value }))}
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="mb-1 block font-medium text-foreground">UTR / Transaction / Cheque Ref</label>
+                <input
+                  type="text"
+                  placeholder="Optional reference number"
+                  className="w-full rounded-lg border border-border bg-background px-3 py-2 text-xs font-mono"
+                  value={payForm.utrNumber}
+                  onChange={(e) => setPayForm((f) => ({ ...f, utrNumber: e.target.value }))}
+                />
+              </div>
+              <div>
+                <label className="mb-1 block font-medium text-foreground">Notes / Ledger Remarks</label>
+                <textarea
+                  rows={2}
+                  placeholder="Optional settlement note..."
+                  className="w-full rounded-lg border border-border bg-background px-3 py-2 text-xs"
+                  value={payForm.notes}
+                  onChange={(e) => setPayForm((f) => ({ ...f, notes: e.target.value }))}
+                />
+              </div>
+              <div className="flex justify-end gap-2 border-t border-border pt-3">
+                <button
+                  type="button"
+                  onClick={() => setPayInvoice(null)}
+                  className="rounded-lg px-4 py-2 text-xs font-medium text-muted-foreground hover:bg-muted"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={paySubmitting}
+                  className="rounded-lg bg-primary px-4 py-2 text-xs font-semibold text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
+                >
+                  {paySubmitting ? "Saving..." : "Confirm & Mark Paid"}
                 </button>
               </div>
             </form>

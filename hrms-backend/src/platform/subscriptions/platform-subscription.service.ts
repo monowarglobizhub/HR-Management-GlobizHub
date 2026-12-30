@@ -859,6 +859,9 @@ export class PlatformSubscriptionService implements OnModuleInit {
       include: { plan: true },
     });
 
+    // Ensure plan/status changes take effect immediately across all guards
+    this.moduleGuard.invalidate(dto.companyId);
+
     if (actorId && actorEmail) {
       this.prisma.platformAuditLog
         .create({
@@ -911,6 +914,9 @@ export class PlatformSubscriptionService implements OnModuleInit {
         reason: reason || null,
       },
     });
+
+    // Clear module entitlement cache immediately so overrides apply at once
+    this.moduleGuard.invalidate(companyId);
 
     if (actorId && actorEmail) {
       this.prisma.platformAuditLog

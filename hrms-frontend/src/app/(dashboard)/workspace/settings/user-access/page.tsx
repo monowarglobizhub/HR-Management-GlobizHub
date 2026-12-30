@@ -17,6 +17,7 @@ import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
 } from "@/components/ui/dialog";
 import { useViewMode } from "@/context/ViewModeContext";
+import { usePermissions } from "@/context/PermissionContext";
 import { useBranchStore } from "@/store/useBranchStore";
 import api from "@/lib/api";
 import { employeesApi } from "@/lib/api/employees";
@@ -60,7 +61,17 @@ function UserAccessPageInner() {
   const [copyFrom, setCopyFrom] = useState("");
   const [search, setSearch] = useState("");
 
-  const isAdmin = ADMIN_ROLES.includes(user?.role);
+  const { canAccessModule } = usePermissions();
+  const effectiveRoles = Array.from(
+    new Set([
+      ...(user?.role ? [user.role] : []),
+      ...(Array.isArray((user as any)?.extraRoles) ? (user as any).extraRoles : []),
+      ...(Array.isArray((user as any)?.effectiveRoles) ? (user as any).effectiveRoles : []),
+    ]),
+  );
+  const isAdmin =
+    effectiveRoles.some((r) => ADMIN_ROLES.includes(String(r))) ||
+    canAccessModule("user_access");
 
   const empsQ = useQuery({
     queryKey: ["userAccessEmployees", selectedBranchId],
@@ -241,10 +252,22 @@ function UserAccessPageInner() {
                       <td className="py-2 text-xs">{e.role}</td>
                       <td className="py-2 text-xs">{branchName(e.branchId || e.branch?.id)}</td>
                       <td className="py-2">
-                        {!e.branchAccess || e.branchAccess.length === 0 ? (
-                          <Badge variant="outline" className="bg-emerald-500/15 text-emerald-600 border-emerald-500/30">All branches</Badge>
+                        {["SUPER_ADMIN", "OWNER", "HR_HEAD"].includes(String(e.role)) ? (
+                          <Badge
+                            variant="outline"
+                            className="bg-indigo-500/10 text-indigo-600 border-indigo-500/30"
+                            title="System role has unrestricted access unless scoped via HR Branch Access on the employee profile"
+                          >
+                            All branches (system role)
+                          </Badge>
+                        ) : !e.branchAccess || e.branchAccess.length === 0 ? (
+                          <Badge variant="outline" className="bg-emerald-500/15 text-emerald-600 border-emerald-500/30">
+                            All branches
+                          </Badge>
                         ) : (
-                          <span className="text-xs text-muted-foreground">{e.branchAccess.map((id) => branchName(id)).join(", ")}</span>
+                          <span className="text-xs text-muted-foreground">
+                            {e.branchAccess.map((id) => branchName(id)).join(", ")}
+                          </span>
                         )}
                       </td>
                       <td className="py-2 text-right">

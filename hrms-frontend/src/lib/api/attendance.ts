@@ -42,19 +42,24 @@ export interface MyAttendanceStats {
   [key: string]: any;
 }
 
-/** POST /attendance/break-start response. */
+/** POST /attendance/break-start response (v3.44.0 adds movement verdict). */
 export interface StartBreakResponse {
   breakId: string;
   startedAt: string;
   /** e.g. "Daily break allowance exceeded" — set when breakEnforcement === "WARN" */
   warning?: string;
+  /** v3.44.0 — set when the break began beyond the movement radius */
+  movementNotice?: string | null;
+  outsideGeofence?: boolean;
+  distanceMeters?: number | null;
   usage: AttendanceBreakUsage;
 }
 
-/** POST /attendance/break-end response. */
+/** POST /attendance/break-end response (v3.44.0 adds the return distance). */
 export interface EndBreakResponse {
   minutes: number;
   totalBreakMinutes: number;
+  distanceMeters?: number | null;
   warning?: string;
 }
 
@@ -87,14 +92,39 @@ export const attendanceApi = {
     return res.data;
   },
 
-  startBreak: async (note?: string): Promise<StartBreakResponse> => {
+  startBreak: async (
+    note?: string,
+    data?: {
+      latitude?: number | null;
+      longitude?: number | null;
+      breakType?: string;
+    },
+  ): Promise<StartBreakResponse> => {
     // v3.23.1 — carry the break type label ("Tea break", …) into the record
-    const res = await api.post("/attendance/break-start", note ? { note } : undefined);
+    // v3.44.0 — carry device GPS + the TEA/LUNCH/PERSONAL enum for the
+    // movement geofence report.
+    const payload: Record<string, unknown> = {};
+    if (note) payload.note = note;
+    if (data?.breakType) payload.breakType = data.breakType;
+    if (data?.latitude != null) payload.latitude = data.latitude;
+    if (data?.longitude != null) payload.longitude = data.longitude;
+    const res = await api.post(
+      "/attendance/break-start",
+      Object.keys(payload).length ? payload : undefined,
+    );
     return res.data;
   },
 
-  endBreak: async (): Promise<EndBreakResponse> => {
-    const res = await api.post("/attendance/break-end");
+  endBreak: async (data?: {
+    latitude?: number | null;
+    longitude?: number | null;
+  }): Promise<EndBreakResponse> => {
+    const res = await api.post(
+      "/attendance/break-end",
+      data && data.latitude != null && data.longitude != null
+        ? { latitude: data.latitude, longitude: data.longitude }
+        : undefined,
+    );
     return res.data;
   },
 
@@ -264,7 +294,117 @@ export const attendanceApi = {
     const res = await api.post("/attendance/field-approvals/approve", data);
     return res.data;
   },
+
+  // ==========================================
+  // v3.44.0 — BREAK & MOVEMENT REPORT (management)
+  // ==========================================
+
+  /** Monthly break & movement report (per break + per-employee summary). */
+  getBreakReport: async (params?: {
+    month?: number;
+    year?: number;
+    branchId?: string;
+    departmentId?: string;
+    employeeId?: string;
+  }) => {
+    const res = await api.get("/attendance/breaks/report", { params });
+    return res.data;
+  },
+
+  /** CSV of the break & movement report (blob download). */
+  exportBreakReportCsv: async (params?: {
+    month?: number;
+    year?: number;
+    branchId?: string;
+    departmentId?: string;
+    employeeId?: string;
+  }) => {
+    const res = await api.get("/attendance/breaks/report/csv", {
+      params,
+      responseType: "blob",
+    });
+    return res.data;
+  },
+
+  // ==========================================
+  // v3.44.0 — FACE ID / BIOMETRIC ATTENDANCE
+  // ==========================================
+
+  /** Enroll (self) or enroll-for (HR) with 1–5 descriptor samples. */
+  faceEnroll: async (data: {
+    descriptors: number[][];
+    photoUrl?: string;
+    employeeId?: string;
+  }) => {
+    const res = await api.post("/attendance/face/enroll", data);
+    return res.data;
+  },
+
+  /** Face enrollment status of the logged-in user. */
+  faceStatus: async (): Promise<FaceIdStatus> => {
+    const res = await api.get("/attendance/face/status");
+    return res.data;
+  },
+
+  /** Remove the logged-in user's own face enrollment. */
+  faceRemove: async () => {
+    const res = await api.delete("/attendance/face/enroll");
+    return res.data;
+  },
+
+  /** Admin roster: who has enrolled. */
+  faceEnrollments: async () => {
+    const res = await api.get("/attendance/face/enrollments");
+    return res.data as FaceEnrollmentRow[];
+  },
+
+  /** Kiosk punch: match the live descriptor, clock the matched employee. */
+  faceClock: async (data: {
+    descriptor: number[];
+    latitude?: number | null;
+    longitude?: number | null;
+    wifiSsid?: string;
+    branchId?: string;
+  }): Promise<FaceClockResponse> => {
+    const res = await api.post("/attendance/face/clock", data);
+    return res.data;
+  },
 };
+
+// ---- v3.44.0 Face ID contract types ----
+export interface FaceIdStatus {
+  faceIdEnabled: boolean;
+  maxDistance: number;
+  enrolled: boolean;
+  enrolledAt: string | null;
+  photoUrl: string | null;
+}
+
+export interface FaceEnrollmentRow {
+  employeeId: string;
+  employeeName: string;
+  employeeCode: string | null;
+  photoUrl: string | null;
+  department: string | null;
+  branch: string | null;
+  enrolled: boolean;
+  enrolledAt: string | null;
+}
+
+export interface FaceClockResponse {
+  matched: true;
+  action: "CLOCK_IN" | "CLOCK_OUT";
+  confidence: number;
+  employee: {
+    id: string;
+    name: string;
+    code: string | null;
+    photoUrl: string | null;
+  };
+  time: string;
+  message: string;
+  data: any;
+}
 
 
 // ==========================================

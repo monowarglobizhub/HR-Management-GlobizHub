@@ -53,37 +53,51 @@ export class AuthGuard implements CanActivate {
         throw new UnauthorizedException('Tenant company context is required');
       }
 
-      // SOFT-DELETE enforcement: offboarded employees (RESIGNED/TERMINATED,
-      // hub user deactivated) must be rejected even while a previously issued
-      // JWT has not expired yet.
+      // SOFT-DELETE & SESSION-REVOCATION enforcement:
+      //  - Offboarded / deactivated / deleted employees are rejected immediately.
+      //  - Logging out increments sessionVersion so old JWTs stop working right away.
+      //  - effectiveRoles is ALWAYS derived from the DB (not stale JWT role claims),
+      //    so demotions and newly granted extraRoles apply immediately.
       if (payload.sub) {
-        const employee = await this.prisma.employee
-          .findUnique({
-            where: { id: payload.sub },
-            // v3.40.0 — multiple roles: also load the DB role + extraRoles
-            // so the union below always reflects the latest grants.
-            select: { employmentStatus: true, role: true, extraRoles: true },
-          })
-          .catch(() => null);
+        const employee = await this.prisma.employee.findFirst({
+          where: { id: payload.sub, companyId: payload.companyId },
+          select: {
+            employmentStatus: true,
+            isActive: true,
+            sessionVersion: true,
+            role: true,
+            extraRoles: true,
+          },
+        });
+        if (!employee) {
+          throw new UnauthorizedException(
+            'Your account is no longer available. Please sign in again or contact your HR administrator.',
+          );
+        }
         if (
-          employee &&
+          employee.isActive === false ||
           ['RESIGNED', 'TERMINATED'].includes(employee.employmentStatus)
         ) {
           throw new UnauthorizedException(
-            'Your account has been offboarded and deactivated.',
+            'Your account has been offboarded or deactivated. Contact your HR administrator if you believe this is a mistake.',
           );
         }
-        // v3.40.0 — multiple roles per user: effectiveRoles = primary JWT
-        // role + extra DB roles, deduped. Services and guards read this
-        // union, so a newly granted extra role applies WITHOUT re-login.
-        if (employee && employee.role) {
-          payload.effectiveRoles = [
-            ...new Set([
-              payload.role,
-              ...((employee.extraRoles ?? []) as string[]),
-            ]),
-          ].filter(Boolean);
+        if (
+          typeof payload.sv === 'number' &&
+          (employee.sessionVersion ?? 0) !== payload.sv
+        ) {
+          throw new UnauthorizedException(
+            'Your session has been signed out. Please log in again to continue.',
+          );
         }
+        // Always reflect authoritative DB role + extraRoles
+        payload.role = employee.role;
+        payload.effectiveRoles = [
+          ...new Set([
+            employee.role,
+            ...((employee.extraRoles ?? []) as string[]),
+          ]),
+        ].filter(Boolean);
       }
 
       // Attach the payload to the request object

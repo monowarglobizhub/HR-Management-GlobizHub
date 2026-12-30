@@ -1194,11 +1194,13 @@ export class ExpensesService {
     ];
     const escapeCsv = (val: unknown): string => {
       if (val === null || val === undefined) return '""';
-      const str =
+      if (typeof val === 'number' && Number.isFinite(val)) return String(val);
+      let str =
         val instanceof Date
-          ? val.toISOString().slice(0, 10)
-          : String(val).replace(/"/g, '""');
-      return `"${str}"`;
+          ? new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(val)
+          : String(val);
+      if (/^[=+\-@\t\r]/.test(str)) str = `'${str}`;
+      return `"${str.replace(/"/g, '""')}"`;
     };
     const lines = [headers.map(escapeCsv).join(',')];
     for (const r of rows) {
@@ -1218,6 +1220,6 @@ export class ExpensesService {
           .join(','),
       );
     }
-    return lines.join('\n');
+    return '\uFEFF' + lines.join('\r\n');
   }
 }

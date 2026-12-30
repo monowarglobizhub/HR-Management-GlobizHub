@@ -43,22 +43,49 @@ export class LeaveService {
     companyId: string,
     managerId: string,
   ): Promise<string[]> {
+    // Resolve per-branch department head assignments first so a Dept Head
+    // for Branch A never gains cross-branch access to Branch B staff.
+    const branchHeadRows = await this.prisma.departmentBranchHead.findMany({
+      where: { headId: managerId },
+      select: { departmentId: true, branchId: true },
+    });
+    const branchDeptPairs = branchHeadRows.map((bh) => ({
+      departmentId: bh.departmentId,
+      OR: [
+        { branchId: bh.branchId },
+        { AND: [{ branchId: null }, { department: { branchId: bh.branchId } }] },
+      ],
+    }));
+
+    // Departments where this manager is the company-wide head (excluding
+    // branches that explicitly override head via DepartmentBranchHead).
+    const globalDepts = await this.prisma.department.findMany({
+      where: { companyId, headId: managerId },
+      select: {
+        id: true,
+        branchHeads: { select: { branchId: true } },
+      },
+    });
+    const globalDeptClauses = globalDepts.map((d) => {
+      const overriddenBranches = d.branchHeads.map((bh) => bh.branchId);
+      if (overriddenBranches.length === 0) {
+        return { departmentId: d.id };
+      }
+      return {
+        departmentId: d.id,
+        NOT: { branchId: { in: overriddenBranches } },
+      };
+    });
+
     const members = await this.prisma.employee.findMany({
       where: {
         companyId,
         OR: [
           { reportingManagerId: managerId },
           { reportingManagerLinks: { some: { managerId } } },
-          {
-            department: {
-              OR: [
-                { headId: managerId },
-                // v3.40.2 — per-branch department heads
-                { branchHeads: { some: { headId: managerId } } },
-              ],
-            },
-          },
           { branch: { headEmployeeId: managerId } },
+          ...branchDeptPairs,
+          ...globalDeptClauses,
         ],
       },
       select: { id: true },
@@ -176,51 +203,168 @@ export class LeaveService {
       const msg = `${commonVars.leaveType} · ${commonVars.startDate} to ${commonVars.endDate} (${commonVars.totalDays} days)`;
 
       if (key === 'LEAVE_REQUEST_APPROVER') {
-        // Notify every admin/HR/manager of the company except the requester,
-        // PLUS the Branch Head(s) of the applicant's branch (a branch head
-        // may hold the plain EMPLOYEE role and would otherwise be missed).
-        const [approvers, applicant] = await Promise.all([
-          this.prisma.employee.findMany({
-            where: {
-              companyId,
-              role: { in: ['SUPER_ADMIN', 'OWNER', 'HR_HEAD', 'MANAGER'] },
-              employmentStatus: 'ACTIVE',
-              id: { not: employeeId },
-            },
-            select: { id: true, email: true, firstName: true, lastName: true },
-          }),
-          this.prisma.employee.findUnique({
-            where: { id: employeeId },
-            select: { department: { select: { branchId: true } } },
-          }),
-        ]);
+        // v3.25.1 — ROUTING FIX: the old code notified EVERY admin/HR/manager
+        // of the whole company, so heads of OTHER branches (who are not the
+        // applicant's reporting manager at all) received leave alerts. The
+        // notification now goes ONLY to the applicant's real approver chain:
+        //   1. explicit reporting manager (+ additional reporting managers)
+        //   2. department head (branch-specific first)
+        //   3. branch head
+        //   4. workflow-chain approvers (when a configured chain matched)
+        //   5. fallback — company HR/Owner ONLY when no line approver exists,
+        //      so requests never die silently.
+        const applicantFull = await this.prisma.employee.findUnique({
+          where: { id: employeeId },
+          select: {
+            id: true,
+            reportingManagerId: true,
+            branchId: true,
+            departmentId: true,
+            department: { select: { branchId: true } },
+            reportingManagerLinks: { select: { managerId: true } },
+          },
+        });
 
-        const branchApprovers: Array<{
+        const chain: Array<{
           id: string;
           email: string | null;
           firstName: string;
           lastName: string;
         }> = [];
-        const branchId = applicant?.department?.branchId;
-        if (branchId) {
-          const branch = await this.prisma.branch.findUnique({
-            where: { id: branchId },
-            select: { headEmployee: { select: { id: true, email: true, firstName: true, lastName: true } } },
-          });
-          if (branch?.headEmployee && branch.headEmployee.id !== employeeId) {
-            branchApprovers.push(branch.headEmployee);
+        const seenApprover = new Set<string>();
+        const pushApprover = (a: any) => {
+          if (!a || !a.id || a.id === employeeId) return;
+          if (seenApprover.has(a.id)) return;
+          seenApprover.add(a.id);
+          chain.push(a);
+        };
+
+        if (applicantFull) {
+          // 1. explicit + additional reporting managers
+          const managerIds = [
+            applicantFull.reportingManagerId,
+            ...(applicantFull.reportingManagerLinks || []).map(
+              (m) => m.managerId,
+            ),
+          ].filter((x): x is string => !!x);
+          if (managerIds.length) {
+            const managers = await this.prisma.employee.findMany({
+              where: { id: { in: managerIds }, employmentStatus: 'ACTIVE' },
+              select: {
+                id: true,
+                email: true,
+                firstName: true,
+                lastName: true,
+              },
+            });
+            managers.forEach(pushApprover);
+          }
+
+          // 2. department head (branch-specific first) — already carried by
+          //    resolveLeaveApprover, but here we notify the FULL chain.
+          if (applicantFull.departmentId) {
+            const applicantBranch =
+              applicantFull.branchId ||
+              applicantFull.department?.branchId ||
+              null;
+            const perBranch = applicantBranch
+              ? await this.prisma.departmentBranchHead.findUnique({
+                  where: {
+                    departmentId_branchId: {
+                      departmentId: applicantFull.departmentId,
+                      branchId: applicantBranch,
+                    },
+                  },
+                  select: {
+                    head: {
+                      select: {
+                        id: true,
+                        email: true,
+                        firstName: true,
+                        lastName: true,
+                      },
+                    },
+                  },
+                })
+              : null;
+            pushApprover(perBranch?.head);
+            const dept = await this.prisma.department.findUnique({
+              where: { id: applicantFull.departmentId },
+              select: {
+                head: {
+                  select: {
+                    id: true,
+                    email: true,
+                    firstName: true,
+                    lastName: true,
+                  },
+                },
+              },
+            });
+            pushApprover(dept?.head);
+          }
+
+          // 3. branch head
+          const branchId =
+            applicantFull.branchId || applicantFull.department?.branchId;
+          if (branchId) {
+            const branch = await this.prisma.branch.findUnique({
+              where: { id: branchId },
+              select: {
+                headEmployee: {
+                  select: {
+                    id: true,
+                    email: true,
+                    firstName: true,
+                    lastName: true,
+                  },
+                },
+              },
+            });
+            pushApprover(branch?.headEmployee);
           }
         }
 
-        // Merge (dedupe by id)
-        const seen = new Set<string>();
-        const allApprovers = [...branchApprovers, ...approvers].filter((a) => {
-          if (seen.has(a.id)) return false;
-          seen.add(a.id);
-          return true;
-        });
+        // 4. configured workflow chain approvers (first live level)
+        const wfSteps = Array.isArray((request as any)?.workflowSteps?.steps)
+          ? (request as any).workflowSteps.steps
+          : [];
+        const wfLevel = wfSteps.find(
+          (st: any) => Array.isArray(st.approverIds) && st.approverIds.length,
+        );
+        if (wfLevel) {
+          const wfApprovers = await this.prisma.employee.findMany({
+            where: { id: { in: wfLevel.approverIds }, employmentStatus: 'ACTIVE' },
+            select: {
+              id: true,
+              email: true,
+              firstName: true,
+              lastName: true,
+            },
+          });
+          wfApprovers.forEach(pushApprover);
+        }
 
-        for (const a of allApprovers) {
+        // 5. fallback: NO line approver anywhere → company HR/Owner only.
+        if (chain.length === 0) {
+          const fallback = await this.prisma.employee.findMany({
+            where: {
+              companyId,
+              role: { in: ['SUPER_ADMIN', 'OWNER', 'HR_HEAD'] },
+              employmentStatus: 'ACTIVE',
+              id: { not: employeeId },
+            },
+            select: {
+              id: true,
+              email: true,
+              firstName: true,
+              lastName: true,
+            },
+          });
+          fallback.forEach(pushApprover);
+        }
+
+        for (const a of chain) {
           await this.notifications
             .sendInternalNotification(companyId, a.id, titleBy[key], msg, 'LEAVE', '/workspace/leave/admin')
             .catch(() => undefined);
@@ -920,7 +1064,20 @@ export class LeaveService {
           `Only the current approver level (${wfStep.label}) can action this request`,
         );
       }
-    } else if (!['SUPER_ADMIN', 'HR_HEAD', 'MANAGER', 'OWNER'].includes(role)) {
+    } else if (role === 'MANAGER') {
+      // Managers may only approve/reject leave requests within their own
+      // reporting scope (direct/additional reports, dept head, branch head)
+      // or requests explicitly routed to them — never unrelated branches.
+      const scopeIds = await this.managerScopeIds(companyId, managerId);
+      if (
+        request.managerId !== managerId &&
+        !scopeIds.includes(request.employeeId)
+      ) {
+        throw new ForbiddenException(
+          'You can only approve or reject leave requests for your own team or department.',
+        );
+      }
+    } else if (!['SUPER_ADMIN', 'HR_HEAD', 'OWNER'].includes(role)) {
       // Legacy: Branch Heads and explicitly designated approvers may also act.
       const [isBranchHead, isDesignated] = await Promise.all([
         this.prisma.branch.count({
@@ -1210,6 +1367,21 @@ export class LeaveService {
         companyId,
         status: LeaveStatus.PENDING,
         workflowSteps: { not: Prisma.DbNull },
+      },
+      include: {
+        employee: {
+          select: {
+            id: true,
+            firstName: true,
+            lastName: true,
+            email: true,
+            employeeCode: true,
+            profilePhoto: true,
+            department: { select: { name: true, branch: { select: { name: true } } } },
+            branch: { select: { name: true } },
+            designation: { select: { name: true } },
+          },
+        },
       },
       orderBy: { createdAt: 'desc' },
       take: 500,
@@ -2142,7 +2314,10 @@ export class LeaveService {
 
     const escapeCsv = (val: unknown): string => {
       if (val === null || val === undefined) return '""';
-      return `"${String(val).replace(/"/g, '""')}"`;
+      if (typeof val === 'number' && Number.isFinite(val)) return String(val);
+      let s = String(val);
+      if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
+      return `"${s.replace(/"/g, '""')}"`;
     };
     const headers = [
       'Employee Code',
@@ -2177,7 +2352,8 @@ export class LeaveService {
           .join(','),
       );
     }
-    return lines.join('\n');
+    // UTF-8 BOM + CRLF so Excel opens Indian names / symbols cleanly
+    return '\uFEFF' + lines.join('\r\n');
   }
 
   // ==========================================

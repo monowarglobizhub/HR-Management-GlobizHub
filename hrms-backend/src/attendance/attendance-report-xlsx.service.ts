@@ -426,16 +426,17 @@ export class AttendanceReportXlsxService {
     const lastCol = colBreak;
 
     sheet.getColumn(1).width = 6; // SL NO
-    sheet.getColumn(2).width = 24; // NAME
+    sheet.getColumn(2).width = 26; // NAME
     for (let c = firstDayCol; c <= lastDayCol; c++) {
-      sheet.getColumn(c).width = 7.5;
+      // Wide enough for OD-12.30PM / leave / time strings with zero clipping
+      sheet.getColumn(c).width = 11.5;
     }
     for (let c = colP; c <= colOD; c++) {
-      sheet.getColumn(c).width = 4.5;
+      sheet.getColumn(c).width = 6.5;
     }
-    sheet.getColumn(colLateDays).width = 8; // Late Days
-    sheet.getColumn(colLateMins).width = 8; // Late Mins
-    sheet.getColumn(colBreak).width = 8; // Break (m)
+    sheet.getColumn(colLateDays).width = 10; // Late Days
+    sheet.getColumn(colLateMins).width = 11; // Late Mins
+    sheet.getColumn(colBreak).width = 10; // Break (m)
 
     // Row 1: company header (customer repeats it across the top)
     sheet.mergeCells(1, 1, 1, lastCol);

@@ -193,12 +193,17 @@ export class AuthService {
       );
     }
 
-    // Check hash
+    // Check hash (constant-time compare to avoid timing side-channel)
     const inputHash = crypto
       .createHash('sha256')
       .update(cleanOtp)
       .digest('hex');
-    if (inputHash !== record.otpHash) {
+    const expectedBuf = Buffer.from(record.otpHash, 'utf8');
+    const inputBuf = Buffer.from(inputHash, 'utf8');
+    const otpMatches =
+      expectedBuf.length === inputBuf.length &&
+      crypto.timingSafeEqual(expectedBuf, inputBuf);
+    if (!otpMatches) {
       await this.prisma.emailOtp.update({
         where: { id: record.id },
         data: { attempts: { increment: 1 } },
@@ -1623,9 +1628,43 @@ export class AuthService {
 
     // S-03: Block logins if the invitation has not been accepted yet
     if (user.inviteToken) {
-      throw new UnauthorizedException(
-        'Your account is pending activation. Please set your password using the invitation link sent to your email.',
-      );
+      // v3.25.1 — STALE-INVITE SELF-HEAL: bulk import stamps an inviteToken
+      // on EVERY imported row (even no-email staff), and accounts created
+      // before a flow fix could keep a dead token forever — the employee
+      // then could not log in on some branches while others worked fine.
+      //   • expired invite + admin-issued credentials (loginUsername) →
+      //     clear the dead token and let the person in;
+      //   • expired invite without credentials → clear message to resend;
+      //   • still-valid invite → original guidance.
+      const inviteExpired =
+        !user.resetPasswordExpires ||
+        user.resetPasswordExpires.getTime() < Date.now();
+      if (inviteExpired && user.loginUsername) {
+        await this.prisma.employee
+          .update({
+            where: { id: user.id },
+            data: { inviteToken: null, resetPasswordExpires: null },
+          })
+          .catch(() => {});
+        user.inviteToken = null;
+        if (user.employmentStatus === 'INVITED') {
+          await this.prisma.employee
+            .update({
+              where: { id: user.id },
+              data: { employmentStatus: 'ACTIVE' },
+            })
+            .catch(() => {});
+          user.employmentStatus = 'ACTIVE';
+        }
+      } else if (inviteExpired) {
+        throw new UnauthorizedException(
+          'Your invitation link has expired. Ask your HR admin to resend the invite (Employees directory → Resend invite).',
+        );
+      } else {
+        throw new UnauthorizedException(
+          'Your account is pending activation. Please set your password using the invitation link sent to your email.',
+        );
+      }
     }
 
     // Block deactivated or terminated accounts
@@ -1661,6 +1700,7 @@ export class AuthService {
       email: user.email,
       companyId: user.companyId,
       role: user.role,
+      sv: (user as any).sessionVersion ?? 0,
     };
     return {
       access_token: await this.jwtService.signAsync(payload),
@@ -1672,6 +1712,17 @@ export class AuthService {
         firstName: user.firstName,
         lastName: user.lastName,
         role: user.role,
+        extraRoles: Array.isArray((user as any).extraRoles)
+          ? (user as any).extraRoles
+          : [],
+        effectiveRoles: Array.from(
+          new Set([
+            user.role,
+            ...(Array.isArray((user as any).extraRoles)
+              ? (user as any).extraRoles
+              : []),
+          ]),
+        ),
         companyId: user.companyId,
         companyName: user.company?.name,
       },
@@ -1679,6 +1730,13 @@ export class AuthService {
   }
 
   async logout(employeeId: string, companyId: string) {
+    // Increment sessionVersion so all previously issued JWTs are immediately revoked
+    await this.prisma.employee
+      .update({
+        where: { id: employeeId },
+        data: { sessionVersion: { increment: 1 } },
+      })
+      .catch(() => {});
     await this.auditService.logAction(
       companyId,
       employeeId,
@@ -1698,6 +1756,7 @@ export class AuthService {
         lastName: true,
         email: true,
         role: true,
+        extraRoles: true,
         phone: true,
         bloodGroup: true,
         profilePhoto: true,
@@ -1792,8 +1851,23 @@ export class AuthService {
     const decryptedUan = profile.uanNumber ? decrypt(profile.uanNumber) : null;
     const esicNumber = profile.statutoryProfiles?.[0]?.esicIpNumber || null;
 
+    // Return authoritative effectiveRoles + isBranchHead so frontend tabs &
+    // sidebar match PermissionsGuard cleanly (fixes multi-role HR_HEAD & Branch Head).
+    const extraRoles = Array.isArray((profile as any).extraRoles)
+      ? ((profile as any).extraRoles as string[])
+      : [];
+    const effectiveRoles = Array.from(
+      new Set([profile.role, ...extraRoles].filter(Boolean)),
+    );
+    const branchHeadCount = await this.prisma.branch.count({
+      where: { companyId: profile.companyId, headEmployeeId: profile.id },
+    });
+
     return {
       ...profile,
+      extraRoles,
+      effectiveRoles,
+      isBranchHead: branchHeadCount > 0,
       uanNumber: decryptedUan,
       esicIpNumber: esicNumber,
       profileImage,
@@ -1966,6 +2040,10 @@ export class AuthService {
         password: hashedPassword,
         resetPasswordToken: null,
         resetPasswordExpires: null,
+        // v3.45.0 — Clearing inviteToken prevents bulk-imported / invited users
+        // who reset their password (email or WhatsApp) from being permanently
+        // locked out with "Your invitation link has expired" on login.
+        inviteToken: null,
         employmentStatus:
           employee.employmentStatus === 'INVITED'
             ? 'ACTIVE'
@@ -2000,6 +2078,7 @@ export class AuthService {
         designationId: true,
         designation: true,
         role: true,
+        extraRoles: true,
         branchId: true,
         branchAccess: true,
       },
@@ -2012,9 +2091,18 @@ export class AuthService {
       ? await this.accessGrants.getGrantMapForEmployee(employee.companyId, employee)
       : new Map();
 
+    const extraRoles = Array.isArray((employee as any)?.extraRoles)
+      ? ((employee as any).extraRoles as string[])
+      : [];
+    const effectiveRoles = Array.from(
+      new Set([employee?.role, ...extraRoles].filter(Boolean) as string[]),
+    );
+
     return {
       designation: employee?.designation || null,
       role: employee?.role || null,
+      extraRoles,
+      effectiveRoles,
       ownBranchId: employee?.branchId || null,
       branchAccess: employee?.branchAccess ?? [],
       // v3.30.0 payload

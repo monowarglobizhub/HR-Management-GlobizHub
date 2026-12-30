@@ -62,7 +62,22 @@ api.interceptors.request.use((config) => {
 api.interceptors.response.use(
   (response) => response,
   (error) => {
-    if (error.response?.status === 401 && typeof window !== "undefined") {
+    const status = error.response?.status;
+    // Provide clear, actionable messages whenever a guard or rate limiter blocks a call.
+    if (status === 429 && error.response?.data) {
+      const retryAfter = error.response?.headers?.["retry-after"];
+      error.response.data.message =
+        error.response.data.message && !String(error.response.data.message).includes("ThrottlerException")
+          ? error.response.data.message
+          : `Too many requests in a short window. Please wait ${retryAfter ? `${retryAfter}s` : "a few seconds"} and try again.`;
+    }
+    if (status === 403 && error.response?.data?.message && !String(error.response.data.message).includes("What to do")) {
+      const raw = String(error.response.data.message);
+      if (raw.toLowerCase().includes("permission")) {
+        error.response.data.message = `${raw} — What to do: ask your Organization Owner or HR Head to enable this permission in Settings → Designations or Settings → Access Grants.`;
+      }
+    }
+    if (status === 401 && typeof window !== "undefined") {
       const isPlatform = window.location.pathname.startsWith("/platform-admin");
       // Do not wipe platform administration session from workspace API failures
       if (!isPlatform) {

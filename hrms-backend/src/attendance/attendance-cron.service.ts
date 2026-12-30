@@ -94,11 +94,17 @@ export class AttendanceCronService {
       const endOfDay = new Date(today.getTime() + 24 * 60 * 60 * 1000 - 1);
       return { today, endOfDay };
     } catch {
-      const today = new Date(refDate);
-      today.setHours(0, 0, 0, 0);
-      const endOfDay = new Date(today);
-      endOfDay.setHours(23, 59, 59, 999);
-      return { today, endOfDay };
+      // Fallback strictly to IST (Asia/Kolkata), never server-local TZ
+      const key = new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Asia/Kolkata',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+      }).format(refDate);
+      return {
+        today: new Date(`${key}T00:00:00.000+05:30`),
+        endOfDay: new Date(`${key}T23:59:59.999+05:30`),
+      };
     }
   }
 
@@ -167,6 +173,22 @@ export class AttendanceCronService {
       },
     });
 
+    // v3.25.1 — approved "work on holiday" permission: when the employee
+    // asked to work on this holiday / weekly-off and management approved,
+    // the day is treated as a WORKING day (normal present/absent/half-day
+    // rules instead of the HOLIDAY / WEEK-OFF skip).
+    const holidayWorkApproved = await this.prisma.attendanceCorrection
+      .findFirst({
+        where: {
+          employeeId: employee.id,
+          status: 'APPROVED',
+          type: 'HOLIDAY_WORK',
+          date: { gte: today, lte: endOfDay },
+        },
+        select: { id: true },
+      })
+      .catch(() => null);
+
     // Check if employee has a shift transfer override (meaning they gave their shift away)
     const override = await this.prisma.shiftAssignmentOverride.findFirst({
       where: {
@@ -204,24 +226,23 @@ export class AttendanceCronService {
       const schedule = await this.prisma.schedule.findFirst({
         where: { employeeId: employee.id, date: { gte: today, lte: endOfDay } },
       });
-      if (schedule && schedule.shiftId === null) {
+      if (schedule && schedule.shiftId === null && !holidayWorkApproved) {
         this.logger.log(
           `Skipping absent marking for employee ${employee.id}: Scheduled Day Off.`,
         );
         return;
       }
 
-      // B. Check Company Working Days (e.g. Weekends)
-      const dayNames = [
-        'SUNDAY',
-        'MONDAY',
-        'TUESDAY',
-        'WEDNESDAY',
-        'THURSDAY',
-        'FRIDAY',
-        'SATURDAY',
-      ];
-      const todayDayName = dayNames[today.getDay()];
+      // B. Check Company Working Days in the TENANT timezone (NOT server UTC!
+      // On UTC servers 00:00 IST is the previous day 18:30 UTC, so getDay()
+      // returned SATURDAY instead of SUNDAY and marked Sunday as ABSENT).
+      const tenantTz = employee.company.settings?.timeZone || 'Asia/Kolkata';
+      const todayDayName = new Intl.DateTimeFormat('en-US', {
+        timeZone: tenantTz,
+        weekday: 'long',
+      })
+        .format(new Date(today.getTime() + 12 * 3600_000))
+        .toUpperCase();
       const workingDays = employee.company.settings?.workingDays;
       // Case-insensitive: legacy settings rows may store Title-case day names
       const normalizedWorkingDays = Array.isArray(workingDays)
@@ -229,7 +250,8 @@ export class AttendanceCronService {
         : [];
       if (
         normalizedWorkingDays.length > 0 &&
-        !normalizedWorkingDays.includes(todayDayName)
+        !normalizedWorkingDays.includes(todayDayName) &&
+        !holidayWorkApproved
       ) {
         this.logger.log(
           `Skipping absent marking for employee ${employee.id}: Non-working day (${todayDayName}).`,
@@ -237,14 +259,19 @@ export class AttendanceCronService {
         return;
       }
 
-      // C. Check Official Company / National Holiday
+      // C. Check Official Company / Branch Holiday (branch-scoped!)
+      const empBranchId =
+        (employee as any).branchId || (employee as any).department?.branchId || null;
       const holiday = await this.prisma.holiday.findFirst({
         where: {
           companyId: employee.companyId,
           date: { gte: today, lte: endOfDay },
+          OR: empBranchId
+            ? [{ branchId: null }, { branchId: empBranchId }]
+            : [{ branchId: null }],
         },
       });
-      if (holiday) {
+      if (holiday && !holidayWorkApproved) {
         this.logger.log(
           `Skipping absent marking for employee ${employee.id}: Public/Company Holiday (${holiday.name}).`,
         );
@@ -299,7 +326,7 @@ export class AttendanceCronService {
       });
     } else {
       const schedule = await this.prisma.schedule.findFirst({
-        where: { employeeId: employee.id, date: today },
+        where: { employeeId: employee.id, date: { gte: today, lte: endOfDay } },
         include: { shift: true },
       });
       shift = schedule?.shift || null;
@@ -307,7 +334,8 @@ export class AttendanceCronService {
 
     const shiftStartTimeStr =
       shift?.startTime || employee.company.settings?.officeStartTime || '09:00';
-    const shiftEndTimeStr = shift?.endTime || '18:00';
+    const shiftEndTimeStr =
+      shift?.endTime || employee.company.settings?.officeEndTime || '18:00';
     const [startH, startM] = shiftStartTimeStr.split(':').map(Number);
     const [endH, endM] = shiftEndTimeStr.split(':').map(Number);
     const isNight =
@@ -489,6 +517,23 @@ export class AttendanceCronService {
     } catch (err: any) {
       console.warn(
         `[attendance-cron] overtime auto-end sweep failed: ${err?.message}`,
+      );
+    }
+  }
+
+  // v3.42.6 — auto clock-out at shift end (company setting can disable it)
+  @Cron('*/5 * * * *', { timeZone: 'Asia/Kolkata' })
+  async handleAutoClockOut() {
+    try {
+      const closed = await this.attendanceService.sweepAutoClockOuts();
+      if (closed > 0) {
+        console.log(
+          `[attendance-cron] auto clocked out ${closed} forgotten session(s) at shift end`,
+        );
+      }
+    } catch (err: any) {
+      console.warn(
+        `[attendance-cron] auto clock-out sweep failed: ${err?.message}`,
       );
     }
   }

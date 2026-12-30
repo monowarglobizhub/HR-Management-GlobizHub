@@ -27,6 +27,8 @@ import {
   Building2,
   Network,
   BadgeCheck,
+  Volume2,
+  VolumeX,
 } from "lucide-react";
 
 import Link from "next/link";
@@ -48,9 +50,16 @@ import { Sheet, SheetContent, SheetTrigger } from "./ui/sheet";
 import Sidebar from "./Sidebar";
 import { Skeleton } from "@/components/ui/skeleton";
 import { NotificationListSkeleton } from "@/components/skeletons";
+import { useToast } from "@/components/ToastProvider";
 import { useViewMode } from "@/context/ViewModeContext";
 import { useTheme } from "@/context/ThemeContext";
 import { usePermissions } from "@/context/PermissionContext";
+import {
+  isNotificationSoundEnabled,
+  notificationSoundKind,
+  playNotificationSound,
+  setNotificationSoundEnabled,
+} from "@/lib/sound";
 
 export default function Header() {
   const router = useRouter();
@@ -154,6 +163,7 @@ export default function Header() {
     queryKey: ["clockinCount"],
     queryFn: async () => (await api.get("/attendance/clockin-count")).data,
     refetchInterval: 60_000,
+    refetchIntervalInBackground: false,
     retry: false,
   });
 
@@ -169,9 +179,23 @@ export default function Header() {
   }, []);
 
   const formatBreadcrumb = () => {
-    const paths = pathname.split("/").filter(Boolean);
+    const LABEL_MAP: Record<string, string> = {
+      "user-access": "User Access & Logins",
+      "access-grants": "Access Grants",
+      "approval-hierarchy": "Approval Hierarchy",
+      "audit-logs": "Audit Logs",
+      "salary-sheet": "Salary Sheet",
+      "my-payslips": "My Payslips",
+      "my-profile": "My Profile",
+      "org-chart": "Org Chart",
+      "shift-swaps": "Shift Swaps",
+    };
+    const isUuid = (s: string) =>
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s);
+    const paths = pathname.split("/").filter((seg) => Boolean(seg) && !isUuid(seg));
     if (paths.length < 2) return "Dashboard";
     const current = paths[paths.length - 1];
+    if (LABEL_MAP[current]) return LABEL_MAP[current];
     return current
       .split("-")
       .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
@@ -209,18 +233,18 @@ export default function Header() {
         </div>
 
         {/* Desktop Breadcrumb — organization name always visible in the navbar */}
-        <div className="hidden lg:flex items-center text-[13px] font-medium text-label-secondary">
-          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-primary/10 text-primary font-semibold border border-primary/20">
+        <div className="hidden lg:flex items-center min-w-0 whitespace-nowrap text-[13px] font-medium text-label-secondary">
+          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-primary/10 text-primary font-semibold border border-primary/20 truncate max-w-[180px]">
             {user?.company?.name || (user as any)?.companyName || "Workspace"}
           </span>
           {/* Branch chip (employees) / branch selector (admins) */}
-          <span className="ml-2">
+          <span className="ml-2 shrink-0">
             <HeaderBranchControl />
           </span>
-          <span className="mx-2 text-label-tertiary">/</span>
-          <span className="text-label-tertiary">Workspace</span>
-          <span className="mx-2 text-label-tertiary">/</span>
-          <span className="text-foreground font-semibold">{formatBreadcrumb()}</span>
+          <span className="mx-2 text-label-tertiary shrink-0">/</span>
+          <span className="text-foreground font-semibold truncate max-w-[200px]">
+            {formatBreadcrumb()}
+          </span>
         </div>
       </div>
 
@@ -320,19 +344,24 @@ export default function Header() {
           )}
         </form>
 
-        {/* v3.26.0 — live clock-in counter → dedicated board */}
-        <Link
-          href="/workspace/attendance/live"
-          className="relative hidden sm:flex items-center gap-1.5 h-9 px-2.5 rounded-[10px] hover:bg-fill/60 text-label-secondary hover:text-foreground transition-all duration-150 active:scale-[0.98]"
-          aria-label="Live clock-in board"
-          title={`${clockinQ.data?.currentlyClockedIn ?? 0} clocked in now · ${clockinQ.data?.presentToday ?? 0} present today — click to open the board`}
-        >
-          <Clock className="size-4.5 stroke-[1.5]" />
-          <span className="text-[13px] font-semibold tabular-nums">
-            {clockinQ.isLoading ? "…" : (clockinQ.data?.currentlyClockedIn ?? 0)}
-          </span>
-          <span className="absolute -top-0.5 -right-0.5 size-2 rounded-full bg-emerald-500 animate-pulse" />
-        </Link>
+        {/* v3.26.0 — live clock-in counter → dedicated board (Managers/HR/Admins only) */}
+        {!isViewAsUser &&
+          ["SUPER_ADMIN", "OWNER", "HR_HEAD", "MANAGER"].includes(
+            String(activeRole || user?.role || ""),
+          ) && (
+            <Link
+              href="/workspace/attendance/live"
+              className="relative hidden sm:flex items-center gap-1.5 h-9 px-2.5 rounded-[10px] hover:bg-fill/60 text-label-secondary hover:text-foreground transition-all duration-150 active:scale-[0.98]"
+              aria-label="Live clock-in board"
+              title={`${clockinQ.data?.currentlyClockedIn ?? 0} clocked in now · ${clockinQ.data?.presentToday ?? 0} present today — click to open the live board`}
+            >
+              <Clock className="size-4.5 stroke-[1.5]" />
+              <span className="text-[13px] font-semibold tabular-nums">
+                {clockinQ.isLoading ? "…" : (clockinQ.data?.currentlyClockedIn ?? 0)}
+              </span>
+              <span className="absolute -top-0.5 -right-0.5 size-2 rounded-full bg-emerald-500 animate-pulse" />
+            </Link>
+          )}
 
         {/* View As User Toggle (for Managers only) */}
         {!isLoading && user?.role === "MANAGER" && (
@@ -501,7 +530,46 @@ function NotificationDot() {
     queryKey: ["notifications", "unread"],
     queryFn: () => fetchNotifications("unread"),
     refetchInterval: 30000,
+    refetchIntervalInBackground: false,
   });
+  // v3.25.1 — POPUP SYSTEM: a toast pops up whenever a NEW notification
+  // arrives (auto clock-out, holiday-work decision, leave approval, …)
+  // instead of the user only noticing the badge. The highest id acts as the
+  // cursor; it is remembered per tab so a page reload does not re-fire the
+  // whole backlog — only notifications newer than the newest one already
+  // seen fire exactly once.
+  const { toast } = useToast();
+  const seenIdsRef = useRef<Set<string>>(new Set());
+  const initializedRef = useRef(false);
+  useEffect(() => {
+    const list = Array.isArray(notifications) ? notifications : [];
+    if (list.length === 0) return;
+    if (!initializedRef.current) {
+      // First load after mount: adopt the current backlog silently.
+      initializedRef.current = true;
+      for (const n of list) {
+        if (n?.id) seenIdsRef.current.add(n.id);
+      }
+      return;
+    }
+    const fresh = list.filter((n: any) => n?.id && !seenIdsRef.current.has(n.id));
+    if (fresh.length === 0) return;
+    for (const n of fresh) seenIdsRef.current.add(n.id);
+    // Play the highest-priority sound among all new notifications arrived
+    // in this poll cycle (so an [After-hours] / [URGENT] alert is never masked).
+    const hasAlert = fresh.some(
+      (n: any) => notificationSoundKind(n.title, n.type) === "alert",
+    );
+    playNotificationSound(hasAlert ? "alert" : "default");
+    // Pop up toasts for up to 3 newest items so bursts stay readable.
+    fresh.slice(0, 3).forEach((n: any) => {
+      toast({
+        title: n.title || "New notification",
+        description: n.message || "",
+        variant: "default",
+      });
+    });
+  }, [notifications, toast]);
 
   if (!notifications || notifications.length === 0) return null;
 
@@ -576,6 +644,18 @@ function NotificationList() {
   const [selectedNotif, setSelectedNotif] = useState<any>(null);
   const queryClient = useQueryClient();
   const router = useRouter();
+  // v3.44.0 — notification sound on/off (Dept Heads can silence the chime
+  // during meetings; default ON so alerts are noticed).
+  const [soundOn, setSoundOn] = useState(true);
+  useEffect(() => {
+    setSoundOn(isNotificationSoundEnabled());
+  }, []);
+  const toggleSound = () => {
+    const next = !soundOn;
+    setSoundOn(next);
+    setNotificationSoundEnabled(next);
+    if (next) playNotificationSound("default");
+  };
 
   const { data: notifications, isLoading } = useQuery({
     queryKey: ["notifications", filter],
@@ -618,7 +698,7 @@ function NotificationList() {
 
   return (
     <>
-      {/* Filter Tabs */}
+      {/* Filter Tabs + sound toggle */}
       <div className="flex items-center px-4 py-2 border-b border-border bg-muted/20 gap-2 text-xs">
         <button
           onClick={() => setFilter("unread")}
@@ -639,6 +719,26 @@ function NotificationList() {
           }`}
         >
           All Activity
+        </button>
+        {/* v3.44.0 — chime on/off toggle */}
+        <button
+          onClick={toggleSound}
+          title={soundOn ? "Notification sound on — click to mute" : "Notification sound muted — click to enable"}
+          className={`ml-auto inline-flex items-center gap-1 px-2 py-1 rounded-md font-medium transition-colors cursor-pointer ${
+            soundOn
+              ? "text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/10"
+              : "text-muted-foreground hover:text-foreground hover:bg-muted"
+          }`}
+        >
+          {soundOn ? (
+            <>
+              <Volume2 className="w-3.5 h-3.5" /> Sound on
+            </>
+          ) : (
+            <>
+              <VolumeX className="w-3.5 h-3.5" /> Muted
+            </>
+          )}
         </button>
       </div>
 

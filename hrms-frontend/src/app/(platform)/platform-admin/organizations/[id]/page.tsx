@@ -817,6 +817,19 @@ export default function OrganizationDetailsPage({
                 onChange={(e) => setSeatsInput(e.target.value)}
                 className="w-full py-2 px-3 rounded-lg bg-background border border-border text-sm text-foreground focus:outline-none focus:ring-1 focus:ring-primary"
               />
+              <div className="flex flex-wrap gap-1.5 pt-1">
+                {[5, 10, 25, 50, 100].map((delta) => (
+                  <button
+                    key={delta}
+                    type="button"
+                    onClick={() => setSeatsInput(String(Math.max(0, (Number(seatsInput) || 0) + delta)))}
+                    className="px-2 py-0.5 rounded-md border border-border bg-muted/40 hover:bg-primary/10 hover:border-primary/40 text-[11px] font-semibold text-foreground transition-colors"
+                    title={`Add ${delta} seats`}
+                  >
+                    +{delta}
+                  </button>
+                ))}
+              </div>
             </div>
             <div className="space-y-1.5">
               <label className="text-xs font-medium text-foreground">Reason (optional)</label>

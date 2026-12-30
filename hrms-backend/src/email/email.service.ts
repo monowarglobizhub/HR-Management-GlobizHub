@@ -178,10 +178,25 @@ export class EmailService implements OnModuleInit {
   // TEMPLATE ENGINE — company emails for core HR actions
   // ========================================================
 
-  private renderTemplate(text: string, vars: Record<string, any>): string {
+  private escapeHtml(value: string): string {
+    return value
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  private renderTemplate(
+    text: string,
+    vars: Record<string, any>,
+    escape = false,
+  ): string {
     return (text || '').replace(/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g, (_, name) => {
       const v = vars[name];
-      return v === undefined || v === null || v === '' ? '—' : String(v);
+      if (v === undefined || v === null || v === '') return '—';
+      const str = String(v);
+      return escape ? this.escapeHtml(str) : str;
     });
   }
 
@@ -220,8 +235,8 @@ export class EmailService implements OnModuleInit {
       return await this.deliver({
         from: this.fromEmail(),
         to,
-        subject: this.renderTemplate(subject, { ...vars, companyName }),
-        html: this.renderTemplate(bodyHtml, { ...vars, companyName }),
+        subject: this.renderTemplate(subject, { ...vars, companyName }, false),
+        html: this.renderTemplate(bodyHtml, { ...vars, companyName }, true),
         type: key,
         companyId,
         preferTenantSmtp: true,

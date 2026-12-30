@@ -1,5 +1,7 @@
 "use client";
 
+import Link from "next/link";
+
 import ModuleGate from "@/components/ModuleGate";
 
 import { useEffect, useMemo, useState } from "react";
@@ -342,16 +344,20 @@ function AdminLeaveApprovalPageInner() {
                       )}
                   </td>
                   <td className={td}>
-                    <span className="font-medium text-slate-900">
+                    <Link
+                      href={`/workspace/employees/${req.employeeId || req.employee?.id}`}
+                      className="font-medium text-foreground hover:text-primary hover:underline transition-colors"
+                      title="Open employee profile"
+                    >
                       {req.employee?.firstName} {req.employee?.lastName}
-                    </span>
-                    <span className="block text-xs text-slate-400 font-normal">
+                    </Link>
+                    <span className="block text-xs text-muted-foreground font-normal">
                       {req.employee?.employeeCode ? `${req.employee.employeeCode} · ` : ""}
                       {req.employee?.email}
                     </span>
                   </td>
                   <td className={td}>
-                    <Badge variant="outline" className="text-[10px] font-medium bg-slate-50">
+                    <Badge variant="outline" className="text-[10px] font-medium bg-muted/40">
                       {req.employee?.department?.branch?.name || "—"}
                     </Badge>
                   </td>

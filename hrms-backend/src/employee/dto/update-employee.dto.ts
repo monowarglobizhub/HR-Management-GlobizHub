@@ -1,4 +1,4 @@
-import { IsString, IsEmail, IsOptional, IsEnum, IsBoolean, IsArray, IsIn, IsInt, Min, Max } from 'class-validator';
+import { IsString, IsEmail, IsOptional, IsEnum, IsBoolean, IsArray, IsIn, IsInt, Min, Max, MaxLength } from 'class-validator';
 import { EmployeeRole } from '../../../generated/prisma/client'; // Import the strict enum from Prisma!
 
 export class UpdateEmployeeDto {
@@ -38,12 +38,18 @@ export class UpdateEmployeeDto {
   // v3.40.0 — additional system roles granted on top of the primary role.
   // Only EMPLOYEE / MANAGER / HR_HEAD are accepted (OWNER / SUPER_ADMIN can
   // never be extras); owner-only assignment, same as the primary role.
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
   extraRoles?: string[];
 
   // v3.40.0 — the FULL reporting-manager set. The FIRST id is the primary
   // manager and is mirrored into reportingManagerId; an empty array clears
   // every manager. Legacy single reportingManagerId still works and syncs
   // the join table.
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
   reportingManagerIds?: string[];
 
   @IsOptional()
@@ -61,6 +67,40 @@ export class UpdateEmployeeDto {
   @IsOptional()
   @IsString()
   establishmentId?: string;
+
+  // ── v3.43.0 — BANK DETAILS (salary disbursement) — admin/HR entry point ────
+  // Encrypted at rest by the service layer (SENSITIVE_FIELDS, AES-256-GCM).
+  // The service gates writes to OWNER / HR_HEAD / SUPER_ADMIN / ACCOUNTANT
+  // actors; '' from the client is normalized to null (clears the value).
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  bankName?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(50)
+  accountNumber?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(20)
+  ifscCode?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(20)
+  panNumber?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(50)
+  nationalId?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(30)
+  pfAccountNumber?: string | null;
 
   // ---- Employment profile fields (v3.10.0) — dates arrive as ISO strings ----
   @IsOptional()

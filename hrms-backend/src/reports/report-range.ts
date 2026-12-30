@@ -146,9 +146,14 @@ export const fmtMoney = (n: number | string | null | undefined) => {
   return `${v.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 };
 
-/** Escape a value for CSV output */
+/** Escape a value for CSV output (neutralizes Excel/Sheets formula injection) */
 export function csvCell(v: unknown): string {
-  const s = v === null || v === undefined ? '' : String(v);
+  if (v === null || v === undefined) return '';
+  if (typeof v === 'number' && Number.isFinite(v)) return String(v);
+  let s = String(v);
+  if (/^[=+\-@\t\r]/.test(s)) {
+    s = `'${s}`;
+  }
   if (/[",\n\r]/.test(s)) {
     return `"${s.replace(/"/g, '""')}"`;
   }

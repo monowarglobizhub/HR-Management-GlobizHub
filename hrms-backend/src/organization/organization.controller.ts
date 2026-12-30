@@ -57,6 +57,14 @@ export class OrganizationController {
       latitude?: number | null;
       longitude?: number | null;
       allowedRadiusMeters?: number | null;
+      clockOutRadiusEnforced?: boolean | null;
+      breakMovementEnabled?: boolean | null;
+      breakMovementRadiusMeters?: number | null;
+      payslipTemplate?: string | null;
+      payslipAddressMode?: string | null;
+      payslipSignatoryName?: string | null;
+      payslipSignatoryDesignation?: string | null;
+      payslipSignatureUrl?: string | null;
       isHeadquarters?: boolean;
       headEmployeeId?: string | null;
       // v3.41.0 — per-branch HR head
@@ -93,6 +101,14 @@ export class OrganizationController {
       latitude?: number | null;
       longitude?: number | null;
       allowedRadiusMeters?: number | null;
+      clockOutRadiusEnforced?: boolean | null;
+      breakMovementEnabled?: boolean | null;
+      breakMovementRadiusMeters?: number | null;
+      payslipTemplate?: string | null;
+      payslipAddressMode?: string | null;
+      payslipSignatoryName?: string | null;
+      payslipSignatoryDesignation?: string | null;
+      payslipSignatureUrl?: string | null;
       isHeadquarters?: boolean;
       headEmployeeId?: string | null;
       // v3.41.0 — per-branch HR head

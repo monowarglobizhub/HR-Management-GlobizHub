@@ -39,7 +39,10 @@ export class SmtpService {
   // ---------- encryption helpers ----------
 
   private key(): Buffer {
-    const secret = process.env.APP_SECRET || process.env.JWT_SECRET || 'globizhr-dev-secret';
+    const secret = process.env.APP_SECRET || process.env.JWT_SECRET;
+    if (!secret) {
+      throw new Error('APP_SECRET or JWT_SECRET must be set to encrypt/decrypt SMTP credentials.');
+    }
     return crypto.createHash('sha256').update(secret).digest();
   }
 

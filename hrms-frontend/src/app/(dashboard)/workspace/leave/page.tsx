@@ -150,10 +150,10 @@ function EmployeeLeavePageInner() {
       <PageHeader
         icon={CalendarDays}
         title="Leave Management"
-        description="Manage your leave balances and upcoming time off."
+        description="Manage your leave balances and upcoming leaves."
         actions={
           <button className={`${btn.primary} shrink-0`} onClick={() => setIsApplyModalOpen(true)}>
-            <Plus className="size-4" /> Request Time Off
+            <Plus className="size-4" /> Request Leave
           </button>
         }
       />
@@ -223,7 +223,7 @@ function EmployeeLeavePageInner() {
               icon={Calendar}
               title="No Leave Requests"
               description="You haven't requested any time off yet."
-              actionLabel="Request Time Off"
+              actionLabel="Request Leave"
               onAction={() => setIsApplyModalOpen(true)}
             />
           ) : (
@@ -299,7 +299,7 @@ function EmployeeLeavePageInner() {
       <Dialog open={isApplyModalOpen} onOpenChange={setIsApplyModalOpen}>
         <DialogContent className="sm:max-w-[500px]">
           <DialogHeader>
-            <DialogTitle className="type-title-2 font-semibold">Request Time Off</DialogTitle>
+            <DialogTitle className="type-title-2 font-semibold">Apply for Leave</DialogTitle>
             <DialogDescription className="type-subhead text-label-secondary">
               Select your leave category, date range, and reason.
             </DialogDescription>
@@ -408,7 +408,7 @@ function EmployeeLeavePageInner() {
             <div className="space-y-1.5">
               <label htmlFor="leave-reason" className="type-subhead text-label-secondary font-medium">Reason</label>
               <Textarea 
-                placeholder="Brief reason for your time off..." 
+                placeholder="Brief reason for your leave..." 
                 id="leave-reason"
                 value={leaveForm.reason}
                 onChange={(e) => setLeaveForm({...leaveForm, reason: e.target.value})}

@@ -34,7 +34,9 @@ export default function BatchPayrollPanel({ month, year }: { month: string; year
   const { data: runs = [], refetch: refetchRuns } = useQuery({
     queryKey: ["payrollBatchRuns"],
     queryFn: async () => (await api.get(`/payroll/batch-runs`)).data,
-    refetchInterval: running ? 3000 : 15000,
+    refetchInterval: (q: any) =>
+      q?.state?.data?.status === "RUNNING" ? 3000 : false,
+    refetchIntervalInBackground: false,
   });
 
   // Poll the active job until it finishes

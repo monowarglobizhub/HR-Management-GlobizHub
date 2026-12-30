@@ -7,7 +7,7 @@ import { GettingStartedCard, GettingStartedModal } from "@/components/dashboard/
 import { useQuery } from "@tanstack/react-query";
 import axios from "axios";
 import Link from "next/link";
-import { Users, UserCheck, UserX, Clock, Settings, Calendar, ShieldCheck, Activity, Megaphone, LayoutDashboard } from "lucide-react";
+import { Users, UserCheck, UserX, Clock, Settings, Calendar, CalendarOff, ShieldCheck, Activity, Megaphone, LayoutDashboard } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Badge } from "@/components/ui/badge";
@@ -28,22 +28,14 @@ export function AdminDashboardView() {
     // registration (?welcome=1, once) and can be re-opened from the card.
     const [guideOpen, setGuideOpen] = useState(false);
     useEffect(() => {
-      if (typeof window === "undefined") return;
-      const params = new URLSearchParams(window.location.search);
-      // ?welcome=1 → open once right after registration; ?openGuide=1 →
-      // always open (global search "guide" entry)
-      const auto =
-        (params.get("welcome") === "1" &&
-          localStorage.getItem("gettingStartedSeen") !== "1") ||
-        params.get("openGuide") === "1";
-      if (auto) {
+      if (
+        typeof window !== "undefined" &&
+        new URLSearchParams(window.location.search).get("welcome") === "1" &&
+        localStorage.getItem("gettingStartedSeen") !== "1"
+      ) {
         setGuideOpen(true);
         localStorage.setItem("gettingStartedSeen", "1");
       }
-      // v3.26.0 — global search can open the guide on a live dashboard
-      const onOpenGuide = () => setGuideOpen(true);
-      window.addEventListener("open-getting-started", onOpenGuide);
-      return () => window.removeEventListener("open-getting-started", onOpenGuide);
     }, []);
 
   // 1. Fetch Admin Stats (branch-scoped when a branch is selected)
@@ -192,10 +184,20 @@ export function AdminDashboardView() {
 
         <Link href="/workspace/attendance" className="block cursor-pointer">
           <StatCard
-            label="Absent / Pending"
-            value={statsLoading ? <Skeleton className="h-7 w-16" /> : stats?.absentToday ?? 0}
-            icon={UserX}
-            tone="rose"
+            label={stats?.isHoliday || stats?.isWeekOff ? stats?.dayLabel || "Holiday" : "Absent / Pending"}
+            value={
+              statsLoading ? (
+                <Skeleton className="h-7 w-16" />
+              ) : stats?.isHoliday || stats?.isWeekOff ? (
+                // v3.25.1 — rest day: nobody is absent, show a check instead
+                // of a red wall of absences
+                "—"
+              ) : (
+                stats?.absentToday ?? 0
+              )
+            }
+            icon={stats?.isHoliday || stats?.isWeekOff ? CalendarOff : UserX}
+            tone={stats?.isHoliday || stats?.isWeekOff ? "slate" : "rose"}
             className="transition-transform duration-150 hover:scale-[1.01]"
           />
         </Link>
@@ -221,7 +223,10 @@ export function AdminDashboardView() {
           <DonutChart
             data={[
               { label: "Present", value: Number(stats?.presentToday ?? 0) },
-              { label: "Absent / Pending", value: Number(stats?.absentToday ?? 0) },
+              // v3.25.1 — rest day: the absent slice disappears entirely
+              ...(stats?.isHoliday || stats?.isWeekOff
+                ? []
+                : [{ label: "Absent / Pending", value: Number(stats?.absentToday ?? 0) }]),
               { label: "Late Arrivals", value: Number(stats?.lateToday ?? 0) },
             ]}
             centerValue={Number(stats?.presentToday ?? 0)}

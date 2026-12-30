@@ -46,7 +46,8 @@ import { LegalModule } from './legal/legal.module';
 import { CopilotModule } from './copilot/copilot.module';
 
 import { APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
-import { ThrottlerModule, ThrottlerGuard } from '@nestjs/throttler';
+import { ThrottlerModule } from '@nestjs/throttler';
+import { TenantThrottlerGuard } from './common/guards/tenant-throttler.guard';
 import { ConfigModule } from '@nestjs/config';
 import { LoggerModule } from 'nestjs-pino';
 import * as Joi from 'joi';
@@ -99,10 +100,13 @@ import { UserModule } from './user/user.module';
       serveRoot: '/uploads', // The URL prefix
     }),
 
+    // v3.25.1 — THROTTLING FIX: 100 req/min shared per IP merged EVERYONE
+    // behind an office NAT into one bucket → constant 429s. Raised to
+    // 600/min (10 req/s) and tracked per-employee by TenantThrottlerGuard.
     ThrottlerModule.forRoot([
       {
         ttl: 60000,
-        limit: 100, // 100 requests per minute
+        limit: 600, // 600 requests per minute, per employee/IP
       },
     ]),
 
@@ -155,7 +159,8 @@ import { UserModule } from './user/user.module';
     AppService,
     {
       provide: APP_GUARD,
-      useClass: ThrottlerGuard,
+      // v3.25.1 — per-employee tracker instead of shared-IP bucket.
+      useClass: TenantThrottlerGuard,
     },
     {
       // Global subscription enforcement: expired trials / overdue payments

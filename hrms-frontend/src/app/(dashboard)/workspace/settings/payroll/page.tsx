@@ -16,6 +16,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { CardGridSkeleton } from "@/components/skeletons";
 import { BulkAssignTemplateDialog } from "@/components/payroll/BulkAssignTemplateDialog";
+import { PayslipTemplateSettings } from "@/components/payroll/PayslipTemplateSettings";
 
 export interface CustomComponent {
   id: string;
@@ -661,6 +662,11 @@ export default function PayrollSettingsPage() {
           })}
         </div>
       )}
+
+      {/* v3.47.0 — 10 Global Salary Slip Templates, Dual HQ/Branch Address, Signatures & Late Penalty Policy */}
+      <div className="pt-4">
+        <PayslipTemplateSettings />
+      </div>
     </div>
   );
 }

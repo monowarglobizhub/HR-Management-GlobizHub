@@ -112,7 +112,7 @@ export const HRMS_MODULE_GUIDES: ModuleGuide[] = [
 
   {
     id: "leave",
-    name: "Leave & Time Off",
+    name: "Leave Management",
     path: "/workspace/leave",
     summary: "Apply for leaves, track leave balances, and approve time-off requests.",
     quickQuestions: [

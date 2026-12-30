@@ -63,7 +63,7 @@ export default function DepartmentsPage() {
   const [membersDept, setMembersDept] = useState<DeptRow | null>(null);
   const [newMemberId, setNewMemberId] = useState<string | null>(null);
 
-  const [branchHeadsDept, setBranchHeadsDept] = useState<DeptRow | null>(null);
+  const [branchHeadsDeptState, setBranchHeadsDept] = useState<DeptRow | null>(null);
   const [branchHeadTarget, setBranchHeadTarget] = useState<string | null>(null);
   const [branchHeadPick, setBranchHeadPick] = useState<string | null>(null);
 
@@ -71,6 +71,13 @@ export default function DepartmentsPage() {
     queryKey: ["departments"],
     queryFn: () => organizationApi.getDepartments(),
   });
+  // Always derive the open dialog's department from the live query so
+  // add/remove branch head updates appear instantly without reopening.
+  const branchHeadsDept = useMemo(() => {
+    if (!branchHeadsDeptState) return null;
+    const list = (departments || []) as DeptRow[];
+    return list.find((d) => d.id === branchHeadsDeptState.id) ?? branchHeadsDeptState;
+  }, [branchHeadsDeptState, departments]);
   const { data: branches } = useQuery({
     queryKey: ["branches"],
     queryFn: () => organizationApi.getBranches(),
@@ -219,6 +226,9 @@ export default function DepartmentsPage() {
           <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-foreground">Departments</h1>
           <p className="text-xs text-muted-foreground mt-1">
             Heads, members and per-branch leads — searchable by name everywhere. Used for the org hierarchy, roster supervision and approval chains.
+          </p>
+          <p className="text-[11px] text-sky-700 bg-sky-50 border border-sky-200 rounded-md px-2 py-1 mt-2 inline-block">
+            Approval chain: employee&apos;s primary manager → additional reporting managers (on the employee) → department head / per-branch head → branch head.
           </p>
         </div>
         <div className="flex items-center gap-2">

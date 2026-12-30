@@ -34,6 +34,7 @@ import {
 import { UpsertSalaryStructureDto } from './dto/upsert-salary-structure.dto';
 import { BulkAssignTemplateDto } from './dto/bulk-assign-template.dto';
 import { GenerateBatchPayrollDto } from './dto/generate-batch-payroll.dto';
+import { UpsertPayrollAdjustmentsDto } from './dto/payroll-adjustments.dto';
 import { CalculateCtcDto } from './dto/calculate-ctc.dto';
 import { FinalSettlementDto } from './dto/final-settlement.dto';
 import {
@@ -121,6 +122,35 @@ export class PayrollController {
   }
 
   // Enterprise: Flexible Pay Cycle Configuration (e.g. 26th-to-25th custom cut-offs)
+  // v3.42.6 — manual pre-run adjustments (LOP days / extra pay / deductions)
+  @Get('adjustments')
+  @RequirePermissions('payroll.view')
+  async listAdjustments(@Request() req, @Query('month') month: string, @Query('year') year: string) {
+    return this.payrollService.listPayrollAdjustments(
+      req.user.companyId,
+      Number(month),
+      Number(year),
+    );
+  }
+
+  @Put('adjustments')
+  @RequirePermissions('payroll.manage')
+  async upsertAdjustments(@Request() req, @Body() dto: UpsertPayrollAdjustmentsDto) {
+    return this.payrollService.upsertPayrollAdjustments(
+      req.user.companyId,
+      req.user.sub,
+      dto.month,
+      dto.year,
+      dto.adjustments,
+    );
+  }
+
+  @Delete('adjustments/:id')
+  @RequirePermissions('payroll.manage')
+  async deleteAdjustment(@Request() req, @Param('id') id: string) {
+    return this.payrollService.deletePayrollAdjustment(req.user.companyId, id);
+  }
+
   @Post('settings/pay-cycle')
   @Patch('settings/pay-cycle')
   @RequirePermissions('payroll.manage')
@@ -414,7 +444,14 @@ export class PayrollController {
   @RequirePermissions('payroll.manage')
   async bulkUpdateStatus(
     @Request() req,
-    @Body() dto: BulkStatusDto,
+    @Body() dto: BulkStatusDto & {
+      paymentMode?: string;
+      paymentRef?: string;
+      paidDate?: string;
+      paymentBankName?: string;
+      paymentBankAccount?: string;
+      paymentRemarks?: string;
+    },
   ) {
     return this.payrollService.bulkUpdatePayrollStatus(
       req.user.companyId,
@@ -422,6 +459,7 @@ export class PayrollController {
       dto.status,
       req.user.role,
       req.user.sub,
+      dto,
     );
   }
 
@@ -540,14 +578,23 @@ export class PayrollController {
   async updateStatus(
     @Request() req,
     @Param('id') id: string,
-    @Body('status') status: string,
+    @Body() body: {
+      status: string;
+      paymentMode?: string;
+      paymentRef?: string;
+      paidDate?: string;
+      paymentBankName?: string;
+      paymentBankAccount?: string;
+      paymentRemarks?: string;
+    },
   ) {
     return this.payrollService.updatePayrollStatus(
       req.user.companyId,
       id,
-      status,
+      body.status,
       req.user.role,
       req.user.sub,
+      body,
     );
   }
 
@@ -974,5 +1021,59 @@ export class PayrollController {
     );
     res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
     return res.status(200).send(workbookBuffer);
+  }
+
+  // ==========================================
+  // v3.47.0 — PHASE 2: Direct Payroll Edit, Recalculate & Bulk Importers
+  // ==========================================
+  @Patch(':id')
+  @RequirePermissions('payroll.manage')
+  async updatePayrollRecord(
+    @Request() req,
+    @Param('id') id: string,
+    @Body() body: any,
+  ) {
+    return this.payrollService.updatePayrollRecord(
+      req.user.companyId,
+      id,
+      req.user.sub,
+      body || {},
+    );
+  }
+
+  @Post(':id/recalculate')
+  @RequirePermissions('payroll.manage')
+  async recalculatePayrollRecord(@Request() req, @Param('id') id: string) {
+    return this.payrollService.recalculatePayrollRecord(
+      req.user.companyId,
+      id,
+      req.user.sub,
+    );
+  }
+
+  @Post('import/salary-structures')
+  @RequirePermissions('payroll.manage')
+  async importSalaryStructures(
+    @Request() req,
+    @Body('rows') rows: Array<Record<string, any>>,
+  ) {
+    return this.payrollService.importSalaryStructures(
+      req.user.companyId,
+      req.user.sub,
+      rows,
+    );
+  }
+
+  @Post('import/historical')
+  @RequirePermissions('payroll.manage')
+  async importHistoricalPayrolls(
+    @Request() req,
+    @Body('rows') rows: Array<Record<string, any>>,
+  ) {
+    return this.payrollService.importHistoricalPayrolls(
+      req.user.companyId,
+      req.user.sub,
+      rows,
+    );
   }
 }

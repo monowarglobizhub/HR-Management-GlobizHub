@@ -540,7 +540,12 @@ export class EmployeeController {
 
   @Get(':id')
   async getEmployeeById(@Request() req, @Param('id') id: string) {
-    return this.employeeService.findEmployeeById(req.user.companyId, id);
+    // v3.43.0 — viewer id enables bank-detail masking for non-privileged eyes
+    return this.employeeService.findEmployeeById(
+      req.user.companyId,
+      id,
+      req.user.sub,
+    );
   }
 
   @Delete(':id/skills/:skillId')

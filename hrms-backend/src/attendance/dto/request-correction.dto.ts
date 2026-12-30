@@ -11,6 +11,10 @@ export const CORRECTION_TYPES = [
   'LATE_ARRIVAL',
   'EARLY_LEAVE',
   'OUT_PERMISSION',
+  // v3.25.1 — "I want to work on the holiday": employee asks management/HR
+  // for permission to work on a holiday / weekly-off; on approval the day
+  // is treated as a working day and the punch counts as work.
+  'HOLIDAY_WORK',
 ] as const;
 
 export class TypedCorrectionFields {

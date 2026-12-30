@@ -811,7 +811,7 @@ export default function FinancePage() {
             subtitle="Totals over the period, sorted by employer cost"
             icon={Wallet}
             actions={
-              <div className="relative w-56">
+              <div className="relative w-full sm:w-56">
                 <Input
                   placeholder="Search name, code, dept…"
                   value={search}

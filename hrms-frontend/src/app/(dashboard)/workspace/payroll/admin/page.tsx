@@ -7,6 +7,7 @@ import Link from "next/link";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import axios from "axios";
 import { payrollApi } from "@/lib/api/payroll";
+import PreRunAdjustments from "@/components/payroll/PreRunAdjustments";
 import { financeApi } from "@/lib/api/finance";
 import {
   Calculator,
@@ -295,6 +296,21 @@ export default function HRPayrollDashboard() {
     // v3.9.8 branding: signed payload logo, else the Settings → Branding one
     const logoDataUrl =
       (await loadLogoDataUrl(payslip.company?.settings?.payslipLogo || payslip.company?.settings?.companyLogo)) ?? branding.logoDataUrl;
+    const cSettings = payslip.company?.settings || {};
+    const empBranch = emp.branch || emp.department?.branch || {};
+    const hqAddress = [cSettings.officeAddress, cSettings.city, cSettings.state, cSettings.zipCode]
+      .filter(Boolean)
+      .join(", ") || branding.address;
+    const branchAddress = [empBranch.address, empBranch.city, empBranch.state]
+      .filter(Boolean)
+      .join(", ");
+    const primarySigUrl = empBranch.payslipSignatureUrl || cSettings.payslipSignatureUrl;
+    const [primarySigImg, secondarySigImg] = await Promise.all([
+      primarySigUrl ? loadLogoDataUrl(primarySigUrl) : Promise.resolve(null),
+      cSettings.payslipSecondarySignatureUrl
+        ? loadLogoDataUrl(cSettings.payslipSecondarySignatureUrl)
+        : Promise.resolve(null),
+    ]);
     const doc = await generatePayslipPdf({
       month: payslip.month,
       year: payslip.year,
@@ -302,16 +318,41 @@ export default function HRPayrollDashboard() {
       employeeCode: emp.employeeCode,
       designation: emp.designation?.name,
       department: emp.department?.name,
-      branchName: emp.department?.branch?.name || bd.meta?.branchName,
+      branchName: empBranch.name || bd.meta?.branchName,
       joiningDate: emp.joiningDate,
       uanNumber: emp.uanNumber || emp.uanNumberValue,
+      esicIpNumber: emp.esicIpNumber,
+      panNumber: emp.panNumber,
+      bankName: emp.bankName,
+      accountNumber: emp.accountNumber,
+      ifscCode: emp.ifscCode,
+      totalWorkingDays: payslip.totalWorkingDays ?? bd.meta?.totalWorkingDays,
+      presentDays: payslip.presentDays ?? bd.meta?.paidDays,
+      paidDays: payslip.presentDays ?? bd.meta?.paidDays,
+      lopDays: payslip.unpaidLeaves ?? undefined,
       currency,
+      templateId: empBranch.payslipTemplate || cSettings.payslipTemplate || "classic-bank",
+      addressMode: empBranch.payslipAddressMode || cSettings.payslipAddressMode || "BRANCH",
+      showBankDetails: cSettings.payslipShowBankDetails,
+      showSignature: cSettings.payslipShowSignature !== false,
+      primarySignature: {
+        name: empBranch.payslipSignatoryName || cSettings.payslipSignatoryName,
+        designation: empBranch.payslipSignatoryDesignation || cSettings.payslipSignatoryDesignation,
+        imageDataUrl: primarySigImg,
+      },
+      secondarySignature: {
+        name: cSettings.payslipSecondarySignatoryName,
+        designation: cSettings.payslipSecondarySignatoryDesignation,
+        imageDataUrl: secondarySigImg,
+      },
+      paymentMode: payslip.paymentMode || undefined,
+      paymentRef: payslip.paymentRef || undefined,
       company: {
         name: bd.meta?.companyName || payslip.company?.name || branding.companyName,
-        address:
-          bd.meta?.companyAddress ||
-          payslip.company?.settings?.officeAddress ||
-          branding.address,
+        address: hqAddress,
+        hqAddress,
+        branchAddress,
+        gstin: cSettings.taxId || undefined,
         logoDataUrl,
         poweredBy: branding.poweredBy,
       },
@@ -732,13 +773,16 @@ export default function HRPayrollDashboard() {
       </div>
 
       {/* ✅ BATCH PAYROLL — process multiple employees at once */}
+      {/* ✅ PRE-RUN ADJUSTMENTS — manual LOP & extras (v3.42.6) */}
+      <PreRunAdjustments month={selectedMonth} year={selectedYear} />
+
       <BatchPayrollPanel month={selectedMonth} year={selectedYear} />
 
       {/* TABLE AND ACTIONS */}
       <div className="bg-card rounded-[20px] border-0 dark:border dark:border-hairline dark:border-separator apple-shadow-card overflow-hidden">
         {/* Table Toolbar */}
         <div className="p-4 border-b border-hairline border-separator/50 flex flex-col sm:flex-row justify-between items-stretch sm:items-center gap-3">
-          <div className="relative w-64">
+          <div className="relative w-full sm:w-64">
             <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
             <Input
               placeholder="Search employee..."
@@ -768,10 +812,12 @@ export default function HRPayrollDashboard() {
                 }
                 const doc = await generateTablePdf({
                   title: "Monthly Salary Sheet (ECR)",
-                  orgName: payrolls?.[0]?.company?.name || "",
-                  subtitle: `Month: ${selectedMonth} ${selectedYear}`,
+                  orgName: payrolls?.[0]?.company?.name || branding.companyName || "",
+                  subtitle: `Month: ${new Date(Number(selectedYear), Number(selectedMonth) - 1, 1).toLocaleString("en-IN", { month: "long", year: "numeric" })}`,
                   filename: `salary_sheet_${selectedMonth}_${selectedYear}.pdf`,
                   currency: getCompanyCurrency(JSON.parse(localStorage.getItem("user") || "{}")),
+                  logoDataUrl: branding.logoDataUrl,
+                  poweredBy: branding.poweredBy,
                   columns: [
                     { header: "Employee", width: 2.4 },
                     { header: "Code", width: 1 },
@@ -1386,18 +1432,23 @@ export default function HRPayrollDashboard() {
               {filteredPayrolls.map((record: any) => (
                 <TableRow
                   key={record.id}
-                  className="hover:bg-slate-50/80 cursor-pointer"
+                  className="hover:bg-muted/40 cursor-pointer"
                 >
                   <TableCell>
-                    <div className="font-semibold text-slate-900">
+                    <Link
+                      href={`/workspace/employees/${record.employeeId}`}
+                      onClick={(e) => e.stopPropagation()}
+                      className="font-semibold text-foreground hover:text-primary hover:underline transition-colors"
+                      title="Open employee profile & bank details"
+                    >
                       {record.employee.firstName} {record.employee.lastName}
-                    </div>
-                    <div className="text-xs text-slate-500">
+                    </Link>
+                    <div className="text-xs text-muted-foreground">
                       {record.employee.employeeCode}
                     </div>
                   </TableCell>
                   <TableCell>
-                    <div className="text-sm text-slate-700">
+                    <div className="text-sm text-foreground/90">
                       {record.presentDays} / {record.totalWorkingDays} days
                     </div>
                     {record.unpaidLeaves > 0 && (

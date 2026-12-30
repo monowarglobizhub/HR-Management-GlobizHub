@@ -148,14 +148,14 @@ export function HRDashboardView() {
     <div className="p-4 md:p-8 max-w-7xl mx-auto space-y-6">
       
       {/* TOP BANNER */}
-      <div className="bg-gradient-to-r from-secondary to-primary rounded-3xl p-8 text-white flex flex-col justify-between shadow-sm relative overflow-hidden">
+      <div className="bg-gradient-to-r from-secondary to-primary rounded-2xl p-5 sm:p-6 text-white flex flex-col justify-between shadow-sm relative overflow-hidden">
         <div className="relative z-10">
-          <span className="bg-white/20 text-xs px-3 py-1 rounded-full font-medium">HR Dashboard</span>
-          <h1 className="text-3xl font-bold mt-4 text-white">
+          <span className="bg-white/20 text-[11px] px-2.5 py-0.5 rounded-full font-medium">HR Dashboard</span>
+          <h1 className="text-2xl sm:text-[26px] font-bold mt-2.5 text-white">
             {getGreeting()}, {currentUser?.firstName || 'HR Officer'}!
           </h1>
-          <p className="text-white/80 mt-2 max-w-md text-sm">
-            You have full administrative privileges to oversee organization metrics, process payroll, review document requests, and manage employee leave approvals.
+          <p className="text-white/85 mt-1 max-w-xl text-xs sm:text-sm">
+            Oversee organization metrics, process payroll, review document requests, and manage employee leave approvals.
           </p>
         </div>
       </div>

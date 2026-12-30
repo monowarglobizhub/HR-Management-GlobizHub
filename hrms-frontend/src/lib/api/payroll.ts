@@ -26,6 +26,32 @@ export const payrollApi = {
     }
   },
 
+  // v3.42.6 — manual pre-run adjustments (LOP / extras)
+  listPayrollAdjustments: async (params: { month: number; year: number }) => {
+    const res = await api.get("/payroll/adjustments", { params });
+    return res.data;
+  },
+
+  savePayrollAdjustments: async (data: {
+    month: number;
+    year: number;
+    adjustments: Array<{
+      employeeId: string;
+      lopDaysOverride?: number | null;
+      extraEarnings?: number;
+      extraDeductions?: number;
+      note?: string;
+    }>;
+  }) => {
+    const res = await api.put("/payroll/adjustments", data);
+    return res.data;
+  },
+
+  deletePayrollAdjustment: async (id: string) => {
+    const res = await api.delete(`/payroll/adjustments/${id}`);
+    return res.data;
+  },
+
   // v3.40.3 — SALARY SHEET (Excel-like all-employee grid)
   getSalarySheet: async (): Promise<any> => {
     const res = await api.get("/payroll/salary-sheet");
@@ -375,8 +401,23 @@ export const payrollApi = {
   // APPROVED → PAID). Backend contract: POST /payroll/bulk-status
   // { ids: string[], status } → { updated: number, skipped: { id, reason }[] }
   // v3.37.0 FIX — skipped rows are objects (id + reason), not strings.
-  bulkStatus: async (ids: string[], status: string) => {
-    const res = await api.post("/payroll/bulk-status", { ids, status });
+  bulkStatus: async (
+    ids: string[],
+    status: string,
+    paymentMeta?: {
+      paymentMode?: string;
+      paymentRef?: string;
+      paidDate?: string;
+      paymentBankName?: string;
+      paymentBankAccount?: string;
+      paymentRemarks?: string;
+    },
+  ) => {
+    const res = await api.post("/payroll/bulk-status", {
+      ids,
+      status,
+      ...(paymentMeta || {}),
+    });
     return res.data as { updated: number; skipped: Array<{ id: string; reason: string }> };
   },
 

@@ -130,6 +130,15 @@ export class OrganizationService {
       allowedRadiusMeters?: number | null;
       // v3.38.1 — clock-out policy (radius-enforced vs any location)
       clockOutRadiusEnforced?: boolean | null;
+      // v3.45.0 — per-branch every-minute GPS tracking override (null = inherit company)
+      breakMovementEnabled?: boolean | null;
+      breakMovementRadiusMeters?: number | null;
+      // v3.47.0 — per-branch payslip template / address / signatory overrides
+      payslipTemplate?: string | null;
+      payslipAddressMode?: string | null;
+      payslipSignatoryName?: string | null;
+      payslipSignatoryDesignation?: string | null;
+      payslipSignatureUrl?: string | null;
       isHeadquarters?: boolean;
       headEmployeeId?: string | null;
       // v3.41.0 — per-branch HR head
@@ -184,6 +193,8 @@ export class OrganizationService {
         longitude: data.longitude ?? null,
         allowedRadiusMeters: data.allowedRadiusMeters ?? null,
         clockOutRadiusEnforced: data.clockOutRadiusEnforced ?? true,
+        breakMovementEnabled: data.breakMovementEnabled ?? null,
+        breakMovementRadiusMeters: data.breakMovementRadiusMeters ?? null,
         isHeadquarters: data.isHeadquarters ?? false,
         headEmployeeId,
         hrHeadEmployeeId,
@@ -321,6 +332,15 @@ export class OrganizationService {
       allowedRadiusMeters?: number | null;
       // v3.38.1 — clock-out policy (radius-enforced vs any location)
       clockOutRadiusEnforced?: boolean | null;
+      // v3.45.0 — per-branch every-minute GPS tracking override (null = inherit company)
+      breakMovementEnabled?: boolean | null;
+      breakMovementRadiusMeters?: number | null;
+      // v3.47.0 — per-branch payslip template / address / signatory overrides
+      payslipTemplate?: string | null;
+      payslipAddressMode?: string | null;
+      payslipSignatoryName?: string | null;
+      payslipSignatoryDesignation?: string | null;
+      payslipSignatureUrl?: string | null;
       isHeadquarters?: boolean;
       headEmployeeId?: string | null;
       // v3.41.0 — per-branch HR head
@@ -389,6 +409,27 @@ export class OrganizationService {
         longitude: data.longitude,
         allowedRadiusMeters: data.allowedRadiusMeters,
         clockOutRadiusEnforced: data.clockOutRadiusEnforced ?? undefined,
+        ...(data.breakMovementEnabled !== undefined
+          ? { breakMovementEnabled: data.breakMovementEnabled }
+          : {}),
+        ...(data.breakMovementRadiusMeters !== undefined
+          ? { breakMovementRadiusMeters: data.breakMovementRadiusMeters }
+          : {}),
+        ...(data.payslipTemplate !== undefined
+          ? { payslipTemplate: data.payslipTemplate || null }
+          : {}),
+        ...(data.payslipAddressMode !== undefined
+          ? { payslipAddressMode: data.payslipAddressMode || null }
+          : {}),
+        ...(data.payslipSignatoryName !== undefined
+          ? { payslipSignatoryName: data.payslipSignatoryName || null }
+          : {}),
+        ...(data.payslipSignatoryDesignation !== undefined
+          ? { payslipSignatoryDesignation: data.payslipSignatoryDesignation || null }
+          : {}),
+        ...(data.payslipSignatureUrl !== undefined
+          ? { payslipSignatureUrl: data.payslipSignatureUrl || null }
+          : {}),
         isHeadquarters: data.isHeadquarters,
         hrHeadEmployeeId,
         // v3.9.9: per-branch attendance network policy (null wifi → clear list)

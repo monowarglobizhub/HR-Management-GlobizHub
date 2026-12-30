@@ -29,8 +29,8 @@ import { MessagingService } from './messaging.service';
  */
 const MAX_FILE_SIZE = 15 * 1024 * 1024; // 15 MB
 
-// Local storage root: <backend>/dist/uploads/messaging (served at /uploads/messaging)
-export const MESSAGING_UPLOAD_DIR = join(__dirname, '..', '..', 'uploads', 'messaging');
+// Local storage root: <backend>/uploads/messaging (matches ServeStaticModule rootPath)
+export const MESSAGING_UPLOAD_DIR = join(process.cwd(), 'uploads', 'messaging');
 
 const ALLOWED_EXT = new Set([
   // v3.38.0 — .svg removed: uploaded SVGs are served inline from /uploads,
