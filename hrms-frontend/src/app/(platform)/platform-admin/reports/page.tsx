@@ -18,6 +18,15 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { platformReportsApi, PlatformSummary, PeriodPreset } from "@/lib/api/reports";
+import {
+  EXPORT_EXCEL_BTN,
+  EXPORT_EXCEL_OUTLINE_BTN,
+  EXPORT_PDF_BTN,
+  TAB_BAR_CONTAINER,
+  TAB_ITEM_ACTIVE,
+  TAB_ITEM_BASE,
+  TAB_ITEM_IDLE,
+} from "@/lib/ui-styles";
 
 const PRESETS: Array<{ key: PeriodPreset; label: string }> = [
   { key: "today", label: "Today" },
@@ -211,37 +220,34 @@ function GlobalReportsPage() {
 
       {/* Tabs + export */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-        <div className="flex gap-2">
+        <div className={`${TAB_BAR_CONTAINER} sm:w-fit`}>
           {([
             ["organizations", "Organizations"],
             ["invoices", "Invoices"],
           ] as const).map(([k, label]) => (
             <button
               key={k}
+              type="button"
               onClick={() => setTab(k)}
-              className={`rounded-xl px-4 py-2 text-xs font-medium border transition-colors ${
-                tab === k
-                  ? "border-primary bg-primary/10 text-primary"
-                  : "border-border text-muted-foreground hover:border-primary/40 hover:text-foreground"
-              }`}
+              className={`${TAB_ITEM_BASE} ${tab === k ? TAB_ITEM_ACTIVE : TAB_ITEM_IDLE}`}
             >
               {label}
             </button>
           ))}
         </div>
-        <div className="flex items-center gap-2">
-          <Button variant="outline" size="sm" disabled={!!exporting} onClick={() => doExport("csv")}>
-            {exporting === "csv" ? <Loader2 className="h-4 w-4 animate-spin mr-1.5" /> : <Download className="h-4 w-4 mr-1.5" />}
+        <div className="flex flex-wrap items-center gap-2">
+          <button type="button" className={EXPORT_EXCEL_OUTLINE_BTN} disabled={!!exporting} onClick={() => doExport("csv")}>
+            {exporting === "csv" ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
             CSV
-          </Button>
-          <Button variant="outline" size="sm" disabled={!!exporting} onClick={() => doExport("excel")}>
-            {exporting === "excel" ? <Loader2 className="h-4 w-4 animate-spin mr-1.5" /> : <FileSpreadsheet className="h-4 w-4 mr-1.5" />}
+          </button>
+          <button type="button" className={EXPORT_EXCEL_BTN} disabled={!!exporting} onClick={() => doExport("excel")}>
+            {exporting === "excel" ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileSpreadsheet className="h-4 w-4" />}
             Excel
-          </Button>
-          <Button size="sm" disabled={!!exporting} onClick={() => doExport("pdf")}>
-            {exporting === "pdf" ? <Loader2 className="h-4 w-4 animate-spin mr-1.5" /> : <FileText className="h-4 w-4 mr-1.5" />}
+          </button>
+          <button type="button" className={EXPORT_PDF_BTN} disabled={!!exporting} onClick={() => doExport("pdf")}>
+            {exporting === "pdf" ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileText className="h-4 w-4" />}
             PDF
-          </Button>
+          </button>
         </div>
       </div>
 

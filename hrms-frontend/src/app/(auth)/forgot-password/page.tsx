@@ -3,7 +3,8 @@
 import { useState } from "react";
 import Link from "next/link";
 import { authApi } from "@/lib/api";
-import { ArrowLeft, Mail, Loader2, CheckCircle2 } from "lucide-react";
+import Logo from "@/components/brand/Logo";
+import { ArrowLeft, Mail, Loader2, CheckCircle2, AlertCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 
@@ -17,16 +18,16 @@ export default function ForgotPasswordPage() {
     e.preventDefault();
     setLoading(true);
     setError("");
-
     try {
-      const trimmedEmail = email.trim();
-      await authApi.forgotPassword(trimmedEmail);
+      await authApi.forgotPassword(email.trim());
       setSuccess(true);
     } catch (err: any) {
       const apiMessage = err.response?.data?.message;
       const message = Array.isArray(apiMessage)
-        ? apiMessage.join(', ')
-        : (typeof apiMessage === 'string' ? apiMessage : "Something went wrong. Please try again.");
+        ? apiMessage.join(", ")
+        : typeof apiMessage === "string"
+          ? apiMessage
+          : "Something went wrong. Please try again.";
       setError(message);
     } finally {
       setLoading(false);
@@ -34,49 +35,66 @@ export default function ForgotPasswordPage() {
   };
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-slate-50 p-4">
-      <div className="max-w-md w-full bg-white p-8 rounded-2xl shadow-xl border border-slate-100">
-        
-        <div className="text-center mb-8">
-          <div className="inline-flex items-center justify-center w-12 h-12 bg-emerald-100 rounded-xl text-emerald-600 mb-4">
-            <Mail className="w-6 h-6" />
+    <div className="min-h-screen flex items-center justify-center bg-background p-4 safe-area-top safe-area-bottom">
+      <div className="w-full max-w-md rounded-2xl border border-border bg-card p-6 sm:p-8 shadow-xl space-y-6">
+        <div className="flex flex-col items-center text-center space-y-3">
+          <Logo variant="emblem" size="lg" />
+          <div className="space-y-1">
+            <h1 className="text-2xl font-bold tracking-tight text-foreground">Forgot Password</h1>
+            <p className="text-sm text-muted-foreground">
+              Enter your work email and we&apos;ll send you a password reset link.
+            </p>
           </div>
-          <h1 className="text-2xl font-bold text-slate-900">Forgot Password</h1>
-          <p className="text-slate-500 text-sm mt-2">Enter your email and we'll send you a link to reset your password.</p>
         </div>
 
         {success ? (
-          <div className="bg-emerald-50 text-emerald-700 p-4 rounded-xl border border-emerald-100 flex flex-col items-center text-center space-y-3">
-            <CheckCircle2 className="w-8 h-8 text-emerald-500" />
-            <p className="text-sm font-medium">Check your email for a link to reset your password. If it doesn't appear within a few minutes, check your spam folder.</p>
-            <Link href="/login" className="text-emerald-700 font-bold hover:underline mt-2 inline-block cursor-pointer">
-              Return to Login
-            </Link>
+          <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-5 text-center space-y-3">
+            <CheckCircle2 className="mx-auto h-9 w-9 text-emerald-600 dark:text-emerald-400" />
+            <p className="text-sm font-medium text-emerald-800 dark:text-emerald-200">
+              Check your email for a link to reset your password. If it doesn&apos;t appear within a few minutes, check your spam folder.
+            </p>
+            <Button asChild className="w-full h-10 mt-2">
+              <Link href="/login">Return to Login</Link>
+            </Button>
           </div>
         ) : (
           <form onSubmit={handleSubmit} className="space-y-4">
-            {error && <div className="text-sm text-rose-500 bg-rose-50 p-3 rounded-md">{error}</div>}
-            
-            <div className="space-y-2">
-              <label className="text-sm font-medium text-slate-700">Email Address</label>
-              <Input 
-                type="email" 
-                required 
-                placeholder="you@company.com" 
-                value={email} 
-                onChange={(e) => setEmail(e.target.value)} 
-                className="w-full"
-              />
+            {error && (
+              <div className="flex items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                <span>{error}</span>
+              </div>
+            )}
+
+            <div className="space-y-1.5">
+              <label htmlFor="forgot-email" className="text-sm font-medium text-foreground">
+                Email Address
+              </label>
+              <div className="relative">
+                <Mail className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+                <Input
+                  id="forgot-email"
+                  type="email"
+                  required
+                  placeholder="you@company.com"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  className="h-10 pl-9"
+                />
+              </div>
             </div>
 
-            <Button type="submit" disabled={loading || !email} className="w-full bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer">
-              {loading ? <Loader2 className="w-4 h-4 animate-spin mr-2" /> : null}
+            <Button type="submit" disabled={loading || !email.trim()} className="w-full h-10 font-semibold">
+              {loading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
               {loading ? "Sending..." : "Send Reset Link"}
             </Button>
 
-            <div className="text-center mt-6">
-              <Link href="/login" className="text-sm text-slate-500 hover:text-slate-900 inline-flex items-center transition-colors cursor-pointer">
-                <ArrowLeft className="w-4 h-4 mr-2" /> Back to Login
+            <div className="pt-2 text-center">
+              <Link
+                href="/login"
+                className="inline-flex items-center gap-1.5 text-sm text-muted-foreground transition-colors hover:text-foreground"
+              >
+                <ArrowLeft className="h-4 w-4" /> Back to Login
               </Link>
             </div>
           </form>

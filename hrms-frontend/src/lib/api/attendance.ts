@@ -469,4 +469,26 @@ export const adminAttendanceApi = {
 
   /** Monthly attendance workbook (Excel) — Payroll Console header download */
   getReportXlsx: getAttendanceReportXlsx,
+
+  /** Bulk import historical attendance rows (v3.49.0 column/row mapping UI) */
+  importAttendance: async (
+    rows: Array<{
+      employeeCode?: string;
+      email?: string;
+      date: string;
+      checkInTime?: string;
+      checkOutTime?: string;
+      status?: string;
+      notes?: string;
+    }>
+  ) => {
+    const res = await api.post("/attendance/import", { rows });
+    return res.data as {
+      imported: number;
+      updated: number;
+      failed: number;
+      total: number;
+      errors: Array<{ row: number; message: string }>;
+    };
+  },
 };

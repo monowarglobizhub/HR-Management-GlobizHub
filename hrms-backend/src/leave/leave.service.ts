@@ -240,16 +240,27 @@ export class LeaveService {
         };
 
         if (applicantFull) {
-          // 1. explicit + additional reporting managers
+          const applicantBranchId =
+            applicantFull.branchId || applicantFull.department?.branchId || null;
+
+          // TIER 1 — Explicit + additional reporting managers ONLY.
+          // If the applicant (including an HR user!) has assigned reporting
+          // manager(s), do NOT also fan out to department/branch heads from
+          // other branches — ONLY their real reporting manager(s) receive
+          // the notification and email.
           const managerIds = [
             applicantFull.reportingManagerId,
             ...(applicantFull.reportingManagerLinks || []).map(
               (m) => m.managerId,
             ),
-          ].filter((x): x is string => !!x);
-          if (managerIds.length) {
+          ].filter((x): x is string => !!x && x !== employeeId);
+          if (managerIds.length > 0) {
             const managers = await this.prisma.employee.findMany({
-              where: { id: { in: managerIds }, employmentStatus: 'ACTIVE' },
+              where: {
+                id: { in: Array.from(new Set(managerIds)) },
+                companyId,
+                employmentStatus: 'ACTIVE',
+              },
               select: {
                 id: true,
                 email: true,
@@ -260,19 +271,42 @@ export class LeaveService {
             managers.forEach(pushApprover);
           }
 
-          // 2. department head (branch-specific first) — already carried by
-          //    resolveLeaveApprover, but here we notify the FULL chain.
-          if (applicantFull.departmentId) {
-            const applicantBranch =
-              applicantFull.branchId ||
-              applicantFull.department?.branchId ||
-              null;
-            const perBranch = applicantBranch
+          // TIER 2 — Configured workflow chain (ONLY when no explicit manager
+          // was matched, so a company-wide workflow step cannot spam another
+          // branch's manager when the user already has a direct manager).
+          const wfSteps = Array.isArray((request as any)?.workflowSteps?.steps)
+            ? (request as any).workflowSteps.steps
+            : [];
+          const wfLevel = wfSteps.find(
+            (st: any) => Array.isArray(st.approverIds) && st.approverIds.length,
+          );
+          if (chain.length === 0 && wfLevel) {
+            const wfApprovers = await this.prisma.employee.findMany({
+              where: {
+                id: { in: wfLevel.approverIds },
+                companyId,
+                employmentStatus: 'ACTIVE',
+              },
+              select: {
+                id: true,
+                email: true,
+                firstName: true,
+                lastName: true,
+              },
+            });
+            wfApprovers.forEach(pushApprover);
+          }
+
+          // TIER 3 — Branch-specific Department Head → same-branch Dept Head → Branch Head.
+          // Strictly stops at the FIRST tier that finds an approver so heads of
+          // OTHER branches never receive leave notifications or emails!
+          if (chain.length === 0 && applicantFull.departmentId) {
+            const perBranch = applicantBranchId
               ? await this.prisma.departmentBranchHead.findUnique({
                   where: {
                     departmentId_branchId: {
                       departmentId: applicantFull.departmentId,
-                      branchId: applicantBranch,
+                      branchId: applicantBranchId,
                     },
                   },
                   select: {
@@ -282,34 +316,56 @@ export class LeaveService {
                         email: true,
                         firstName: true,
                         lastName: true,
+                        employmentStatus: true,
                       },
                     },
                   },
                 })
               : null;
-            pushApprover(perBranch?.head);
-            const dept = await this.prisma.department.findUnique({
-              where: { id: applicantFull.departmentId },
-              select: {
-                head: {
-                  select: {
-                    id: true,
-                    email: true,
-                    firstName: true,
-                    lastName: true,
+            if (perBranch?.head && perBranch.head.employmentStatus === 'ACTIVE') {
+              pushApprover(perBranch.head);
+            } else {
+              // Company-wide dept head ONLY if they belong to the same branch
+              // (or have no branch set, or explicitly have access to this branch).
+              const dept = await this.prisma.department.findUnique({
+                where: { id: applicantFull.departmentId },
+                select: {
+                  head: {
+                    select: {
+                      id: true,
+                      email: true,
+                      firstName: true,
+                      lastName: true,
+                      branchId: true,
+                      branchAccess: true,
+                      employmentStatus: true,
+                      department: { select: { branchId: true } },
+                    },
                   },
                 },
-              },
-            });
-            pushApprover(dept?.head);
+              });
+              const dHead = dept?.head;
+              const dHeadBranch = dHead?.branchId || dHead?.department?.branchId || null;
+              const sameBranchOrGlobal =
+                !applicantBranchId ||
+                !dHeadBranch ||
+                dHeadBranch === applicantBranchId ||
+                (Array.isArray(dHead?.branchAccess) &&
+                  dHead.branchAccess.includes(applicantBranchId));
+              if (
+                dHead &&
+                dHead.employmentStatus === 'ACTIVE' &&
+                sameBranchOrGlobal
+              ) {
+                pushApprover(dHead);
+              }
+            }
           }
 
-          // 3. branch head
-          const branchId =
-            applicantFull.branchId || applicantFull.department?.branchId;
-          if (branchId) {
+          // TIER 3b — Branch Head of the applicant's OWN branch only
+          if (chain.length === 0 && applicantBranchId) {
             const branch = await this.prisma.branch.findUnique({
-              where: { id: branchId },
+              where: { id: applicantBranchId },
               select: {
                 headEmployee: {
                   select: {
@@ -317,42 +373,43 @@ export class LeaveService {
                     email: true,
                     firstName: true,
                     lastName: true,
+                    employmentStatus: true,
                   },
                 },
               },
             });
-            pushApprover(branch?.headEmployee);
+            if (
+              branch?.headEmployee &&
+              branch.headEmployee.employmentStatus === 'ACTIVE'
+            ) {
+              pushApprover(branch.headEmployee);
+            }
           }
         }
 
-        // 4. configured workflow chain approvers (first live level)
-        const wfSteps = Array.isArray((request as any)?.workflowSteps?.steps)
-          ? (request as any).workflowSteps.steps
-          : [];
-        const wfLevel = wfSteps.find(
-          (st: any) => Array.isArray(st.approverIds) && st.approverIds.length,
-        );
-        if (wfLevel) {
-          const wfApprovers = await this.prisma.employee.findMany({
-            where: { id: { in: wfLevel.approverIds }, employmentStatus: 'ACTIVE' },
-            select: {
-              id: true,
-              email: true,
-              firstName: true,
-              lastName: true,
-            },
-          });
-          wfApprovers.forEach(pushApprover);
-        }
-
-        // 5. fallback: NO line approver anywhere → company HR/Owner only.
+        // 5. fallback: NO line approver anywhere → Owner / Super Admin / HR Head
+        // (excluding the applicant themself, and branch-aware when possible).
         if (chain.length === 0) {
+          const applicantBranchFallback =
+            applicantFull?.branchId ||
+            applicantFull?.department?.branchId ||
+            null;
           const fallback = await this.prisma.employee.findMany({
             where: {
               companyId,
               role: { in: ['SUPER_ADMIN', 'OWNER', 'HR_HEAD'] },
               employmentStatus: 'ACTIVE',
               id: { not: employeeId },
+              ...(applicantBranchFallback
+                ? {
+                    OR: [
+                      { role: { in: ['SUPER_ADMIN', 'OWNER'] } },
+                      { branchId: applicantBranchFallback },
+                      { branchAccess: { has: applicantBranchFallback } },
+                      { branchId: null },
+                    ],
+                  }
+                : {}),
             },
             select: {
               id: true,
@@ -994,14 +1051,31 @@ export class LeaveService {
 
       const applicant = await this.prisma.employee.findUnique({
         where: { id: request.employeeId },
-        select: { firstName: true, lastName: true },
+        select: {
+          firstName: true,
+          lastName: true,
+          branchId: true,
+          department: { select: { branchId: true } },
+        },
       });
+      const applicantBranchId =
+        applicant?.branchId || applicant?.department?.branchId || null;
       const management = await this.prisma.employee.findMany({
         where: {
           companyId,
           role: { in: ['OWNER', 'SUPER_ADMIN', 'HR_HEAD'] },
           employmentStatus: 'ACTIVE',
           id: { not: request.employeeId },
+          ...(applicantBranchId
+            ? {
+                OR: [
+                  { role: { in: ['OWNER', 'SUPER_ADMIN'] } },
+                  { branchId: applicantBranchId },
+                  { branchAccess: { has: applicantBranchId } },
+                  { branchId: null },
+                ],
+              }
+            : {}),
         },
         select: { id: true, email: true, firstName: true, lastName: true },
       });
@@ -1344,6 +1418,154 @@ export class LeaveService {
     );
 
     return updated;
+  }
+
+  // ==========================================
+  // MANAGEMENT: Revert an APPROVED leave back to PENDING / REJECTED (v3.51.0)
+  // ==========================================
+  // HR/Owner discovered an approved leave that should not have been approved
+  // (wrong dates, duplicate, employee actually worked, payroll error…).
+  // This endpoint:
+  //   · only accepts APPROVED requests (pending ones use normal actions),
+  //   · blocks the revert when the leave's month already has an APPROVED/PAID
+  //     payroll snapshot (money already settled — HR must fix it via payroll),
+  //   · reverses the FULL totalDays inside a DB transaction:
+  //       usedDays decrement + LEAVE_REVERSED ledger entry, so re-approving
+  //       later never double-deducts the allocation,
+  //   · records the mandatory reason (rejectionReason for REJECTED target),
+  //   · writes an audit entry and notifies the employee in-app.
+  async revertApprovedLeave(
+    companyId: string,
+    requestId: string,
+    actorId: string,
+    userRole: string,
+    targetStatus: 'PENDING' | 'REJECTED',
+    reason: string,
+  ) {
+    if (!['SUPER_ADMIN', 'OWNER', 'HR_HEAD'].includes(userRole)) {
+      throw new ForbiddenException(
+        'Only management (Owner / HR Head / Super Admin) can revert an approved leave.',
+      );
+    }
+
+    const request = await this.prisma.leaveRequest.findUnique({
+      where: { id: requestId },
+    });
+    if (!request || request.companyId !== companyId) {
+      throw new NotFoundException('Leave request not found');
+    }
+    if (request.status !== LeaveStatus.APPROVED) {
+      throw new BadRequestException(
+        'Only APPROVED leave requests can be reverted. Use the normal approve/reject flow for pending requests.',
+      );
+    }
+
+    // ── Payroll guard ────────────────────────────────────────────────────
+    // If the payroll covering the leave's month is already APPROVED/PAID the
+    // salary snapshot is settled; reverting the leave would silently change
+    // attendance history that money was already paid against.
+    const leaveEnd = new Date(request.endDate);
+    const month = leaveEnd.getMonth() + 1;
+    const year = leaveEnd.getFullYear();
+    const settledPayroll = await this.prisma.payrollRecord.findFirst({
+      where: {
+        companyId,
+        employeeId: request.employeeId,
+        month,
+        year,
+        status: { in: ['APPROVED', 'PAID'] },
+      },
+      select: { id: true, status: true },
+    });
+    if (settledPayroll) {
+      throw new ConflictException(
+        `Cannot revert: the ${year}-${String(month).padStart(2, '0')} payroll for this employee is already ${settledPayroll.status}. Process the correction through payroll adjustments instead.`,
+      );
+    }
+
+    const wasApprovedBy = request.managerId;
+
+    const result = await this.prisma.$transaction(async (tx) => {
+      const updated = await tx.leaveRequest.update({
+        where: { id: requestId },
+        data: {
+          status: targetStatus === 'REJECTED' ? LeaveStatus.REJECTED : LeaveStatus.PENDING,
+          rejectionReason:
+            targetStatus === 'REJECTED'
+              ? `Reverted by management: ${reason}`
+              : null,
+        },
+      });
+
+      if (request.allocationId) {
+        await tx.leaveAllocation.update({
+          where: { id: request.allocationId },
+          data: { usedDays: { decrement: request.totalDays } },
+        });
+
+        await tx.leaveTransaction.create({
+          data: {
+            employeeId: request.employeeId,
+            companyId,
+            allocationId: request.allocationId,
+            type: TransactionType.LEAVE_REVERSED,
+            amount: Math.abs(request.totalDays),
+            description: `Leave reverted to ${targetStatus}: ${reason.substring(0, 120)}`,
+          },
+        });
+      }
+
+      return updated;
+    });
+
+    await this.auditService.logAction(
+      companyId,
+      actorId,
+      'REVERT',
+      'LeaveRequest',
+      requestId,
+      { status: LeaveStatus.APPROVED, approverId: wasApprovedBy },
+      { status: targetStatus, reason },
+    );
+
+    // Notify the employee (in-app) so they know the approval was undone.
+    const actor = await this.prisma.employee.findUnique({
+      where: { id: actorId },
+      select: { firstName: true, lastName: true },
+    });
+    const actorName = actor
+      ? `${actor.firstName} ${actor.lastName}`.trim()
+      : 'Management';
+    const fmt = (d: any) =>
+      new Date(d).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
+    await this.notifications
+      .sendInternalNotification(
+        companyId,
+        request.employeeId,
+        targetStatus === 'REJECTED'
+          ? 'Approved leave reverted & rejected'
+          : 'Approved leave reverted to pending',
+        `${actorName} reverted your approved leave (${fmt(request.startDate)} – ${fmt(request.endDate)}). Reason: ${reason}`,
+        'LEAVE_REQUEST_REJECTED',
+        '/workspace/leave',
+      )
+      .catch(() => {});
+
+    // Keep the original approver in the loop too.
+    if (wasApprovedBy && wasApprovedBy !== actorId) {
+      await this.notifications
+        .sendInternalNotification(
+          companyId,
+          wasApprovedBy,
+          'Your leave approval was reverted',
+          `${actorName} reverted the approved leave request you approved. Reason: ${reason}`,
+          'LEAVE_REQUEST_REJECTED',
+          '/workspace/leave/admin',
+        )
+        .catch(() => {});
+    }
+
+    return result;
   }
 
   // ==========================================

@@ -17,15 +17,51 @@ export type PayslipTemplateId =
   | "dual-column"
   | "royal-bordered"
   | "teal-hospital"
-  | "dark-header-pro";
+  | "dark-header-pro"
+  | (string & {});
 
 export type PayslipAddressMode = "HQ" | "BRANCH" | "BOTH";
+
+export type PayslipSectionKey =
+  | "header"
+  | "address"
+  | "employee"
+  | "earnings_deductions"
+  | "employer_contribs"
+  | "signature"
+  | "footer";
+
+export const DEFAULT_SECTION_ORDER: PayslipSectionKey[] = [
+  "header",
+  "address",
+  "employee",
+  "earnings_deductions",
+  "employer_contribs",
+  "signature",
+  "footer",
+];
+
+export const PAYSLIP_SECTION_LABELS: Record<PayslipSectionKey, { title: string; hint: string }> = {
+  header: { title: "Header Banner & Logo", hint: "Company logo, title, month & year" },
+  address: { title: "Company Address & Ref", hint: "HQ / Branch address, GSTIN & payslip no." },
+  employee: { title: "Employee Info Grid", hint: "Code, designation, UAN, ESIC, days, bank" },
+  earnings_deductions: { title: "Earnings, Deductions & Net Pay", hint: "Side-by-side table, totals & net bar" },
+  employer_contribs: { title: "Employer EPF / ESIC Box", hint: "Company statutory contribution summary" },
+  signature: { title: "Authorized Signatures", hint: "Primary & optional secondary sign blocks" },
+  footer: { title: "Footer Disclaimer", hint: "Computer-generated note" },
+};
 
 export interface PayslipTemplateMeta {
   id: PayslipTemplateId;
   name: string;
   description: string;
   defaultShowBank: boolean;
+  showLogo?: boolean;
+  showSignature?: boolean;
+  showEmployerContribs?: boolean;
+  addressMode?: PayslipAddressMode;
+  sectionOrder?: PayslipSectionKey[];
+  isCustom?: boolean;
   layout: "standard" | "bordered" | "minimal" | "compact" | "ledger";
   accent: [number, number, number];
   accentHex: string;
@@ -36,6 +72,26 @@ export interface PayslipTemplateMeta {
   netBg: [number, number, number];
   netText: [number, number, number];
   badge: string;
+}
+
+export function hexToRgb(hex: string, fallback: [number, number, number] = [16, 185, 129]): [number, number, number] {
+  const clean = String(hex || "").replace("#", "").trim();
+  if (!/^[0-9a-fA-F]{6}$/.test(clean)) return fallback;
+  return [
+    parseInt(clean.slice(0, 2), 16),
+    parseInt(clean.slice(2, 4), 16),
+    parseInt(clean.slice(4, 6), 16),
+  ];
+}
+
+export function rgbToHex(rgb?: [number, number, number]): string {
+  if (!Array.isArray(rgb) || rgb.length !== 3) return "#10b981";
+  return (
+    "#" +
+    rgb
+      .map((n) => Math.max(0, Math.min(255, Math.round(n))).toString(16).padStart(2, "0"))
+      .join("")
+  );
 }
 
 export const PAYSLIP_TEMPLATES: PayslipTemplateMeta[] = [
@@ -205,4 +261,26 @@ export function getPayslipTemplate(id?: string | null): PayslipTemplateMeta {
   return (
     PAYSLIP_TEMPLATES.find((t) => t.id === id) ?? PAYSLIP_TEMPLATES[0]
   );
+}
+
+/** Resolve a built-in OR custom/cloned template stored in CompanySettings.payslipCustomTemplates */
+export function resolvePayslipTemplate(
+  id?: string | null,
+  customTemplates?: PayslipTemplateMeta[] | null,
+): PayslipTemplateMeta {
+  const list = Array.isArray(customTemplates) ? customTemplates : [];
+  if (id) {
+    const customMatch = list.find((t) => t && t.id === id);
+    if (customMatch) {
+      return {
+        ...PAYSLIP_TEMPLATES[0],
+        ...customMatch,
+        sectionOrder:
+          Array.isArray(customMatch.sectionOrder) && customMatch.sectionOrder.length
+            ? customMatch.sectionOrder
+            : DEFAULT_SECTION_ORDER,
+      };
+    }
+  }
+  return getPayslipTemplate(id);
 }

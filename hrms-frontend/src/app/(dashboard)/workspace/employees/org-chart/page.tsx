@@ -4,6 +4,7 @@ import React, { useState, useMemo } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
 import { resolveAssetUrl, employeesApi } from "@/lib/api";
+import { organizationApi } from "@/lib/api/organization";
 import {
   Network,
   Users,
@@ -70,7 +71,7 @@ export default function OrgChartPage() {
   const [zoomLevel, setZoomLevel] = useState<number>(100);
   const [searchTerm, setSearchTerm] = useState<string>("");
   const [selectedDept, setSelectedDept] = useState<string>("ALL");
-  const [viewMode, setViewMode] = useState<"tree" | "list">("tree");
+  const [viewMode, setViewMode] = useState<"tree" | "list" | "hierarchy">("tree");
   const [collapsedNodes, setCollapsedNodes] = useState<Set<string>>(new Set());
   const [selectedNode, setSelectedNode] = useState<OrgNode | null>(null);
 
@@ -92,6 +93,13 @@ export default function OrgChartPage() {
   const { data: allEmployees } = useQuery({
     queryKey: ["allEmployeesLookup"],
     queryFn: () => employeesApi.getAll(),
+  });
+
+  // Backend-ready Branch -> Department -> Members reporting hierarchy
+  const { data: orgHierarchy, isLoading: hierarchyLoading } = useQuery<any>({
+    queryKey: ["organizationHierarchy"],
+    queryFn: () => organizationApi.getHierarchy(),
+    enabled: viewMode === "hierarchy",
   });
 
   // Mutation: Update reporting manager
@@ -359,6 +367,17 @@ export default function OrgChartPage() {
               <ListTree className="h-3 w-3" />
               <span>Outline</span>
             </button>
+            <button
+              onClick={() => setViewMode("hierarchy")}
+              className={`h-7 px-2.5 text-xs rounded-md font-medium transition-all flex items-center gap-1 cursor-pointer ${
+                viewMode === "hierarchy"
+                  ? "bg-card text-foreground shadow-xs border border-border"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              <Building className="h-3 w-3" />
+              <span>Branches</span>
+            </button>
           </div>
 
           <Button
@@ -461,6 +480,69 @@ export default function OrgChartPage() {
             </div>
           </div>
         </div>
+      ) : viewMode === "hierarchy" ? (
+        /* BRANCH -> DEPARTMENT -> MEMBER REPORTING HIERARCHY VIEW */
+        hierarchyLoading ? (
+          <div className="bg-card border border-border/80 rounded-2xl p-16 flex flex-col items-center justify-center gap-3">
+            <Loader2 className="h-7 w-7 animate-spin text-primary" />
+            <p className="text-sm font-medium text-foreground">Loading branch &amp; department hierarchy...</p>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+            {(Array.isArray(orgHierarchy?.branches) ? orgHierarchy.branches : Array.isArray(orgHierarchy) ? orgHierarchy : []).map((br: any) => (
+              <div key={br.id || br.name} className="rounded-xl border border-border bg-card p-4 shadow-xs space-y-3">
+                <div className="flex flex-wrap items-start justify-between gap-2 border-b border-border/60 pb-2.5">
+                  <div>
+                    <h3 className="flex items-center gap-1.5 text-sm font-bold text-foreground">
+                      <Building className="h-4 w-4 text-primary" />
+                      {br.name}
+                    </h3>
+                    <p className="text-[11px] text-muted-foreground">
+                      {[br.city, br.state].filter(Boolean).join(", ") || "Company Branch"}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5 text-[10px]">
+                    {br.head && (
+                      <Badge variant="outline" className="border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300">
+                        Branch Head: {br.head.name || `${br.head.firstName || ""} ${br.head.lastName || ""}`.trim()}
+                      </Badge>
+                    )}
+                    {br.hrHead && (
+                      <Badge variant="outline" className="border-rose-500/30 bg-rose-500/10 text-rose-700 dark:text-rose-300">
+                        HR Head: {br.hrHead.name || `${br.hrHead.firstName || ""} ${br.hrHead.lastName || ""}`.trim()}
+                      </Badge>
+                    )}
+                  </div>
+                </div>
+                <div className="space-y-2">
+                  {(br.departments || []).length === 0 ? (
+                    <p className="text-xs text-muted-foreground">No departments mapped to this branch yet.</p>
+                  ) : (
+                    (br.departments || []).map((dept: any) => (
+                      <div key={dept.id || dept.name} className="rounded-lg border border-border/70 bg-muted/20 p-3 space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-semibold text-foreground">{dept.name}</span>
+                          <Badge variant="secondary" className="text-[10px]">
+                            {dept.memberCount ?? dept.members?.length ?? 0} members
+                          </Badge>
+                        </div>
+                        {(dept.head || dept.branchHead) && (
+                          <p className="text-[11px] text-muted-foreground">
+                            Lead:{" "}
+                            <span className="font-medium text-foreground">
+                              {(dept.branchHead || dept.head)?.name ||
+                                `${(dept.branchHead || dept.head)?.firstName || ""} ${(dept.branchHead || dept.head)?.lastName || ""}`.trim()}
+                            </span>
+                          </p>
+                        )}
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        )
       ) : (
         /* OUTLINE / LIST VIEW */
         <div className="bg-card border border-border/80 rounded-xl divide-y divide-border overflow-hidden shadow-xs">

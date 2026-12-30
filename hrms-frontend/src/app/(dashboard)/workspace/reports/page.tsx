@@ -55,6 +55,11 @@ import { useViewMode } from "@/context/ViewModeContext";
 import { useBranchStore } from "@/store/useBranchStore";
 import { useCurrency } from "@/lib/currency";
 import { generateTablePdf, downloadPdf } from "@/lib/pdf";
+import {
+  EXPORT_EXCEL_BTN,
+  EXPORT_EXCEL_OUTLINE_BTN,
+  EXPORT_PDF_BTN,
+} from "@/lib/ui-styles";
 import { usePdfBranding } from "@/lib/use-pdf-branding";
 import { organizationApi } from "@/lib/api";
 import { payrollApi } from "@/lib/api/payroll";
@@ -1191,35 +1196,35 @@ function ReportsPageInner() {
           )}
           {isNewDataset ? (
             <>
-              <Button variant="outline" size="sm" disabled={!!exporting} onClick={() => doExport("csv")}>
-                {exporting === "csv" ? <Loader2 className="h-4 w-4 animate-spin mr-1.5" /> : <Download className="h-4 w-4 mr-1.5" />}
+              <button type="button" className={EXPORT_EXCEL_OUTLINE_BTN} disabled={!!exporting} onClick={() => doExport("csv")}>
+                {exporting === "csv" ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
                 CSV
-              </Button>
+              </button>
               {(dataset === "attendance_detail" || dataset === "payroll_detail") && (
-                <Button variant="outline" size="sm" disabled={!!exporting} onClick={() => doExport("excel")}>
-                  {exporting === "excel" ? <Loader2 className="h-4 w-4 animate-spin mr-1.5" /> : <FileSpreadsheet className="h-4 w-4 mr-1.5" />}
+                <button type="button" className={EXPORT_EXCEL_BTN} disabled={!!exporting} onClick={() => doExport("excel")}>
+                  {exporting === "excel" ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileSpreadsheet className="h-4 w-4" />}
                   Excel
-                </Button>
+                </button>
               )}
-              <Button size="sm" disabled={!!exporting} onClick={() => doExport("pdf")}>
-                {exporting === "pdf" ? <Loader2 className="h-4 w-4 animate-spin mr-1.5" /> : <FileText className="h-4 w-4 mr-1.5" />}
+              <button type="button" className={EXPORT_PDF_BTN} disabled={!!exporting} onClick={() => doExport("pdf")}>
+                {exporting === "pdf" ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileText className="h-4 w-4" />}
                 PDF
-              </Button>
+              </button>
             </>
           ) : (
             <>
-              <Button variant="outline" size="sm" disabled={!!exporting} onClick={() => doExport("csv")}>
-                {exporting === "csv" ? <Loader2 className="h-4 w-4 animate-spin mr-1.5" /> : <Download className="h-4 w-4 mr-1.5" />}
+              <button type="button" className={EXPORT_EXCEL_OUTLINE_BTN} disabled={!!exporting} onClick={() => doExport("csv")}>
+                {exporting === "csv" ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
                 CSV
-              </Button>
-              <Button variant="outline" size="sm" disabled={!!exporting} onClick={() => doExport("excel")}>
-                {exporting === "excel" ? <Loader2 className="h-4 w-4 animate-spin mr-1.5" /> : <FileSpreadsheet className="h-4 w-4 mr-1.5" />}
+              </button>
+              <button type="button" className={EXPORT_EXCEL_BTN} disabled={!!exporting} onClick={() => doExport("excel")}>
+                {exporting === "excel" ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileSpreadsheet className="h-4 w-4" />}
                 Excel
-              </Button>
-              <Button size="sm" disabled={!!exporting} onClick={() => doExport("pdf")}>
-                {exporting === "pdf" ? <Loader2 className="h-4 w-4 animate-spin mr-1.5" /> : <FileText className="h-4 w-4 mr-1.5" />}
+              </button>
+              <button type="button" className={EXPORT_PDF_BTN} disabled={!!exporting} onClick={() => doExport("pdf")}>
+                {exporting === "pdf" ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileText className="h-4 w-4" />}
                 PDF
-              </Button>
+              </button>
             </>
           )}
         </div>

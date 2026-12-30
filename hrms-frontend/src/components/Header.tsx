@@ -746,7 +746,7 @@ function NotificationList() {
         <NotificationListSkeleton count={4} />
       ) : !notifications || notifications.length === 0 ? (
         <div className="p-8 text-center text-xs text-muted-foreground">
-          {filter === "unread" ? "You're all caught up! 🎉" : "No notification history yet."}
+          {filter === "unread" ? "You're all caught up." : "No notification history yet."}
         </div>
       ) : (
         <div className="max-h-[340px] overflow-y-auto divide-y divide-border/60">

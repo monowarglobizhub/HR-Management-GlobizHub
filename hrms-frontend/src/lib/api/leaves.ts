@@ -39,6 +39,15 @@ export const leavesApi = {
     return res.data;
   },
 
+  // v3.51.0 — management reverts an APPROVED leave back to PENDING/REJECTED
+  revertLeave: async (
+    id: string,
+    data: { targetStatus: "PENDING" | "REJECTED"; reason: string }
+  ) => {
+    const res = await api.post(`/leaves/${id}/revert`, data);
+    return res.data;
+  },
+
   adjustBalance: async (data: {
     employeeId: string;
     type: string;

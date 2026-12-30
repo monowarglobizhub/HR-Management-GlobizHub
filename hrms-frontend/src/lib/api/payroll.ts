@@ -460,5 +460,45 @@ export const payrollApi = {
     });
     return res;
   },
-};
 
+  // ── v3.51.0 — bulk imports (salary structures / historical payrolls) ──
+  // POST /payroll/import/salary-structures — rows matched by employeeCode or
+  // email, structures upserted; per-row errors are returned for reporting.
+  importSalaryStructures: async (
+    rows: Array<Record<string, any>>,
+  ): Promise<{ saved: number; failed: number; errors: Array<{ row: number; reason: string }> }> => {
+    const res = await api.post("/payroll/import/salary-structures", { rows });
+    return res.data;
+  },
+
+  // POST /payroll/import/historical — old payroll months imported as PAID
+  // records so payroll history / registers / Form 16 stay complete.
+  importHistoricalPayrolls: async (
+    rows: Array<Record<string, any>>,
+  ): Promise<{ saved: number; failed: number; errors: Array<{ row: number; reason: string }> }> => {
+    const res = await api.post("/payroll/import/historical", { rows });
+    return res.data;
+  },
+
+  // ── v3.51.0 — Section 194J consultant payouts & Form 16A ──
+  // GET /payroll/consultant/payouts?month=&year= — consultant/professional-fee
+  // payments for the wage month with TDS-under-194J breakdown.
+  getConsultantPayouts: async (month: number, year: number) => {
+    const res = await api.get("/payroll/consultant/payouts", {
+      params: { month, year },
+    });
+    return res.data;
+  },
+
+  // GET /payroll/consultant/:employeeId/form16a?financialYear=&quarter=
+  generateForm16A: async (
+    employeeId: string,
+    financialYear: string,
+    quarter: number,
+  ) => {
+    const res = await api.get(`/payroll/consultant/${employeeId}/form16a`, {
+      params: { financialYear, quarter },
+    });
+    return res.data;
+  },
+};

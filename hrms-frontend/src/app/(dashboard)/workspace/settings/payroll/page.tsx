@@ -171,35 +171,32 @@ export default function PayrollSettingsPage() {
   };
 
   return (
-    <div className="min-h-screen max-w-6xl mx-auto space-y-6 bg-slate-50/50 p-4 font-sans sm:space-y-8 sm:p-6 lg:p-8">
+    <div className="min-h-screen max-w-6xl mx-auto space-y-6 p-4 font-sans sm:space-y-8 sm:p-6 lg:p-8">
       
       {/* HEADER */}
-      <div className="flex flex-col gap-4 border-b border-slate-200 pb-6 sm:flex-row sm:items-end sm:justify-between">
+      <div className="flex flex-col gap-4 border-b border-border pb-6 sm:flex-row sm:items-end sm:justify-between">
         <div className="min-w-0">
-          <Button asChild variant="ghost" size="sm" className="-ml-2 mb-2 text-slate-600">
-            <Link href="/workspace/settings"><ArrowLeft className="mr-1 h-4 w-4" /> All settings</Link>
-          </Button>
-          <h1 className="flex text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl">
-            <Calculator className="mr-3 h-7 w-7 shrink-0 text-indigo-600 sm:h-8 sm:w-8" />
+          <h1 className="flex text-2xl font-bold tracking-tight text-foreground sm:text-3xl">
+            <Calculator className="mr-3 h-7 w-7 shrink-0 text-primary sm:h-8 sm:w-8" />
             Payroll Settings
           </h1>
-          <p className="text-slate-500 mt-1">Configure global salary templates, standard allowances, and custom fields.</p>
+          <p className="text-muted-foreground mt-1">Configure global salary templates, payslip designs, signatures, and late-coming rules.</p>
         </div>
 
         {/* CREATE TEMPLATE BUTTON */}
-        <Button onClick={handleOpenNew} className="w-full bg-indigo-600 text-white shadow-sm hover:bg-indigo-700 sm:w-auto">
+        <Button onClick={handleOpenNew} className="w-full h-9 shadow-sm sm:w-auto">
           <Plus className="w-4 h-4 mr-2" /> New Salary Template
         </Button>
       </div>
 
       {/* PAYROLL COUNTRY — v3.12.0: legislation selector (India today) */}
-      <div className="mt-6 rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
+      <div className="mt-6 rounded-xl border border-border bg-card p-4 shadow-xs">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
           <div>
-            <h3 className="text-sm font-bold text-slate-800">Payroll Country</h3>
-            <p className="text-xs text-slate-500 mt-0.5">
+            <h3 className="text-sm font-bold text-foreground">Payroll Country</h3>
+            <p className="text-xs text-muted-foreground mt-0.5">
               All payroll, PF/ESIC, Professional Tax and Gratuity logic follows the selected
-              country&apos;s legislation. The sidebar reflects this as “Payroll (India)”.
+              country&apos;s legislation. The sidebar reflects this as &ldquo;Payroll (India)&rdquo;.
             </p>
           </div>
           <select
@@ -209,9 +206,9 @@ export default function PayrollSettingsPage() {
               countryMutation.mutate({ payrollCountry: e.target.value });
             }}
             disabled={countryMutation.isPending}
-            className="h-9 rounded-lg border border-slate-200 bg-slate-50 px-3 text-sm text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            className="h-9 rounded-lg border border-border bg-background px-3 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
           >
-            <option value="IN">🇮🇳 India — PF, ESIC, PT, Gratuity (Act, 1972)</option>
+            <option value="IN">India — PF, ESIC, PT, Gratuity (Act, 1972)</option>
             <option value="US" disabled>United States (coming soon)</option>
             <option value="AE" disabled>United Arab Emirates (coming soon)</option>
             <option value="SG" disabled>Singapore (coming soon)</option>
@@ -226,9 +223,9 @@ export default function PayrollSettingsPage() {
           setEditingId(null);
         }
       }}>
-        <DialogContent className="max-h-[90vh] w-[calc(100%-2rem)] overflow-y-auto bg-white sm:max-w-3xl">
+        <DialogContent className="max-h-[90vh] w-[calc(100%-2rem)] overflow-y-auto bg-card border-border sm:max-w-3xl">
           <DialogHeader>
-            <DialogTitle className="text-xl font-bold text-slate-900">
+            <DialogTitle className="text-xl font-bold text-foreground">
               {editingId ? "Edit Salary Template" : "Create Salary Template"}
             </DialogTitle>
           </DialogHeader>

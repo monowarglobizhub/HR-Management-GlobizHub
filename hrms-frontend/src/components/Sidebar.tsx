@@ -43,6 +43,7 @@ import {
   DoorOpen,
   Building2,
   BadgeCheck,
+  FileBadge,
   KeyRound,
   Goal,
   FileStack,
@@ -364,6 +365,24 @@ export default function Sidebar({
           href: "/workspace/settings/designations",
           icon: BadgeCheck,
           planModuleKey: "designations",
+        },
+        {
+          // v3.51.0 — credentials compliance dashboard (verify/reject workflow)
+          key: "credentials_compliance",
+          name: "Credentials Compliance",
+          href: "/workspace/credentials/compliance-dashboard",
+          icon: ShieldCheck,
+          adminOnly: true,
+          planModuleKey: "employees",
+        },
+        {
+          // v3.51.0 — company credential register with verify/reject actions
+          key: "credentials_register",
+          name: "Credential Register",
+          href: "/workspace/credentials/company",
+          icon: FileBadge,
+          adminOnly: true,
+          planModuleKey: "employees",
         },
         {
           // v3.35.0 — direct Core HR menu items (departments were previously

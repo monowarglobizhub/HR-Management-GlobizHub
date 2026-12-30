@@ -1014,9 +1014,42 @@ export default function OnboardingPage() {
 
               {/* Checklist Progress */}
               <div className="mt-6 space-y-4">
-                <h5 className="font-semibold text-sm text-slate-900 dark:text-white">
-                  Checklist Items ({selectedCase.metrics.completedTasks}/{selectedCase.metrics.totalTasks})
-                </h5>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h5 className="font-semibold text-sm text-foreground">
+                    Checklist Items ({selectedCase.metrics.completedTasks}/{selectedCase.metrics.totalTasks})
+                  </h5>
+                  {templates.length > 0 && (
+                    <select
+                      defaultValue=""
+                      onChange={async (e) => {
+                        const tplId = e.target.value;
+                        if (!tplId) return;
+                        try {
+                          await api.post(
+                            `/onboarding/cases/${selectedCase.id}/assign-template`,
+                            { templateId: tplId },
+                          );
+                          alert("Onboarding template assigned.");
+                          await loadUserDataAndCases();
+                        } catch (err: any) {
+                          alert(
+                            err?.response?.data?.message || "Failed to assign template",
+                          );
+                        } finally {
+                          e.target.value = "";
+                        }
+                      }}
+                      className="h-8 rounded-lg border border-border bg-background px-2 text-xs text-foreground"
+                    >
+                      <option value="">+ Assign checklist template...</option>
+                      {templates.map((tpl) => (
+                        <option key={tpl.id} value={tpl.id}>
+                          {tpl.name}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </div>
                 <div className="space-y-2">
                   {selectedCase.tasks.map((task) => (
                     <div

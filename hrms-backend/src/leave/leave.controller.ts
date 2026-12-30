@@ -22,6 +22,7 @@ import { CreateLeaveDto } from './dto/create-leave.dto';
 import { CreateLeavePolicyDto } from './dto/create-leave-policy.dto';
 import { UpdateLeavePolicyDto } from './dto/update-leave-policy.dto';
 import { UpdateLeaveStatusDto } from './dto/update-leave-status.dto';
+import { RevertLeaveDto } from './dto/revert-leave.dto';
 import { AdjustLeaveBalanceDto } from './dto/adjust-leave-balance.dto';
 import { ImportOpeningBalancesDto } from './dto/import-opening-balances.dto';
 import { LeaveStatus } from '../../generated/prisma/client';
@@ -211,6 +212,24 @@ export class LeaveController {
       req.user.role,
       req.user.sub,
       dto.rejectionReason,
+    );
+  }
+
+  // v3.51.0 — revert an APPROVED leave back to PENDING or REJECTED
+  // (management-only; balance reversal + audit + notifications in service).
+  @Post(':id/revert')
+  async revertLeave(
+    @Request() req,
+    @Param('id') id: string,
+    @Body() dto: RevertLeaveDto,
+  ) {
+    return this.leaveService.revertApprovedLeave(
+      req.user.companyId,
+      id,
+      req.user.sub,
+      req.user.role,
+      dto.targetStatus,
+      dto.reason,
     );
   }
 

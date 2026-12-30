@@ -16,6 +16,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Textarea } from "@/components/ui/textarea";
+import { Input } from "@/components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useToast } from "@/components/ToastProvider";
 import {
@@ -92,6 +93,14 @@ export function ApplicationDetailModal({
   const [isScheduleModalOpen, setIsScheduleModalOpen] = useState(false);
   const [selectedInterviewForScorecard, setSelectedInterviewForScorecard] = useState<any>(null);
   const [isConversionModalOpen, setIsConversionModalOpen] = useState(false);
+
+  // v3.51.0 — Reschedule / Cancel interview state
+  const [rescheduleTarget, setRescheduleTarget] = useState<any>(null);
+  const [rescheduleForm, setRescheduleForm] = useState({
+    scheduledAt: "",
+    durationMinutes: 45,
+    reason: "",
+  });
 
   // Phase 4: Job Offer States
   const [isCreateOfferModalOpen, setIsCreateOfferModalOpen] = useState(false);
@@ -351,6 +360,45 @@ export function ApplicationDetailModal({
     },
   });
 
+  // 6b. v3.51.0 — Reschedule Interview Mutation (POST /recruitment/interviews/:id/reschedule)
+  const rescheduleInterviewMutation = useMutation({
+    mutationFn: async ({ interviewId, payload }: { interviewId: string; payload: any }) => {
+      const res = await api.post(`/recruitment/interviews/${interviewId}/reschedule`,
+        payload,
+        { headers: { Authorization: `Bearer ${getToken()}` } }
+      );
+      return res.data;
+    },
+    onSuccess: () => {
+      toast("Interview rescheduled — the candidate and panel have been notified.", "success");
+      queryClient.invalidateQueries({ queryKey: ["candidateInterviews", application.id] });
+      queryClient.invalidateQueries({ queryKey: ["candidateTimeline", application.id] });
+      setRescheduleTarget(null);
+    },
+    onError: (err: any) => {
+      toast(err.response?.data?.message || "Failed to reschedule interview", "error");
+    },
+  });
+
+  // 6c. v3.51.0 — Cancel Interview Mutation (POST /recruitment/interviews/:id/cancel)
+  const cancelInterviewMutation = useMutation({
+    mutationFn: async ({ interviewId, reason }: { interviewId: string; reason?: string }) => {
+      const res = await api.post(`/recruitment/interviews/${interviewId}/cancel`,
+        { reason },
+        { headers: { Authorization: `Bearer ${getToken()}` } }
+      );
+      return res.data;
+    },
+    onSuccess: () => {
+      toast("Interview cancelled.", "success");
+      queryClient.invalidateQueries({ queryKey: ["candidateInterviews", application.id] });
+      queryClient.invalidateQueries({ queryKey: ["candidateTimeline", application.id] });
+    },
+    onError: (err: any) => {
+      toast(err.response?.data?.message || "Failed to cancel interview", "error");
+    },
+  });
+
   if (!application) return null;
 
   const candidate = application.candidate || {};
@@ -567,7 +615,7 @@ export function ApplicationDetailModal({
 
         {/* 6-Tab Navigation Console */}
         <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-4 pt-2">
-          <TabsList className="bg-muted/60 p-1 border grid grid-cols-6 text-xs">
+          <TabsList className="flex w-full items-center gap-1 overflow-x-auto h-auto bg-muted/60 p-1 border border-border rounded-xl text-xs">
             <TabsTrigger value="overview" className="text-xs font-semibold">
               Overview
             </TabsTrigger>
@@ -903,20 +951,61 @@ export function ApplicationDetailModal({
                         {/* Action buttons */}
                         <div className="flex items-center gap-1.5 shrink-0">
                           {item.status !== "COMPLETED" && item.status !== "CANCELLED" && (
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              className="h-7 text-xs font-semibold text-emerald-600 border-emerald-500/30 hover:bg-emerald-500/10"
-                              onClick={() =>
-                                interviewStatusMutation.mutate({
-                                  interviewId: item.id,
-                                  status: "COMPLETED",
-                                })
-                              }
-                              disabled={interviewStatusMutation.isPending}
-                            >
-                              <CheckCircle2 className="w-3.5 h-3.5 mr-1" /> Mark Completed
-                            </Button>
+                            <>
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                className="h-7 text-xs font-semibold text-emerald-600 border-emerald-500/30 hover:bg-emerald-500/10"
+                                onClick={() =>
+                                  interviewStatusMutation.mutate({
+                                    interviewId: item.id,
+                                    status: "COMPLETED",
+                                  })
+                                }
+                                disabled={interviewStatusMutation.isPending}
+                              >
+                                <CheckCircle2 className="w-3.5 h-3.5 mr-1" /> Mark Completed
+                              </Button>
+                              {/* v3.51.0 — Reschedule (POST /recruitment/interviews/:id/reschedule) */}
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                className="h-7 text-xs font-semibold text-indigo-600 border-indigo-500/30 hover:bg-indigo-500/10"
+                                onClick={() => {
+                                  setRescheduleTarget(item);
+                                  // Pre-fill with the current slot localised for datetime-local
+                                  const pad = (n: number) => String(n).padStart(2, "0");
+                                  const d = new Date(item.scheduledAt);
+                                  const local = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+                                  setRescheduleForm({
+                                    scheduledAt: local,
+                                    durationMinutes: item.durationMinutes || 45,
+                                    reason: "",
+                                  });
+                                }}
+                              >
+                                <Clock className="w-3.5 h-3.5 mr-1" /> Reschedule
+                              </Button>
+                              {/* v3.51.0 — Cancel (POST /recruitment/interviews/:id/cancel) */}
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                className="h-7 text-xs font-semibold text-rose-600 border-rose-500/30 hover:bg-rose-500/10"
+                                onClick={() => {
+                                  const reason = window.prompt(
+                                    "Cancellation reason (shared with the candidate and the panel):"
+                                  );
+                                  if (reason === null) return;
+                                  cancelInterviewMutation.mutate({
+                                    interviewId: item.id,
+                                    reason: reason.trim() || undefined,
+                                  });
+                                }}
+                                disabled={cancelInterviewMutation.isPending}
+                              >
+                                <XCircle className="w-3.5 h-3.5 mr-1" /> Cancel
+                              </Button>
+                            </>
                           )}
 
                           <Button
@@ -1733,6 +1822,78 @@ export function ApplicationDetailModal({
           queryClient.invalidateQueries({ queryKey: ["candidateTimeline", application.id] });
         }}
       />
+
+      {/* Sub-Modal: v3.51.0 — Reschedule Interview */}
+      <Dialog open={!!rescheduleTarget} onOpenChange={(op) => !op && setRescheduleTarget(null)}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-base">
+              <Clock className="w-4 h-4 text-indigo-500" /> Reschedule Interview
+            </DialogTitle>
+            <DialogDescription className="text-xs">
+              {rescheduleTarget?.interviewRound?.name || "Interview"} — pick a new slot. The candidate and panel are notified automatically.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3 py-2 text-xs">
+            <div>
+              <label className="text-xs font-semibold text-slate-700 block mb-1">New date & time</label>
+              <Input
+                type="datetime-local"
+                value={rescheduleForm.scheduledAt}
+                onChange={(e) => setRescheduleForm({ ...rescheduleForm, scheduledAt: e.target.value })}
+              />
+            </div>
+            <div>
+              <label className="text-xs font-semibold text-slate-700 block mb-1">Duration (minutes)</label>
+              <Input
+                type="number"
+                min={10}
+                value={rescheduleForm.durationMinutes}
+                onChange={(e) =>
+                  setRescheduleForm({ ...rescheduleForm, durationMinutes: Math.max(10, parseInt(e.target.value, 10) || 10) })
+                }
+              />
+            </div>
+            <div>
+              <label className="text-xs font-semibold text-slate-700 block mb-1">Reason (optional)</label>
+              <Textarea
+                rows={2}
+                placeholder="e.g. Interviewer unavailable, candidate requested a different slot…"
+                value={rescheduleForm.reason}
+                onChange={(e) => setRescheduleForm({ ...rescheduleForm, reason: e.target.value })}
+              />
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setRescheduleTarget(null)}>Cancel</Button>
+            <Button
+              className="bg-indigo-600 hover:bg-indigo-700 text-white"
+              disabled={
+                !rescheduleForm.scheduledAt ||
+                new Date(rescheduleForm.scheduledAt).toString() === "Invalid Date" ||
+                rescheduleInterviewMutation.isPending
+              }
+              onClick={() =>
+                rescheduleInterviewMutation.mutate({
+                  interviewId: rescheduleTarget.id,
+                  payload: {
+                    scheduledAt: new Date(rescheduleForm.scheduledAt).toISOString(),
+                    durationMinutes: rescheduleForm.durationMinutes,
+                    reason: rescheduleForm.reason.trim() || undefined,
+                  },
+                })
+              }
+            >
+              {rescheduleInterviewMutation.isPending ? (
+                <Loader2 className="w-4 h-4 animate-spin mr-1" />
+              ) : (
+                <CheckCircle2 className="w-4 h-4 mr-1" />
+              )}
+              Confirm New Slot
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       {/* Sub-Modal: Submit Scorecard */}
       {selectedInterviewForScorecard && (

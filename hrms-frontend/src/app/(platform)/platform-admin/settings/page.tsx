@@ -17,7 +17,15 @@ import {
   AlertTriangle,
   RefreshCw,
   HardDrive,
+  Palette,
 } from "lucide-react";
+import {
+  PRIMARY_ACTION_BTN,
+  TAB_BAR_CONTAINER,
+  TAB_ITEM_ACTIVE,
+  TAB_ITEM_BASE,
+  TAB_ITEM_IDLE,
+} from "@/lib/ui-styles";
 import { platformApi } from "@/lib/platform-api";
 import PlatformStorageCard from "./PlatformStorageCard";
 import SidebarBrandingCard from "./SidebarBrandingCard";
@@ -58,6 +66,7 @@ const TABS = [
   { key: "gst", label: "GST & Invoicing", icon: FileText },
   { key: "access", label: "Access & Domains", icon: ShieldCheck },
   { key: "email", label: "Platform Email", icon: Mail },
+  { key: "branding", label: "Branding", icon: Palette },
   { key: "storage", label: "File Storage", icon: HardDrive },
 ] as const;
 
@@ -357,9 +366,10 @@ export default function PlatformSettingsPage() {
             <RefreshCw className="h-4 w-4" />
           </button>
           <button
+            type="button"
             onClick={handleSave}
             disabled={!hasChanges || isSaving}
-            className="flex items-center gap-2 px-4 py-2 text-xs font-semibold bg-primary text-primary-foreground rounded-xl hover:bg-primary/90 disabled:opacity-50"
+            className={PRIMARY_ACTION_BTN}
           >
             {isSaving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
             {isSaving ? "Saving…" : "Save Changes"}
@@ -381,16 +391,13 @@ export default function PlatformSettingsPage() {
       )}
 
       {/* Tabs */}
-      <div className="flex gap-2 border-b border-border overflow-x-auto pb-px">
+      <div className={TAB_BAR_CONTAINER}>
         {TABS.map(({ key, label, icon: Icon }) => (
           <button
             key={key}
+            type="button"
             onClick={() => setActiveTab(key)}
-            className={`flex items-center gap-2 px-4 py-2.5 text-xs font-semibold rounded-t-lg border-b-2 transition-colors whitespace-nowrap ${
-              activeTab === key
-                ? "border-primary text-foreground bg-primary/5"
-                : "border-transparent text-muted-foreground hover:text-foreground"
-            }`}
+            className={`${TAB_ITEM_BASE} gap-1.5 ${activeTab === key ? TAB_ITEM_ACTIVE : TAB_ITEM_IDLE}`}
           >
             <Icon className="h-3.5 w-3.5" />
             {label}
@@ -625,11 +632,10 @@ export default function PlatformSettingsPage() {
       {/* Platform Email tab */}
       {activeTab === "email" && <PlatformEmailCard />}
 
-      {/* v3.29.0 — sidebar branding defaults (rendered on every tab so the
-          super admin always finds it) */}
-      <SidebarBrandingCard />
+      {/* Sidebar branding defaults (dedicated tab) */}
+      {activeTab === "branding" && <SidebarBrandingCard />}
 
-      {/* v3.27.0 — File storage tab (on-server vs external) */}
+      {/* File storage tab (on-server vs external) */}
       {activeTab === "storage" && <PlatformStorageCard />}
 
       {/* Sticky save bar */}

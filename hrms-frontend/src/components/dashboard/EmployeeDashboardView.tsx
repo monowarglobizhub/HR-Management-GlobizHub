@@ -145,8 +145,8 @@ export function EmployeeDashboardView() {
             <div className="flex items-center gap-2 flex-wrap">
               <span className="bg-white/20 text-[11px] px-2.5 py-0.5 rounded-full font-medium">Employee Portal</span>
               {(currentUser as any)?.department?.branch?.name && (
-                <span className="bg-white/20 text-[11px] px-2.5 py-0.5 rounded-full font-medium flex items-center gap-1">
-                  📍 {(currentUser as any).department.branch.name}
+                <span className="bg-white/20 text-[11px] px-2.5 py-0.5 rounded-full font-medium inline-flex items-center gap-1">
+                  {(currentUser as any).department.branch.name}
                 </span>
               )}
               <span className="text-[11px] text-white/80 hidden sm:inline">

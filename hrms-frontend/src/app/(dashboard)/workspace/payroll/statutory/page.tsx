@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { EXPORT_EXCEL_OUTLINE_BTN } from "@/lib/ui-styles";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { payrollApi } from "@/lib/api/payroll";
 import Link from "next/link";
@@ -98,7 +99,33 @@ export default function StatutoryCompliancePage() {
   const [selectedMonth, setSelectedMonth] = useState((currentDate.getMonth() + 1).toString());
   const [selectedYear, setSelectedYear] = useState(currentDate.getFullYear().toString());
   const [selectedEstId, setSelectedEstId] = useState<string>("");
-  const [activeTab, setActiveTab] = useState<"overview" | "challans" | "reports" | "reconciliation" | "establishments" | "rules">("overview");
+  const [activeTab, setActiveTab] = useState<"overview" | "challans" | "reports" | "reconciliation" | "establishments" | "rules" | "uan-ip" | "tds-194j">("overview");
+
+  // v3.51.0 — Statutory Rules Editor state (POST /payroll/statutory/rules upserts
+  // by establishment+category+effectiveFrom, so editing a row = same key + new rate)
+  const [ruleModalOpen, setRuleModalOpen] = useState(false);
+  const [ruleForm, setRuleForm] = useState({
+    category: "EPF",
+    ratePercent: "12",
+    effectiveFrom: new Date().toISOString().split("T")[0],
+    effectiveTo: "",
+  });
+  const [editingRuleId, setEditingRuleId] = useState<string | null>(null);
+
+  // v3.51.0 — UAN / ESIC IP profile mapping state (per-row editable inputs)
+  const [uanDrafts, setUanDrafts] = useState<Record<string, { epfoUan: string; esicIpNumber: string }>>({});
+  const [uanSearch, setUanSearch] = useState("");
+
+  // v3.51.0 — Section 194J / Form 16A state
+  const currentFY = (() => {
+    const now = new Date();
+    const startYear = now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1;
+    return `${startYear}-${startYear + 1}`;
+  })();
+  const [fy16a, setFy16a] = useState(currentFY);
+  const [qtr16a, setQtr16a] = useState("1");
+  const [consultant16a, setConsultant16a] = useState("");
+  const [form16aData, setForm16aData] = useState<any>(null);
 
   // Modals state
   const [isEstModalOpen, setIsEstModalOpen] = useState(false);
@@ -184,10 +211,27 @@ export default function StatutoryCompliancePage() {
   });
 
   // 3. Fetch Rules
-  const { data: rules } = useQuery({
+  const { data: rules, isLoading: isRulesLoading } = useQuery({
     queryKey: ["statutoryRules", selectedEstId],
     queryFn: () => (selectedEstId ? payrollApi.listRules(selectedEstId) : []),
     enabled: !!selectedEstId,
+  });
+
+  // v3.51.0 — Fetch employee statutory profiles (UAN / ESIC IP mapping)
+  const { data: statProfiles, isLoading: isProfilesLoading } = useQuery({
+    queryKey: ["statutoryEmployeeProfiles", selectedEstId],
+    queryFn: () =>
+      selectedEstId ? payrollApi.listEmployeeProfiles(selectedEstId) : [],
+    enabled: !!selectedEstId,
+  });
+
+  // v3.51.0 — Section 194J consultant payouts for the selected wage month
+  const { data: payouts194j, isLoading: isPayoutsLoading } = useQuery({
+    queryKey: ["consultantPayouts194j", selectedMonth, selectedYear],
+    queryFn: () =>
+      payrollApi.getConsultantPayouts(Number(selectedMonth), Number(selectedYear)),
+    enabled: activeTab === "tds-194j",
+    retry: false,
   });
 
   // 4. Fetch Reconciliations
@@ -245,6 +289,30 @@ export default function StatutoryCompliancePage() {
     },
     onError: (err: any) =>
       alert(err.response?.data?.message || "Failed to delete establishment"),
+  });
+
+  // v3.51.0 — Statutory rule upsert (create + edit; keyed by establishment/category/effectiveFrom)
+  const upsertRuleMutation = useMutation({
+    mutationFn: (data: any) => payrollApi.upsertRule(data),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["statutoryRules", selectedEstId] });
+      setRuleModalOpen(false);
+      setEditingRuleId(null);
+      alert("Statutory rule saved. New calculations will use it from the effective date.");
+    },
+    onError: (err: any) =>
+      alert(err.response?.data?.message || "Failed to save statutory rule"),
+  });
+
+  // v3.51.0 — UAN / ESIC IP profile upsert
+  const upsertProfileMutation = useMutation({
+    mutationFn: (data: any) => payrollApi.upsertEmployeeProfile(data),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["statutoryEmployeeProfiles", selectedEstId] });
+      alert("Employee statutory profile saved.");
+    },
+    onError: (err: any) =>
+      alert(err.response?.data?.message || "Failed to save statutory profile"),
   });
 
   const calculateMutation = useMutation({
@@ -627,32 +695,41 @@ export default function StatutoryCompliancePage() {
             );
           })()}
 
-      {/* ESTABLISHMENT SELECTOR & TABS */}
-      <div className="flex flex-col justify-between items-stretch gap-3 border-b border-slate-200 pb-4 lg:flex-row lg:items-center">
-        <div className="flex flex-wrap items-center gap-2">
-          <Building2 className="w-4 h-4 text-slate-500" />
-          <span className="text-sm font-bold text-slate-800">Establishment:</span>
-          <Select value={selectedEstId} onValueChange={(val) => setSelectedEstId(val || "")}>
-            <SelectTrigger className="w-[220px] sm:w-[240px]">
-              <SelectValue placeholder="Select Establishment" />
-            </SelectTrigger>
-            <SelectContent>
-              {establishments?.map((est: any) => (
-                <SelectItem key={est.id} value={est.id}>
-                  {est.name} ({est.epfoEstablishmentCode || "No EPFO Code"})
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-          <Button variant="outline" size="sm" onClick={() => setIsEstModalOpen(true)}>
-            <Plus className="w-4 h-4 mr-1" /> New
-          </Button>
-          {/* PERIOD SELECTOR — lives in the toolbar next to the establishment
-              picker (was a floating pill orphaned at the hero's bottom-right) */}
-          <div className="lg:ml-3 flex items-center gap-1.5 rounded-xl border border-slate-200 bg-card px-2 py-1.5">
-            <CalendarIcon className="h-4 w-4 text-slate-400" />
+      {/* ESTABLISHMENT SELECTOR & TABS — clean 2-row unified layout (zero wrapping/clipping) */}
+      <div className="space-y-3 border-b border-border pb-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-muted-foreground">
+              <Building2 className="h-4 w-4 text-primary shrink-0" />
+              <span>Establishment</span>
+            </div>
+            <Select value={selectedEstId} onValueChange={(val) => setSelectedEstId(val || "")}>
+              <SelectTrigger className="h-9 min-w-[230px] max-w-[300px] whitespace-nowrap rounded-lg border-border bg-card text-xs font-medium">
+                <SelectValue placeholder="Select Establishment" />
+              </SelectTrigger>
+              <SelectContent>
+                {establishments?.map((est: any) => (
+                  <SelectItem key={est.id} value={est.id}>
+                    {est.name} ({est.epfoEstablishmentCode || "No EPFO Code"})
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setIsEstModalOpen(true)}
+              className="h-9 whitespace-nowrap rounded-lg text-xs font-semibold"
+              title="Add a new PF/ESIC establishment"
+            >
+              <Plus className="mr-1 h-3.5 w-3.5" /> New
+            </Button>
+          </div>
+
+          <div className="flex h-9 items-center gap-1.5 rounded-lg border border-border bg-card px-2.5">
+            <CalendarIcon className="h-4 w-4 shrink-0 text-muted-foreground" />
             <Select value={selectedMonth} onValueChange={(val) => setSelectedMonth(val || "")}>
-              <SelectTrigger className="w-[135px] border-none shadow-none focus:ring-0">
+              <SelectTrigger className="h-7 w-[125px] border-none bg-transparent text-xs font-medium shadow-none focus:ring-0">
                 <SelectValue placeholder="Month" />
               </SelectTrigger>
               <SelectContent>
@@ -666,44 +743,47 @@ export default function StatutoryCompliancePage() {
                 ))}
               </SelectContent>
             </Select>
-            <div className="h-5 w-px bg-slate-200" />
+            <div className="h-4 w-px bg-border" />
             <Select value={selectedYear} onValueChange={(val) => setSelectedYear(val || "")}>
-              <SelectTrigger className="w-[85px] border-none shadow-none focus:ring-0">
+              <SelectTrigger className="h-7 w-[78px] border-none bg-transparent text-xs font-medium shadow-none focus:ring-0">
                 <SelectValue placeholder="Year" />
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="2024">2024</SelectItem>
                 <SelectItem value="2025">2025</SelectItem>
                 <SelectItem value="2026">2026</SelectItem>
+                <SelectItem value="2027">2027</SelectItem>
               </SelectContent>
             </Select>
           </div>
         </div>
 
-        {/* TAB BUTTONS — active tab white-on-rounded; horizontal scroll on mobile */}
-        <div className="w-full overflow-x-auto lg:min-w-0 lg:flex-1">
-          <div className="flex min-w-max items-center gap-1 rounded-2xl bg-slate-100 p-1.5 lg:w-full lg:min-w-0">
-            {(
-              [
-                { key: "overview", label: "Returns & Submissions" },
-                { key: "challans", label: "Challans & Calc" },
-                { key: "reports", label: "Reports" },
-                { key: "establishments", label: `Establishments (${establishments?.length || 0})` },
-                { key: "rules", label: "Rates & Rules" },
-                { key: "reconciliation", label: "Reconciliation & Audit" },
-              ] as const
-            ).map((tab) => (
-              <button
-                key={tab.key}
-                onClick={() => setActiveTab(tab.key)}
-                className={`whitespace-normal rounded-xl px-3.5 py-2 text-xs font-semibold leading-tight transition sm:text-sm ${
-                  activeTab === tab.key ? "bg-white text-slate-900 shadow-sm" : "text-slate-600 hover:text-slate-900"
-                }`}
-              >
-                {tab.label}
-              </button>
-            ))}
-          </div>
+        {/* Full-width single-line tab bar — scrolls smoothly on small screens, zero clipping */}
+        <div className="flex w-full items-center gap-1 overflow-x-auto rounded-xl border border-border bg-muted/60 p-1">
+          {(
+            [
+              { key: "overview", label: "Returns & Submissions" },
+              { key: "challans", label: "Challans & Calc" },
+              { key: "reports", label: "Reports" },
+              { key: "establishments", label: `Establishments (${establishments?.length || 0})` },
+              { key: "rules", label: "Rates & Rules" },
+              { key: "uan-ip", label: "UAN / IP Profiles" },
+              { key: "tds-194j", label: "194J / Form 16A" },
+              { key: "reconciliation", label: "Reconciliation & Audit" },
+            ] as const
+          ).map((tab) => (
+            <button
+              key={tab.key}
+              onClick={() => setActiveTab(tab.key)}
+              className={`inline-flex h-9 shrink-0 items-center justify-center whitespace-nowrap rounded-lg px-3.5 text-xs font-semibold transition-all cursor-pointer ${
+                activeTab === tab.key
+                  ? "bg-card text-foreground shadow-sm ring-1 ring-border/60"
+                  : "text-muted-foreground hover:bg-background/60 hover:text-foreground"
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
         </div>
       </div>
 
@@ -1098,10 +1178,9 @@ export default function StatutoryCompliancePage() {
                       <Badge className="bg-white text-indigo-800 border-indigo-200 border">
                         <Clock className="w-3 h-3 mr-1" /> Due {pf?.dueDate ? new Date(pf.dueDate).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" }) : "—"}
                       </Badge>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        className="bg-white text-indigo-700 border-indigo-200 hover:bg-indigo-50"
+                      <button
+                        type="button"
+                        className={EXPORT_EXCEL_OUTLINE_BTN}
                         onClick={() =>
                           downloadCsv(`EPFO_challan_${selectedMonth}_${selectedYear}.csv`, [
                             ["EPFO Challan (A/c-wise breakup)", pf?.establishmentName || ""],
@@ -1116,8 +1195,8 @@ export default function StatutoryCompliancePage() {
                           ])
                         }
                       >
-                        <Download className="w-3.5 h-3.5 mr-1" /> CSV
-                      </Button>
+                        <FileSpreadsheet className="w-3.5 h-3.5" /> CSV
+                      </button>
                       <Button
                         size="sm"
                         variant="outline"
@@ -1182,10 +1261,9 @@ export default function StatutoryCompliancePage() {
                       <Badge className="bg-white text-emerald-800 border border-emerald-200">
                         <Clock className="w-3 h-3 mr-1" /> Due {esic?.dueDate ? new Date(esic.dueDate).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" }) : "—"}
                       </Badge>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        className="bg-white text-emerald-700 border-emerald-200 hover:bg-emerald-50"
+                      <button
+                        type="button"
+                        className={EXPORT_EXCEL_OUTLINE_BTN}
                         onClick={() =>
                           downloadCsv(`ESIC_challan_${selectedMonth}_${selectedYear}.csv`, [
                             ["ESIC Challan (contribution summary)", esic?.establishmentName || ""],
@@ -1201,8 +1279,8 @@ export default function StatutoryCompliancePage() {
                           ])
                         }
                       >
-                        <Download className="w-3.5 h-3.5 mr-1" /> CSV
-                      </Button>
+                        <FileSpreadsheet className="w-3.5 h-3.5" /> CSV
+                      </button>
                     </div>
                   </CardHeader>
                   <CardContent className="p-0">
@@ -1244,10 +1322,9 @@ export default function StatutoryCompliancePage() {
                       </p>
                     </div>
                     <div className="flex items-center gap-2">
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        className="text-indigo-700 border-indigo-200 hover:bg-indigo-50"
+                      <button
+                        type="button"
+                        className={EXPORT_EXCEL_OUTLINE_BTN}
                         onClick={() =>
                           downloadCsv(`PF_calculation_details_${selectedMonth}_${selectedYear}.csv`, [
                             ["Emp Code", "Name", "UAN", "Gross ₹", "Basic ₹", "EPF Wage ₹", "EPS Wage ₹", "EDLI Wage ₹", "EE 12% ₹", "EPS 8.33% ₹", "ER Diff ₹", "EDLI ₹", "Notes"],
@@ -1260,12 +1337,11 @@ export default function StatutoryCompliancePage() {
                           ])
                         }
                       >
-                        <Download className="w-3.5 h-3.5 mr-1" /> PF CSV
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        className="text-emerald-700 border-emerald-200 hover:bg-emerald-50"
+                        <FileSpreadsheet className="w-3.5 h-3.5" /> PF CSV
+                      </button>
+                      <button
+                        type="button"
+                        className={EXPORT_EXCEL_OUTLINE_BTN}
                         onClick={() =>
                           downloadCsv(`ESIC_calculation_details_${selectedMonth}_${selectedYear}.csv`, [
                             ["Emp Code", "Name", "IP Number", "Gross ₹", "ESIC Wage ₹", "EE 0.75% ₹", "ER 3.25% ₹", "Included", "Notes"],
@@ -1276,8 +1352,8 @@ export default function StatutoryCompliancePage() {
                           ])
                         }
                       >
-                        <Download className="w-3.5 h-3.5 mr-1" /> ESIC CSV
-                      </Button>
+                        <FileSpreadsheet className="w-3.5 h-3.5" /> ESIC CSV
+                      </button>
                     </div>
                   </CardHeader>
                   <CardContent className="p-0 space-y-6">
@@ -1620,16 +1696,105 @@ export default function StatutoryCompliancePage() {
         </Card>
       )}
 
-      {/* TAB 3: STATUTORY RATES & RULES */}
+      {/* TAB 3: STATUTORY RATES & RULES — v3.51.0 EDITOR */}
       {activeTab === "rules" && (
         <div className="space-y-6">
+          {/* EDITOR — establishment-driven, upsert-backed */}
+          <Card className="rounded-xl border border-slate-200 overflow-hidden shadow-sm">
+            <CardHeader className="bg-white border-b border-slate-100 py-4 px-6 flex flex-row items-center justify-between">
+              <div>
+                <CardTitle className="text-base font-semibold text-slate-800">
+                  Statutory Rules Editor — {establishments?.find((e: any) => e.id === selectedEstId)?.name || "Select an establishment"}
+                </CardTitle>
+                <p className="text-xs text-slate-500">
+                  Rates are stored per establishment with effective dates. When an official government notification changes a rate, add the new effective-dated row — the engine always uses the rule valid for the wage period.
+                </p>
+              </div>
+              <Button
+                size="sm"
+                className="bg-indigo-600 hover:bg-indigo-700 text-white text-xs h-9"
+                disabled={!selectedEstId}
+                onClick={() => {
+                  setEditingRuleId(null);
+                  setRuleForm({
+                    category: "EPF",
+                    ratePercent: "12",
+                    effectiveFrom: new Date().toISOString().split("T")[0],
+                    effectiveTo: "",
+                  });
+                  setRuleModalOpen(true);
+                }}
+              >
+                <Plus className="w-3.5 h-3.5 mr-1" /> Add Rule
+              </Button>
+            </CardHeader>
+            <CardContent className="p-0">
+              {!selectedEstId ? (
+                <div className="p-8 text-center text-xs text-slate-500">
+                  Pick an establishment above to view and edit its statutory rules.
+                </div>
+              ) : isRulesLoading ? (
+                <div className="p-8 text-center text-indigo-500">
+                  <Loader2 className="w-6 h-6 animate-spin mx-auto" />
+                </div>
+              ) : !rules || rules.length === 0 ? (
+                <div className="p-8 text-center text-xs text-slate-500">
+                  No custom rules yet for this establishment — the engine falls back to the statutory defaults below. Add a rule to override a rate.
+                </div>
+              ) : (
+                <Table>
+                  <TableHeader className="bg-slate-50 text-xs">
+                    <TableRow>
+                      <TableHead>Category</TableHead>
+                      <TableHead>Rate</TableHead>
+                      <TableHead>Effective From</TableHead>
+                      <TableHead>Effective To</TableHead>
+                      <TableHead className="text-right">Actions</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody className="text-xs">
+                    {(rules as any[]).slice().sort((a: any, b: any) => a.category.localeCompare(b.category) || new Date(b.effectiveFrom).getTime() - new Date(a.effectiveFrom).getTime()).map((r: any) => (
+                      <TableRow key={r.id}>
+                        <TableCell className="font-semibold text-slate-900">{r.category}</TableCell>
+                        <TableCell className="font-mono">{(Number(r.rate) * 100).toFixed(2)}%</TableCell>
+                        <TableCell>{new Date(r.effectiveFrom).toLocaleDateString("en-IN")}</TableCell>
+                        <TableCell>{r.effectiveTo ? new Date(r.effectiveTo).toLocaleDateString("en-IN") : <span className="text-slate-400">Open-ended</span>}</TableCell>
+                        <TableCell className="text-right">
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            className="h-7"
+                            title="Load into the editor and save a new effective-dated revision"
+                            onClick={() => {
+                              setEditingRuleId(r.id);
+                              setRuleForm({
+                                category: r.category,
+                                ratePercent: String(Number(r.rate) * 100),
+                                effectiveFrom: new Date(r.effectiveFrom).toISOString().split("T")[0],
+                                effectiveTo: r.effectiveTo ? new Date(r.effectiveTo).toISOString().split("T")[0] : "",
+                              });
+                              setRuleModalOpen(true);
+                            }}
+                          >
+                            Edit
+                          </Button>
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              )}
+            </CardContent>
+          </Card>
+
+          {/* REFERENCE — statutory defaults */}
           <Card className="rounded-xl border border-slate-200 overflow-hidden shadow-sm">
             <CardHeader className="bg-white border-b border-slate-100 py-4 px-6">
               <CardTitle className="text-base font-semibold text-slate-800">
-                Applicable Statutory Rates (Indian Labour Standards)
+                Statutory Default Rates (Indian Labour Standards)
               </CardTitle>
               <p className="text-xs text-slate-500">
-                Rates stored with effective dates. Can be overridden per establishment when official government notifications change.
+                Reference values used when an establishment has no overriding rule for the wage period.
               </p>
             </CardHeader>
             <CardContent className="p-6">
@@ -1670,6 +1835,497 @@ export default function StatutoryCompliancePage() {
                   <p className="text-xs text-slate-500 mt-1">Applied on Gross wages of eligible employees</p>
                 </div>
               </div>
+            </CardContent>
+          </Card>
+
+          {/* v3.51.0 — RULE ADD/EDIT MODAL */}
+          <Dialog open={ruleModalOpen} onOpenChange={setRuleModalOpen}>
+            <DialogContent className="sm:max-w-md">
+              <DialogHeader>
+                <DialogTitle className="text-base">
+                  {editingRuleId ? "Revise Statutory Rule" : "Add Statutory Rule"}
+                </DialogTitle>
+              </DialogHeader>
+              <div className="space-y-3 py-2 text-xs">
+                <div>
+                  <label className="text-xs font-semibold text-slate-700 block mb-1">Category</label>
+                  <select
+                    className="h-9 w-full rounded-md border border-slate-300 bg-white px-2 text-sm"
+                    value={ruleForm.category}
+                    onChange={(e) => setRuleForm({ ...ruleForm, category: e.target.value })}
+                  >
+                    {["EPF", "EPS", "EDLI", "EPF_ADMIN", "ESI_EE", "ESI_ER", "PT", "LWF", "OTHER"].map((c) => (
+                      <option key={c} value={c}>{c}</option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="text-xs font-semibold text-slate-700 block mb-1">Rate (%) — e.g. 12 or 8.33</label>
+                  <Input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    max="100"
+                    value={ruleForm.ratePercent}
+                    onChange={(e) => setRuleForm({ ...ruleForm, ratePercent: e.target.value })}
+                  />
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="text-xs font-semibold text-slate-700 block mb-1">Effective From</label>
+                    <Input
+                      type="date"
+                      value={ruleForm.effectiveFrom}
+                      onChange={(e) => setRuleForm({ ...ruleForm, effectiveFrom: e.target.value })}
+                    />
+                  </div>
+                  <div>
+                    <label className="text-xs font-semibold text-slate-700 block mb-1">Effective To (optional)</label>
+                    <Input
+                      type="date"
+                      value={ruleForm.effectiveTo}
+                      onChange={(e) => setRuleForm({ ...ruleForm, effectiveTo: e.target.value })}
+                    />
+                  </div>
+                </div>
+                <p className="text-[11px] text-slate-500">
+                  Saving with the same category + effective-from updates that row; a new effective-from creates a new dated revision (old history is preserved for audits).
+                </p>
+              </div>
+              <DialogFooter>
+                <Button variant="outline" onClick={() => setRuleModalOpen(false)}>Cancel</Button>
+                <Button
+                  className="bg-indigo-600 hover:bg-indigo-700 text-white"
+                  disabled={
+                    upsertRuleMutation.isPending ||
+                    !ruleForm.ratePercent ||
+                    !ruleForm.effectiveFrom ||
+                    Number(ruleForm.ratePercent) < 0 ||
+                    Number(ruleForm.ratePercent) > 100
+                  }
+                  onClick={() =>
+                    upsertRuleMutation.mutate({
+                      establishmentId: selectedEstId,
+                      category: ruleForm.category,
+                      rate: Number(ruleForm.ratePercent) / 100,
+                      effectiveFrom: new Date(ruleForm.effectiveFrom).toISOString(),
+                      effectiveTo: ruleForm.effectiveTo
+                        ? new Date(ruleForm.effectiveTo).toISOString()
+                        : undefined,
+                    })
+                  }
+                >
+                  {upsertRuleMutation.isPending ? <Loader2 className="w-4 h-4 animate-spin mr-1" /> : <CheckCircle2 className="w-4 h-4 mr-1" />}
+                  Save Rule
+                </Button>
+              </DialogFooter>
+            </DialogContent>
+          </Dialog>
+        </div>
+      )}
+
+      {/* TAB: UAN / IP PROFILE MAPPING (v3.51.0) */}
+      {activeTab === "uan-ip" && (
+        <div className="space-y-6">
+          <Card className="rounded-xl border border-slate-200 overflow-hidden shadow-sm">
+            <CardHeader className="bg-white border-b border-slate-100 py-4 px-6 flex flex-row items-center justify-between gap-3">
+              <div>
+                <CardTitle className="text-base font-semibold text-slate-800">
+                  Employee UAN / ESIC IP Profile Mapping — {establishments?.find((e: any) => e.id === selectedEstId)?.name || "Select an establishment"}
+                </CardTitle>
+                <p className="text-xs text-slate-500">
+                  Map each covered employee's EPFO Universal Account Number (UAN) and ESIC Insurance Number (IP). These identifiers flow into ECR / ESIC returns and challans.
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <Input
+                  placeholder="Search employee / code…"
+                  value={uanSearch}
+                  onChange={(e) => setUanSearch(e.target.value)}
+                  className="h-9 w-48 text-xs"
+                />
+              </div>
+            </CardHeader>
+            <CardContent className="p-0">
+              {!selectedEstId ? (
+                <div className="p-8 text-center text-xs text-slate-500">
+                  Pick an establishment above to manage its employee UAN / IP profiles.
+                </div>
+              ) : isProfilesLoading ? (
+                <div className="p-8 text-center text-indigo-500">
+                  <Loader2 className="w-6 h-6 animate-spin mx-auto" />
+                </div>
+              ) : !statProfiles || (statProfiles as any[]).length === 0 ? (
+                <div className="p-8 text-center text-xs text-slate-500">
+                  No statutory employee profiles recorded for this establishment yet. Employees appear here after their first covered wage month, or add them from the employee's payroll page.
+                </div>
+              ) : (
+                <Table>
+                  <TableHeader className="bg-slate-50 text-xs">
+                    <TableRow>
+                      <TableHead>Employee</TableHead>
+                      <TableHead>EPFO UAN</TableHead>
+                      <TableHead>ESIC IP Number</TableHead>
+                      <TableHead>Effective From</TableHead>
+                      <TableHead className="text-right">Actions</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody className="text-xs">
+                    {(statProfiles as any[])
+                      .filter((p: any) => {
+                        const q = uanSearch.trim().toLowerCase();
+                        if (!q) return true;
+                        const emp = p.employee || {};
+                        return `${emp.firstName || ""} ${emp.lastName || ""} ${emp.employeeCode || ""}`.toLowerCase().includes(q);
+                      })
+                      .map((p: any) => {
+                        const draft =
+                          uanDrafts[p.id] ?? {
+                            epfoUan: p.epfoUan || "",
+                            esicIpNumber: p.esicIpNumber || "",
+                          };
+                        const dirty =
+                          draft.epfoUan !== (p.epfoUan || "") ||
+                          draft.esicIpNumber !== (p.esicIpNumber || "");
+                        return (
+                          <TableRow key={p.id}>
+                            <TableCell>
+                              <span className="font-semibold text-slate-900">
+                                {p.employee?.firstName} {p.employee?.lastName}
+                              </span>
+                              <span className="block text-[11px] text-slate-500">
+                                {p.employee?.employeeCode || ""}
+                              </span>
+                            </TableCell>
+                            <TableCell>
+                              <Input
+                                className="h-8 w-40 text-xs font-mono"
+                                placeholder="12-digit UAN"
+                                maxLength={12}
+                                value={draft.epfoUan}
+                                onChange={(e) =>
+                                  setUanDrafts({ ...uanDrafts, [p.id]: { ...draft, epfoUan: e.target.value.replace(/\D/g, "") } })
+                                }
+                              />
+                            </TableCell>
+                            <TableCell>
+                              <Input
+                                className="h-8 w-40 text-xs font-mono"
+                                placeholder="ESIC IP number"
+                                value={draft.esicIpNumber}
+                                onChange={(e) =>
+                                  setUanDrafts({ ...uanDrafts, [p.id]: { ...draft, esicIpNumber: e.target.value } })
+                                }
+                              />
+                            </TableCell>
+                            <TableCell className="text-slate-600">
+                              {p.effectiveFrom ? new Date(p.effectiveFrom).toLocaleDateString("en-IN") : "—"}
+                            </TableCell>
+                            <TableCell className="text-right">
+                              <Button
+                                size="sm"
+                                className={`h-8 text-xs text-white ${dirty ? "bg-indigo-600 hover:bg-indigo-700" : "bg-slate-300"}`}
+                                disabled={!dirty || upsertProfileMutation.isPending}
+                                onClick={() =>
+                                  upsertProfileMutation.mutate({
+                                    employeeId: p.employeeId,
+                                    establishmentId: selectedEstId,
+                                    epfoUan: draft.epfoUan || undefined,
+                                    esicIpNumber: draft.esicIpNumber || undefined,
+                                    effectiveFrom: p.effectiveFrom
+                                      ? new Date(p.effectiveFrom).toISOString()
+                                      : undefined,
+                                  })
+                                }
+                              >
+                                {upsertProfileMutation.isPending ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin mr-1" />
+                                ) : (
+                                  <CheckCircle2 className="w-3.5 h-3.5 mr-1" />
+                                )}
+                                Save
+                              </Button>
+                            </TableCell>
+                          </TableRow>
+                        );
+                      })}
+                  </TableBody>
+                </Table>
+              )}
+            </CardContent>
+          </Card>
+        </div>
+      )}
+
+      {/* TAB: SECTION 194J TDS & FORM 16A (v3.51.0) */}
+      {activeTab === "tds-194j" && (
+        <div className="space-y-6">
+          <Card className="rounded-xl border border-slate-200 overflow-hidden shadow-sm">
+            <CardHeader className="bg-white border-b border-slate-100 py-4 px-6">
+              <CardTitle className="text-base font-semibold text-slate-800">
+                Section 194J — Professional / Technical Fees ({MONTH_LABELS[Number(selectedMonth) - 1] || selectedMonth} {selectedYear})
+              </CardTitle>
+              <p className="text-xs text-slate-500">
+                Consultant & professional-fee payouts with TDS deducted under Section 194J (10%). Generate a quarterly Form 16A certificate for any consultant below.
+              </p>
+            </CardHeader>
+            <CardContent className="p-0">
+              {isPayoutsLoading ? (
+                <div className="p-8 text-center text-indigo-500">
+                  <Loader2 className="w-6 h-6 animate-spin mx-auto" />
+                </div>
+              ) : !payouts194j || (payouts194j as any).records?.length === 0 ? (
+                <div className="p-8 text-center text-xs text-slate-500">
+                  No 194J consultant payouts recorded for this month. Consultants appear here after their payroll record is processed with TDS section 194J / worker type CONSULTANT.
+                </div>
+              ) : (
+                <>
+                  {/* Summary strip */}
+                  <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 p-4 border-b border-slate-100">
+                    <div className="p-3 rounded-lg bg-indigo-50/60 border border-indigo-100">
+                      <p className="text-[10px] font-semibold text-indigo-700 uppercase">Consultants</p>
+                      <p className="text-xl font-bold text-indigo-950 tabular-nums">{(payouts194j as any).totalConsultants}</p>
+                    </div>
+                    <div className="p-3 rounded-lg bg-slate-50 border border-slate-100">
+                      <p className="text-[10px] font-semibold text-slate-600 uppercase">Gross Professional Fees</p>
+                      <p className="text-xl font-bold text-slate-900 tabular-nums">₹{(payouts194j as any).totalGrossProfessionalFees?.toLocaleString("en-IN")}</p>
+                    </div>
+                    <div className="p-3 rounded-lg bg-rose-50/60 border border-rose-100">
+                      <p className="text-[10px] font-semibold text-rose-700 uppercase">TDS 194J Deducted</p>
+                      <p className="text-xl font-bold text-rose-900 tabular-nums">₹{(payouts194j as any).totalTds194jDeducted?.toLocaleString("en-IN")}</p>
+                    </div>
+                    <div className="p-3 rounded-lg bg-emerald-50/60 border border-emerald-100">
+                      <p className="text-[10px] font-semibold text-emerald-700 uppercase">Net Payout</p>
+                      <p className="text-xl font-bold text-emerald-900 tabular-nums">₹{(payouts194j as any).totalNetPayout?.toLocaleString("en-IN")}</p>
+                    </div>
+                  </div>
+                  <Table>
+                    <TableHeader className="bg-slate-50 text-xs">
+                      <TableRow>
+                        <TableHead>Consultant</TableHead>
+                        <TableHead>PAN</TableHead>
+                        <TableHead className="text-right">Professional Fees</TableHead>
+                        <TableHead className="text-right">TDS Deducted</TableHead>
+                        <TableHead className="text-right">Net Paid</TableHead>
+                        <TableHead>Status</TableHead>
+                        <TableHead className="text-right">Form 16A</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody className="text-xs">
+                      {(payouts194j as any).records.map((r: any) => (
+                        <TableRow key={r.id}>
+                          <TableCell>
+                            <span className="font-semibold text-slate-900">
+                              {r.employee?.firstName} {r.employee?.lastName}
+                            </span>
+                            <span className="block text-[11px] text-slate-500">
+                              {r.employee?.employeeCode || ""}
+                              {r.employee?.designation?.name ? ` · ${r.employee.designation.name}` : ""}
+                            </span>
+                          </TableCell>
+                          <TableCell className="font-mono">{r.employee?.panNumber || <span className="text-rose-600">No PAN</span>}</TableCell>
+                          <TableCell className="text-right tabular-nums">
+                            ₹{(Number(r.professionalFees) || Number(r.basicPay) + Number(r.allowances))?.toLocaleString("en-IN")}
+                          </TableCell>
+                          <TableCell className="text-right tabular-nums text-rose-700">
+                            ₹{Number(r.tdsDeduction || 0)?.toLocaleString("en-IN")}
+                          </TableCell>
+                          <TableCell className="text-right tabular-nums font-semibold">
+                            ₹{Number(r.netSalary || 0)?.toLocaleString("en-IN")}
+                          </TableCell>
+                          <TableCell>{r.status}</TableCell>
+                          <TableCell className="text-right">
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              className="h-7 text-[11px]"
+                              onClick={() => {
+                                setConsultant16a(r.employeeId);
+                                setForm16aData(null);
+                                const el = document.getElementById("form16a-panel");
+                                el?.scrollIntoView({ behavior: "smooth", block: "center" });
+                              }}
+                            >
+                              Select
+                            </Button>
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                </>
+              )}
+            </CardContent>
+          </Card>
+
+          {/* FORM 16A GENERATOR */}
+          <Card id="form16a-panel" className="rounded-xl border border-slate-200 overflow-hidden shadow-sm">
+            <CardHeader className="bg-white border-b border-slate-100 py-4 px-6">
+              <CardTitle className="text-base font-semibold text-slate-800">
+                Generate Form 16A (TDS Certificate — Section 194J)
+              </CardTitle>
+              <p className="text-xs text-slate-500">
+                Quarterly TDS certificate for a consultant. Pick the consultant, financial year and quarter — the certificate aggregates all covered wage months in that quarter.
+              </p>
+            </CardHeader>
+            <CardContent className="p-6 space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                <div>
+                  <label className="text-xs font-semibold text-slate-700 block mb-1">Consultant</label>
+                  <select
+                    className="h-9 w-full rounded-md border border-slate-300 bg-white px-2 text-sm"
+                    value={consultant16a}
+                    onChange={(e) => setConsultant16a(e.target.value)}
+                  >
+                    <option value="">Select consultant…</option>
+                    {((payouts194j as any)?.records || []).map((r: any) => (
+                      <option key={r.employeeId} value={r.employeeId}>
+                        {r.employee?.firstName} {r.employee?.lastName} ({r.employee?.employeeCode || "—"})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="text-xs font-semibold text-slate-700 block mb-1">Financial Year</label>
+                  <select
+                    className="h-9 w-full rounded-md border border-slate-300 bg-white px-2 text-sm"
+                    value={fy16a}
+                    onChange={(e) => setFy16a(e.target.value)}
+                  >
+                    {[0, 1, 2].map((back) => {
+                      const y = new Date().getFullYear() - back;
+                      const s = new Date().getMonth() >= 3 ? y : y - 1;
+                      const fy = `${s}-${s + 1}`;
+                      return <option key={fy} value={fy}>{fy}</option>;
+                    })}
+                  </select>
+                </div>
+                <div>
+                  <label className="text-xs font-semibold text-slate-700 block mb-1">Quarter</label>
+                  <select
+                    className="h-9 w-full rounded-md border border-slate-300 bg-white px-2 text-sm"
+                    value={qtr16a}
+                    onChange={(e) => setQtr16a(e.target.value)}
+                  >
+                    <option value="1">Q1 (Apr–Jun)</option>
+                    <option value="2">Q2 (Jul–Sep)</option>
+                    <option value="3">Q3 (Oct–Dec)</option>
+                    <option value="4">Q4 (Jan–Mar)</option>
+                  </select>
+                </div>
+                <div className="flex items-end">
+                  <Button
+                    className="w-full bg-indigo-600 hover:bg-indigo-700 text-white"
+                    disabled={!consultant16a}
+                    onClick={async () => {
+                      try {
+                        const data = await payrollApi.generateForm16A(
+                          consultant16a,
+                          fy16a,
+                          Number(qtr16a),
+                        );
+                        setForm16aData(data);
+                      } catch (err: any) {
+                        alert(err?.response?.data?.message || "Form 16A generation failed");
+                      }
+                    }}
+                  >
+                    <FileText className="w-4 h-4 mr-1.5" /> Generate Form 16A
+                  </Button>
+                </div>
+              </div>
+
+              {form16aData && (
+                <div className="rounded-lg border border-slate-200 overflow-hidden">
+                  <div className="p-4 bg-slate-50 border-b border-slate-100 flex items-center justify-between">
+                    <div>
+                      <p className="text-sm font-bold text-slate-900">{form16aData.certificateNumber}</p>
+                      <p className="text-[11px] text-slate-500">
+                        {form16aData.section} · {form16aData.natureOfPayment} · {form16aData.financialYear} {form16aData.quarter}
+                      </p>
+                    </div>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => {
+                        const lines = [
+                          `FORM 16A — TDS CERTIFICATE (Section ${form16aData.section})`,
+                          `Certificate No: ${form16aData.certificateNumber}`,
+                          `Financial Year: ${form16aData.financialYear}  Quarter: ${form16aData.quarter}`,
+                          `Nature of Payment: ${form16aData.natureOfPayment}`,
+                          "",
+                          `DEDUCTOR: ${form16aData.deductor?.name}`,
+                          `  TAN: ${form16aData.deductor?.tan}  PAN: ${form16aData.deductor?.pan}`,
+                          "",
+                          `DEDUCTEE: ${form16aData.deductee?.name}`,
+                          `  PAN: ${form16aData.deductee?.pan}  Code: ${form16aData.deductee?.employeeCode}`,
+                          "",
+                          `Gross Amount Credited: Rs. ${form16aData.summary?.grossAmountCredited}`,
+                          `Tax Deducted: Rs. ${form16aData.summary?.taxDeducted}`,
+                          `Tax Deposited: Rs. ${form16aData.summary?.taxDeposited}`,
+                          "",
+                          "MONTHLY BREAKDOWN",
+                          ...((form16aData.monthlyBreakdown || []).map(
+                            (m: any) => `${m.month}/${m.year}  Gross Rs.${m.grossPaid}  TDS Rs.${m.tdsDeducted}  Net Rs.${m.netPaid}  (${m.status})`
+                          )),
+                        ];
+                        const blob = new Blob([lines.join("\n")], { type: "text/plain" });
+                        const url = window.URL.createObjectURL(blob);
+                        const a = document.createElement("a");
+                        a.href = url;
+                        a.setAttribute("download", `Form16A_${form16aData.deductee?.employeeCode || "consultant"}_${form16aData.financialYear}_${form16aData.quarter}.txt`);
+                        document.body.appendChild(a);
+                        a.click();
+                        a.remove();
+                        window.URL.revokeObjectURL(url);
+                      }}
+                    >
+                      <Download className="w-3.5 h-3.5 mr-1" /> Download
+                    </Button>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-4 text-xs">
+                    <div className="p-3 rounded-lg bg-slate-50 border border-slate-100">
+                      <p className="text-[10px] font-semibold text-slate-600 uppercase">Gross Amount Credited</p>
+                      <p className="text-lg font-bold text-slate-900 tabular-nums">₹{form16aData.summary?.grossAmountCredited?.toLocaleString("en-IN")}</p>
+                    </div>
+                    <div className="p-3 rounded-lg bg-rose-50/60 border border-rose-100">
+                      <p className="text-[10px] font-semibold text-rose-700 uppercase">Tax Deducted</p>
+                      <p className="text-lg font-bold text-rose-900 tabular-nums">₹{form16aData.summary?.taxDeducted?.toLocaleString("en-IN")}</p>
+                    </div>
+                    <div className="p-3 rounded-lg bg-emerald-50/60 border border-emerald-100">
+                      <p className="text-[10px] font-semibold text-emerald-700 uppercase">Tax Deposited</p>
+                      <p className="text-lg font-bold text-emerald-900 tabular-nums">₹{form16aData.summary?.taxDeposited?.toLocaleString("en-IN")}</p>
+                    </div>
+                  </div>
+                  {(form16aData.monthlyBreakdown || []).length > 0 && (
+                    <Table>
+                      <TableHeader className="bg-slate-50 text-xs">
+                        <TableRow>
+                          <TableHead>Month</TableHead>
+                          <TableHead className="text-right">Gross Paid</TableHead>
+                          <TableHead className="text-right">TDS</TableHead>
+                          <TableHead className="text-right">Net Paid</TableHead>
+                          <TableHead>Status</TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody className="text-xs">
+                        {form16aData.monthlyBreakdown.map((m: any, i: number) => (
+                          <TableRow key={i}>
+                            <TableCell>{MONTH_LABELS[m.month - 1] || m.month} {m.year}</TableCell>
+                            <TableCell className="text-right tabular-nums">₹{Number(m.grossPaid)?.toLocaleString("en-IN")}</TableCell>
+                            <TableCell className="text-right tabular-nums text-rose-700">₹{Number(m.tdsDeducted)?.toLocaleString("en-IN")}</TableCell>
+                            <TableCell className="text-right tabular-nums">₹{Number(m.netPaid)?.toLocaleString("en-IN")}</TableCell>
+                            <TableCell>{m.status}</TableCell>
+                          </TableRow>
+                        ))}
+                      </TableBody>
+                    </Table>
+                  )}
+                  <p className="px-4 py-3 text-[11px] text-slate-500 border-t border-slate-100">
+                    Deductor: {form16aData.deductor?.name} (TAN {form16aData.deductor?.tan}) · Deductee PAN: {form16aData.deductee?.pan}
+                  </p>
+                </div>
+              )}
             </CardContent>
           </Card>
         </div>

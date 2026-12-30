@@ -41,6 +41,7 @@ import ModuleGate from "@/components/ModuleGate";
 import { useToast } from "@/components/ToastProvider";
 import { useViewMode } from "@/context/ViewModeContext";
 import { useBranchStore } from "@/store/useBranchStore";
+import { EXPORT_EXCEL_OUTLINE_BTN } from "@/lib/ui-styles";
 import {
   loansApi,
   Loan,
@@ -570,7 +571,7 @@ function LoansPageInner() {
               </option>
             ))}
           </select>
-          <button className={btn.outline} onClick={handleExportExcel} disabled={exporting}>
+          <button type="button" className={EXPORT_EXCEL_OUTLINE_BTN} onClick={handleExportExcel} disabled={exporting}>
             {exporting ? (
               <Loader2 className="h-4 w-4 animate-spin" />
             ) : (

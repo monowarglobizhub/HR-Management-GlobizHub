@@ -98,6 +98,10 @@ export default function EnterpriseScheduleManager() {
     slots: (string | null)[];
   }>({ name: "", description: "", slots: Array(7).fill(null) });
   const [applyTplId, setApplyTplId] = useState<string | null>(null);
+  // v3.51.0 — when set, the pattern builder edits an existing template
+  // (scheduleApi.updateTemplate) instead of creating a new one.
+  const [editingTplId, setEditingTplId] = useState<string | null>(null);
+  const [editingTplName, setEditingTplName] = useState<string>("");
   const [applyTplForm, setApplyTplForm] = useState<{
     startDate: string;
     weeks: number;
@@ -149,7 +153,7 @@ export default function EnterpriseScheduleManager() {
   // Conflict Modal State
   const [complianceConflicts, setComplianceConflicts] = useState<any[]>([]);
   const [isConflictModalOpen, setIsConflictModalOpen] = useState(false);
-  const [pendingAction, setPendingAction] = useState<"BULK" | "ROTATION" | null>(null);
+  const [pendingAction, setPendingAction] = useState<"BULK" | "BULK_DEPT" | "ROTATION" | null>(null);
 
   // v4.0: Department-wise shift management (CEO requirement, Dec 2026)
   // (a) "Group by Department" view toggle for the roster matrix grid
@@ -545,6 +549,47 @@ export default function EnterpriseScheduleManager() {
     onError: (err: any) => alert(err.response?.data?.message || "Failed to delete template"),
   });
 
+  // v3.51.0 — edit an existing weekly pattern (PATCH /schedules/templates/:id)
+  const updateTemplateMutation = useMutation({
+    mutationFn: ({ id, data }: { id: string; data: any }) =>
+      scheduleApi.updateTemplate(id, data),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["shiftTemplates"] });
+      alert("Weekly pattern updated.");
+      setEditingTplId(null);
+      setEditingTplName("");
+      setPatternForm({ name: "", description: "", slots: Array(7).fill(null) });
+    },
+    onError: (err: any) =>
+      alert(err.response?.data?.message || "Failed to update template"),
+  });
+
+  // v3.51.0 — department-wide bulk assign (POST /schedules/bulk-assign-department).
+  // The backend resolves all ACTIVE department employees itself and asserts
+  // manager scope, so DEPARTMENT targets use this instead of /schedules/bulk-assign.
+  const bulkAssignDeptMutation = useMutation({
+    mutationFn: (payload: any) => scheduleApi.bulkAssignDepartment(payload),
+    onSuccess: (data: any) => {
+      if (data?.requiresOverride) {
+        setComplianceConflicts(data.conflicts || []);
+        setPendingAction("BULK_DEPT");
+        setIsConflictModalOpen(true);
+      } else {
+        alert(
+          data?.message ||
+            `Success: Assigned ${data.totalAssigned || 0} department shift slots successfully!`
+        );
+        queryClient.invalidateQueries({ queryKey: ["rosterMatrix"] });
+        queryClient.invalidateQueries({ queryKey: ["onShiftNow"] });
+        queryClient.invalidateQueries({ queryKey: ["shiftAttendanceSummary"] });
+        setIsConflictModalOpen(false);
+      }
+    },
+    onError: (err: any) => {
+      alert(err.response?.data?.message || "Failed to bulk assign department schedules.");
+    },
+  });
+
   const applyTemplateMutation = useMutation({
     mutationFn: ({ id, data }: { id: string; data: any }) =>
       scheduleApi.applyTemplate(id, data),
@@ -757,6 +802,17 @@ export default function EnterpriseScheduleManager() {
       if (bulkForm.targetType === "BRANCH") payload.branchId = bulkForm.branchId;
       if (bulkForm.targetType === "ROLE") payload.role = bulkForm.role;
       bulkAssignMutation.mutate(payload);
+    } else if (pendingAction === "BULK_DEPT") {
+      // v3.51.0 — department-wide endpoint override confirmation
+      bulkAssignDeptMutation.mutate({
+        departmentId: bulkForm.departmentId,
+        shiftId: bulkForm.isDayOff ? undefined : bulkForm.shiftId,
+        isDayOff: bulkForm.isDayOff,
+        startDate: bulkForm.startDate,
+        endDate: bulkForm.endDate,
+        daysOfWeek: bulkForm.daysOfWeek,
+        overwrite: bulkForm.overwrite,
+      });
     } else if (pendingAction === "ROTATION") {
       applyRotationMutation.mutate({
         ...rotationForm,
@@ -1746,6 +1802,21 @@ export default function EnterpriseScheduleManager() {
 
               <Button
                 onClick={() => {
+                  // v3.51.0 — DEPARTMENT targets go through the dedicated
+                  // /schedules/bulk-assign-department endpoint (backend-side
+                  // department resolution + manager-scope assertion).
+                  if (bulkForm.targetType === "DEPARTMENT" && bulkForm.departmentId) {
+                    bulkAssignDeptMutation.mutate({
+                      departmentId: bulkForm.departmentId,
+                      shiftId: bulkForm.isDayOff ? undefined : bulkForm.shiftId,
+                      isDayOff: bulkForm.isDayOff,
+                      startDate: bulkForm.startDate,
+                      endDate: bulkForm.endDate,
+                      daysOfWeek: bulkForm.daysOfWeek,
+                      overwrite: bulkForm.overwrite,
+                    });
+                    return;
+                  }
                   const payload: any = {
                     startDate: bulkForm.startDate,
                     endDate: bulkForm.endDate,
@@ -1763,13 +1834,14 @@ export default function EnterpriseScheduleManager() {
                 }}
                 disabled={
                   bulkAssignMutation.isPending ||
+                  bulkAssignDeptMutation.isPending ||
                   (!bulkForm.shiftId && !bulkForm.isDayOff) ||
                   bulkTargetEmployees.length === 0 ||
                   bulkDayCount === 0
                 }
                 className="w-full bg-indigo-600 hover:bg-indigo-700 text-white"
               >
-                {bulkAssignMutation.isPending ? (
+                {bulkAssignMutation.isPending || bulkAssignDeptMutation.isPending ? (
                   <Loader2 className="w-4 h-4 animate-spin mr-2" />
                 ) : (
                   <CheckCircle2 className="w-4 h-4 mr-2" />
@@ -1950,9 +2022,13 @@ export default function EnterpriseScheduleManager() {
           {/* Builder */}
           <Card className="lg:col-span-1 border-slate-200 shadow-sm">
             <CardHeader className="bg-slate-50/75 border-b border-slate-100">
-              <CardTitle className="text-base font-semibold">New weekly pattern</CardTitle>
+              <CardTitle className="text-base font-semibold">
+                {editingTplId ? "Edit weekly pattern" : "New weekly pattern"}
+              </CardTitle>
               <CardDescription className="text-xs">
-                Pick a shift (or a day off) for each weekday, save it, then apply it to employees for any number of weeks.
+                {editingTplId
+                  ? `Updating “${editingTplName}” — change the weekday slots and save.`
+                  : "Pick a shift (or a day off) for each weekday, save it, then apply it to employees for any number of weeks."}
               </CardDescription>
             </CardHeader>
             <CardContent className="p-4 space-y-3">
@@ -1989,32 +2065,76 @@ export default function EnterpriseScheduleManager() {
                   </select>
                 </div>
               ))}
-              <Button
-                className="w-full bg-violet-600 hover:bg-violet-700 text-white"
-                disabled={
-                  !patternForm.name.trim() ||
-                  patternForm.slots.every((s) => !s) ||
-                  createTemplateMutation.isPending
-                }
-                onClick={() =>
-                  createTemplateMutation.mutate({
-                    name: patternForm.name,
-                    description: patternForm.description,
-                    slots: patternForm.slots.map((shiftId, weekday) => ({
-                      weekday,
-                      shiftId,
-                      isDayOff: !shiftId,
-                    })),
-                  })
-                }
-              >
-                {createTemplateMutation.isPending ? (
-                  <Loader2 className="w-4 h-4 animate-spin mr-2" />
-                ) : (
-                  <LayoutTemplate className="w-4 h-4 mr-2" />
-                )}
-                Save weekly pattern
-              </Button>
+              {editingTplId && (
+                <button
+                  type="button"
+                  className="text-[11px] font-semibold text-slate-500 hover:text-slate-800 text-left"
+                  onClick={() => {
+                    setEditingTplId(null);
+                    setEditingTplName("");
+                    setPatternForm({ name: "", description: "", slots: Array(7).fill(null) });
+                  }}
+                >
+                  ← Cancel editing, build a new pattern instead
+                </button>
+              )}
+              {editingTplId ? (
+                <Button
+                  className="w-full bg-violet-600 hover:bg-violet-700 text-white"
+                  disabled={
+                    updateTemplateMutation.isPending ||
+                    patternForm.slots.every((s) => !s)
+                  }
+                  onClick={() =>
+                    updateTemplateMutation.mutate({
+                      id: editingTplId,
+                      data: {
+                        name: patternForm.name,
+                        description: patternForm.description || null,
+                        slots: patternForm.slots.map((shiftId, weekday) => ({
+                          weekday,
+                          shiftId,
+                          isDayOff: !shiftId,
+                        })),
+                      },
+                    })
+                  }
+                >
+                  {updateTemplateMutation.isPending ? (
+                    <Loader2 className="w-4 h-4 animate-spin mr-2" />
+                  ) : (
+                    <CheckCircle2 className="w-4 h-4 mr-2" />
+                  )}
+                  Save changes to “{editingTplName}”
+                </Button>
+              ) : (
+                <Button
+                  className="w-full bg-violet-600 hover:bg-violet-700 text-white"
+                  disabled={
+                    !patternForm.name.trim() ||
+                    patternForm.slots.every((s) => !s) ||
+                    createTemplateMutation.isPending
+                  }
+                  onClick={() =>
+                    createTemplateMutation.mutate({
+                      name: patternForm.name,
+                      description: patternForm.description,
+                      slots: patternForm.slots.map((shiftId, weekday) => ({
+                        weekday,
+                        shiftId,
+                        isDayOff: !shiftId,
+                      })),
+                    })
+                  }
+                >
+                  {createTemplateMutation.isPending ? (
+                    <Loader2 className="w-4 h-4 animate-spin mr-2" />
+                  ) : (
+                    <LayoutTemplate className="w-4 h-4 mr-2" />
+                  )}
+                  Save weekly pattern
+                </Button>
+              )}
             </CardContent>
           </Card>
 
@@ -2042,6 +2162,24 @@ export default function EnterpriseScheduleManager() {
                         )}
                       </div>
                       <div className="flex gap-1 shrink-0">
+                        <Button
+                          size="sm" variant="outline" className="h-7 text-[11px]"
+                          onClick={() => {
+                            // v3.51.0 — load this pattern into the builder for editing
+                            const slots: (string | null)[] = Array(7).fill(null);
+                            for (const s of t.slots || []) {
+                              if (typeof s.weekday === "number" && s.weekday >= 0 && s.weekday <= 6) {
+                                slots[s.weekday] = s.isDayOff ? null : s.shiftId ?? s.shift?.id ?? null;
+                              }
+                            }
+                            setEditingTplId(t.id);
+                            setEditingTplName(t.name || "pattern");
+                            setPatternForm({ name: t.name || "", description: t.description || "", slots });
+                            window.scrollTo({ top: 0, behavior: "smooth" });
+                          }}
+                        >
+                          Edit
+                        </Button>
                         <Button
                           size="sm" variant="outline" className="h-7 text-[11px]"
                           onClick={() => {

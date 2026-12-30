@@ -306,6 +306,38 @@ export default function TrainingModulePage() {
     }
   };
 
+  // v3.51.0 — Multi-stage management review (POST /training/position-changes/:id/review).
+  // decision: APPROVE | REJECT | CHANGES_REQUESTED | DEFER, optional stage + comments.
+  const handleReviewPositionChange = async (
+    changeId: string,
+    decision: "APPROVE" | "REJECT" | "CHANGES_REQUESTED" | "DEFER"
+  ) => {
+    const comments = window.prompt(
+      decision === "APPROVE"
+        ? `Approval comments (optional) — this promotion/transfer review will be recorded on the audit trail:`
+        : `${decision.replace("_", " ").toLowerCase()} comments — tell the initiator what must change or why it is deferred/rejected:`
+    );
+    if (comments === null) return;
+    try {
+      setLoading(true);
+      await api.post(`/training/position-changes/${changeId}/review`, {
+        decision,
+        comments: comments.trim() || undefined,
+      });
+      await loadAllData();
+      toast(
+        decision === "APPROVE"
+          ? "Review recorded — position change approved."
+          : `Review recorded — status updated to ${decision.replace("_", " ").toLowerCase()}.`,
+        decision === "APPROVE" ? "success" : "info"
+      );
+    } catch (err: any) {
+      toast(err.response?.data?.message || "Failed to record the review decision", "error");
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const handleVerifyCertificate = async (certId: string) => {
     try {
       setLoading(true);
@@ -1969,6 +2001,37 @@ export default function TrainingModulePage() {
                           </Badge>
                         </td>
                         <td className="p-3 text-right">
+                          {/* v3.51.0 — review actions for PENDING / CHANGES_REQUESTED / DEFERRED */}
+                          {["PENDING", "CHANGES_REQUESTED", "DEFERRED"].includes(pc.status) && (
+                            <div className="inline-flex items-center gap-1.5">
+                              <Button
+                                size="sm"
+                                className="h-7 text-xs bg-emerald-600 hover:bg-emerald-700 text-white"
+                                disabled={loading}
+                                onClick={() => handleReviewPositionChange(pc.id, "APPROVE")}
+                              >
+                                Approve
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                className="h-7 text-xs text-rose-600 border-rose-500/30 hover:bg-rose-500/10"
+                                disabled={loading}
+                                onClick={() => handleReviewPositionChange(pc.id, "REJECT")}
+                              >
+                                Reject
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                className="h-7 text-xs text-amber-600 border-amber-500/30 hover:bg-amber-500/10"
+                                disabled={loading}
+                                onClick={() => handleReviewPositionChange(pc.id, "CHANGES_REQUESTED")}
+                              >
+                                Changes
+                              </Button>
+                            </div>
+                          )}
                           {pc.status === "APPROVED" && (
                             <Button
                               size="sm"

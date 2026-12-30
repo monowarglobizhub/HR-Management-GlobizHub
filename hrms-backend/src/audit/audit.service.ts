@@ -17,6 +17,7 @@ export class AuditService {
       | 'LOGOUT'
       | 'APPROVE'
       | 'REJECT'
+      | 'REVERT'
       | 'DOWNLOAD',
     entity: string,
     entityId?: string,

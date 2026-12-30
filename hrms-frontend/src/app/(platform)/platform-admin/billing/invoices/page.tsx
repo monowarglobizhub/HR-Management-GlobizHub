@@ -21,6 +21,7 @@ import {
   CreditCard,
   DollarSign,
   Download,
+  FileText,
   AlertOctagon,
 } from "lucide-react";
 import { platformApi } from "@/lib/platform-api";
@@ -510,10 +511,10 @@ export default function InvoicesPage() {
                           <button
                             onClick={() => handleDownloadInvoicePdf(inv)}
                             disabled={downloadingId === inv.id}
-                            className="p-1.5 rounded bg-primary/10 border border-primary/30 text-primary hover:bg-primary/20 transition-colors disabled:opacity-50"
+                            className="p-1.5 rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-600 dark:text-rose-400 hover:bg-rose-500/20 transition-colors disabled:opacity-50"
                             title="Download Tax Invoice PDF"
                           >
-                            <Download className={`h-3.5 w-3.5 ${downloadingId === inv.id ? "animate-pulse" : ""}`} />
+                            <FileText className={`h-3.5 w-3.5 ${downloadingId === inv.id ? "animate-pulse" : ""}`} />
                           </button>
                           <button
                             onClick={() => handleViewInvoice(inv.id)}

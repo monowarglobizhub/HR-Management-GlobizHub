@@ -80,6 +80,7 @@ const ALLOWED_SETTINGS_FIELDS = new Set([
   'payslipSecondarySignatoryName',
   'payslipSecondarySignatoryDesignation',
   'payslipSecondarySignatureUrl',
+  'payslipCustomTemplates',
   'latePenaltyEnabled',
   'latePenaltyMode',
   'latePenaltyThreshold',

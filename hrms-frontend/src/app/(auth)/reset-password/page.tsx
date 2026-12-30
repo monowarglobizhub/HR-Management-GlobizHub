@@ -4,12 +4,11 @@ import { useState, Suspense } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { authApi } from "@/lib/api";
-import { Lock, Loader2, CheckCircle2 } from "lucide-react";
+import Logo from "@/components/brand/Logo";
+import { Lock, Loader2, CheckCircle2, ArrowLeft, AlertCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 
-// We wrap the main content in a component so we can use <Suspense> 
-// which is required by Next.js when using useSearchParams()
 function ResetPasswordForm() {
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -24,38 +23,31 @@ function ResetPasswordForm() {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError("");
-
     if (!token) {
       setError("Invalid or missing reset token.");
       return;
     }
-
     if (password !== confirmPassword) {
       setError("Passwords do not match.");
       return;
     }
-
     if (password.length < 8) {
       setError("Password must be at least 8 characters long.");
       return;
     }
 
     setLoading(true);
-
     try {
       await authApi.resetPassword({ token, password });
       setSuccess(true);
-      
-      // Redirect to login after 3 seconds
-      setTimeout(() => {
-        router.push("/login");
-      }, 3000);
-
+      setTimeout(() => router.push("/login"), 2500);
     } catch (err: any) {
       const apiMessage = err.response?.data?.message;
       const message = Array.isArray(apiMessage)
-        ? apiMessage.join(', ')
-        : (typeof apiMessage === 'string' ? apiMessage : "Failed to reset password. The token may have expired.");
+        ? apiMessage.join(", ")
+        : typeof apiMessage === "string"
+          ? apiMessage
+          : "Failed to reset password. The link may have expired.";
       setError(message);
     } finally {
       setLoading(false);
@@ -64,10 +56,12 @@ function ResetPasswordForm() {
 
   if (!token) {
     return (
-      <div className="text-center space-y-4">
-        <p className="text-rose-500 font-medium">Invalid or missing reset token.</p>
-        <Button asChild variant="outline" className="cursor-pointer">
-          <Link href="/forgot-password">Request a new link</Link>
+      <div className="space-y-4 text-center">
+        <div className="rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-sm font-medium text-destructive">
+          Invalid or missing reset token.
+        </div>
+        <Button asChild variant="outline" className="w-full h-10">
+          <Link href="/forgot-password">Request a new reset link</Link>
         </Button>
       </div>
     );
@@ -75,63 +69,97 @@ function ResetPasswordForm() {
 
   if (success) {
     return (
-      <div className="text-center space-y-4 animate-in fade-in zoom-in duration-300">
-        <div className="flex justify-center mb-2">
-          <CheckCircle2 className="w-12 h-12 text-emerald-500" />
-        </div>
-        <h2 className="text-xl font-bold text-slate-900">Password Reset Complete</h2>
-        <p className="text-slate-500 text-sm">Your password has been changed successfully. Redirecting you to login...</p>
+      <div className="space-y-3 rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-5 text-center">
+        <CheckCircle2 className="mx-auto h-10 w-10 text-emerald-600 dark:text-emerald-400" />
+        <h2 className="text-lg font-bold text-foreground">Password Reset Complete</h2>
+        <p className="text-sm text-muted-foreground">
+          Your password has been updated. Redirecting you to login...
+        </p>
       </div>
     );
   }
 
   return (
     <form onSubmit={handleSubmit} className="space-y-4">
-      {error && <div className="text-sm text-rose-500 bg-rose-50 p-3 rounded-md">{error}</div>}
-      
-      <div className="space-y-2">
-        <label className="text-sm font-medium text-slate-700">New Password</label>
-        <Input 
-          type="password" 
-          required 
-          placeholder="••••••••" 
-          value={password} 
-          onChange={(e) => setPassword(e.target.value)} 
-        />
+      {error && (
+        <div className="flex items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+          <span>{error}</span>
+        </div>
+      )}
+
+      <div className="space-y-1.5">
+        <label htmlFor="reset-password" className="text-sm font-medium text-foreground">
+          New Password
+        </label>
+        <div className="relative">
+          <Lock className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+          <Input
+            id="reset-password"
+            type="password"
+            required
+            placeholder="Minimum 8 characters"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            className="h-10 pl-9"
+          />
+        </div>
       </div>
 
-      <div className="space-y-2">
-        <label className="text-sm font-medium text-slate-700">Confirm New Password</label>
-        <Input 
-          type="password" 
-          required 
-          placeholder="••••••••" 
-          value={confirmPassword} 
-          onChange={(e) => setConfirmPassword(e.target.value)} 
-        />
+      <div className="space-y-1.5">
+        <label htmlFor="reset-confirm" className="text-sm font-medium text-foreground">
+          Confirm New Password
+        </label>
+        <div className="relative">
+          <Lock className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+          <Input
+            id="reset-confirm"
+            type="password"
+            required
+            placeholder="Re-enter password"
+            value={confirmPassword}
+            onChange={(e) => setConfirmPassword(e.target.value)}
+            className="h-10 pl-9"
+          />
+        </div>
       </div>
 
-      <Button type="submit" disabled={loading || !password || !confirmPassword} className="w-full bg-slate-900 hover:bg-slate-800 text-white mt-2 cursor-pointer">
-        {loading ? <Loader2 className="w-4 h-4 animate-spin mr-2" /> : null}
-        {loading ? "Resetting..." : "Save New Password"}
+      <Button type="submit" disabled={loading || !password || !confirmPassword} className="w-full h-10 font-semibold">
+        {loading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+        {loading ? "Saving..." : "Save New Password"}
       </Button>
+
+      <div className="pt-2 text-center">
+        <Link
+          href="/login"
+          className="inline-flex items-center gap-1.5 text-sm text-muted-foreground transition-colors hover:text-foreground"
+        >
+          <ArrowLeft className="h-4 w-4" /> Back to Login
+        </Link>
+      </div>
     </form>
   );
 }
 
 export default function ResetPasswordPage() {
   return (
-    <div className="min-h-screen flex items-center justify-center bg-slate-50 p-4">
-      <div className="max-w-md w-full bg-white p-8 rounded-2xl shadow-xl border border-slate-100">
-        <div className="text-center mb-8">
-          <div className="inline-flex items-center justify-center w-12 h-12 bg-indigo-100 rounded-xl text-indigo-600 mb-4">
-            <Lock className="w-6 h-6" />
+    <div className="min-h-screen flex items-center justify-center bg-background p-4 safe-area-top safe-area-bottom">
+      <div className="w-full max-w-md rounded-2xl border border-border bg-card p-6 sm:p-8 shadow-xl space-y-6">
+        <div className="flex flex-col items-center text-center space-y-3">
+          <Logo variant="emblem" size="lg" />
+          <div className="space-y-1">
+            <h1 className="text-2xl font-bold tracking-tight text-foreground">Set New Password</h1>
+            <p className="text-sm text-muted-foreground">Choose a strong password for your account.</p>
           </div>
-          <h1 className="text-2xl font-bold text-slate-900">Set New Password</h1>
-          <p className="text-slate-500 text-sm mt-2">Please enter your new password below.</p>
         </div>
 
-        <Suspense fallback={<div className="flex justify-center p-4"><Loader2 className="w-6 h-6 animate-spin text-slate-400" /></div>}>
+        <Suspense
+          fallback={
+            <div className="flex justify-center p-4">
+              <Loader2 className="h-6 w-6 animate-spin text-primary" />
+            </div>
+          }
+        >
           <ResetPasswordForm />
         </Suspense>
       </div>

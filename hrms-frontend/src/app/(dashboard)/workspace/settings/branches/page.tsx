@@ -389,6 +389,46 @@ export default function BranchesPage() {
                         <option value="BOTH">Both HQ &amp; Branch</option>
                       </select>
                     </label>
+                    <label className="space-y-1">
+                      <span className="text-[11px] font-medium text-muted-foreground">
+                        Signatory Name (override)
+                      </span>
+                      <input
+                        type="text"
+                        defaultValue={branch.payslipSignatoryName || ""}
+                        placeholder="Company default"
+                        onBlur={(e) => {
+                          const next = e.target.value.trim() || null;
+                          if (next !== (branch.payslipSignatoryName || null)) {
+                            updateBranchMutation.mutate({
+                              id: branch.id,
+                              data: { payslipSignatoryName: next },
+                            });
+                          }
+                        }}
+                        className="w-full h-8 rounded-md border border-input bg-background px-2 text-[11px] text-foreground"
+                      />
+                    </label>
+                    <label className="space-y-1">
+                      <span className="text-[11px] font-medium text-muted-foreground">
+                        Signatory Designation (override)
+                      </span>
+                      <input
+                        type="text"
+                        defaultValue={branch.payslipSignatoryDesignation || ""}
+                        placeholder="e.g. Branch Manager"
+                        onBlur={(e) => {
+                          const next = e.target.value.trim() || null;
+                          if (next !== (branch.payslipSignatoryDesignation || null)) {
+                            updateBranchMutation.mutate({
+                              id: branch.id,
+                              data: { payslipSignatoryDesignation: next },
+                            });
+                          }
+                        }}
+                        className="w-full h-8 rounded-md border border-input bg-background px-2 text-[11px] text-foreground"
+                      />
+                    </label>
                   </div>
                 </CardContent>
               </Card>

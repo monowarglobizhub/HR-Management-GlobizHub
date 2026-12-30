@@ -5693,4 +5693,259 @@ export class AttendanceService {
       message: `Shift reminder set to ${reminderMinutes} minutes before your shift starts.`,
     };
   }
+
+  // =====================================================================
+  // v3.49.0 — BULK ATTENDANCE IMPORT (historical / biometric / Excel dump)
+  // Matches employees by employeeCode or email strictly inside companyId,
+  // parses dates & times in IST (Asia/Kolkata, +05:30), derives shift/late/
+  // overtime via deriveManualFields(), and upserts Attendance records.
+  // =====================================================================
+  private parseImportDateYmd(raw: string): string | null {
+    const s = String(raw || '').trim();
+    if (!s) return null;
+    // ISO YYYY-MM-DD (with optional time suffix)
+    const iso = s.match(/^(\d{4})[-\/](\d{1,2})[-\/](\d{1,2})/);
+    if (iso) {
+      const y = Number(iso[1]);
+      const m = Number(iso[2]);
+      const d = Number(iso[3]);
+      if (m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+        return `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+      }
+    }
+    // Indian DD-MM-YYYY or DD/MM/YYYY
+    const dmy = s.match(/^(\d{1,2})[-\/](\d{1,2})[-\/](\d{4})$/);
+    if (dmy) {
+      const d = Number(dmy[1]);
+      const m = Number(dmy[2]);
+      const y = Number(dmy[3]);
+      if (m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+        return `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+      }
+    }
+    const parsed = new Date(s);
+    if (!Number.isNaN(parsed.getTime())) {
+      const ist = new Date(parsed.getTime() + 5.5 * 60 * 60 * 1000);
+      return ist.toISOString().slice(0, 10);
+    }
+    return null;
+  }
+
+  private parseImportDateTimeIst(ymd: string, raw?: string): Date | null {
+    const s = String(raw || '').trim();
+    if (!s) return null;
+    // Full ISO datetime containing 'T' and timezone/offset
+    if (s.includes('T') && (s.endsWith('Z') || /[+-]\d{2}:?\d{2}$/.test(s))) {
+      const d = new Date(s);
+      return Number.isNaN(d.getTime()) ? null : d;
+    }
+    // 12-hour or 24-hour clock time (e.g. "09:30", "9:30 AM", "18:45:00", "9.58AM")
+    const tm = s.match(/^(\d{1,2})[:.](\d{2})(?::(\d{2}))?\s*(AM|PM)?$/i);
+    if (tm) {
+      let hh = Number(tm[1]);
+      const mm = Number(tm[2]);
+      const ss = Number(tm[3] || 0);
+      const mer = (tm[4] || '').toUpperCase();
+      if (mer === 'PM' && hh < 12) hh += 12;
+      if (mer === 'AM' && hh === 12) hh = 0;
+      if (hh < 0 || hh > 23 || mm < 0 || mm > 59 || ss < 0 || ss > 59) return null;
+      const d = new Date(
+        `${ymd}T${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}+05:30`,
+      );
+      return Number.isNaN(d.getTime()) ? null : d;
+    }
+    // Fallback: parse as wall-clock IST if formatted like "YYYY-MM-DD HH:MM"
+    const dtMatch = s.match(/^(\d{4})[-\/](\d{1,2})[-\/](\d{1,2})[ T](\d{1,2}):(\d{2})(?::(\d{2}))?$/);
+    if (dtMatch) {
+      const d = new Date(
+        `${dtMatch[1]}-${String(dtMatch[2]).padStart(2, '0')}-${String(dtMatch[3]).padStart(2, '0')}T${String(dtMatch[4]).padStart(2, '0')}:${dtMatch[5]}:${dtMatch[6] || '00'}+05:30`,
+      );
+      return Number.isNaN(d.getTime()) ? null : d;
+    }
+    return null;
+  }
+
+  private normalizeImportStatus(raw?: string): string | undefined {
+    const s = String(raw || '').trim().toUpperCase();
+    if (!s) return undefined;
+    if (['P', 'PRESENT', 'PR'].includes(s)) return 'PRESENT';
+    if (['A', 'ABSENT', 'AB'].includes(s)) return 'ABSENT';
+    if (['L', 'LEAVE', 'ON_LEAVE', 'CL', 'SL', 'EL'].includes(s)) return 'ON_LEAVE';
+    if (['HD', 'HALF_DAY', 'HALF DAY', 'HALF'].includes(s)) return 'HALF_DAY';
+    if (['LT', 'LATE'].includes(s)) return 'LATE';
+    return undefined;
+  }
+
+  async importAttendanceRows(
+    _adminId: string,
+    companyId: string,
+    rows: Array<{
+      employeeCode?: string;
+      email?: string;
+      date: string;
+      checkInTime?: string;
+      checkOutTime?: string;
+      status?: string;
+      notes?: string;
+    }>,
+  ) {
+    if (!rows.length) {
+      throw new BadRequestException('No attendance rows provided to import.');
+    }
+
+    const employees = await this.prisma.employee.findMany({
+      where: { companyId },
+      select: { id: true, employeeCode: true, email: true, branchId: true },
+    });
+    const byCode = new Map<string, { id: string; branchId: string | null }>();
+    const byEmail = new Map<string, { id: string; branchId: string | null }>();
+    for (const e of employees) {
+      if (e.employeeCode) byCode.set(e.employeeCode.trim().toLowerCase(), { id: e.id, branchId: e.branchId });
+      if (e.email) byEmail.set(e.email.trim().toLowerCase(), { id: e.id, branchId: e.branchId });
+    }
+
+    const settings = await this.prisma.companySettings.findUnique({
+      where: { companyId },
+      select: { timeZone: true },
+    });
+    const tz = settings?.timeZone || 'Asia/Kolkata';
+
+    let imported = 0;
+    let updated = 0;
+    const errors: Array<{ row: number; message: string }> = [];
+
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i];
+      const rowNum = i + 1;
+      try {
+        const codeKey = String(r.employeeCode || '').trim().toLowerCase();
+        const emailKey = String(r.email || '').trim().toLowerCase();
+        const emp =
+          (codeKey ? byCode.get(codeKey) : undefined) ||
+          (emailKey ? byEmail.get(emailKey) : undefined);
+        if (!emp) {
+          errors.push({
+            row: rowNum,
+            message: `Employee not found (${r.employeeCode || r.email || 'missing code/email'}).`,
+          });
+          continue;
+        }
+
+        const ymd = this.parseImportDateYmd(r.date);
+        if (!ymd) {
+          errors.push({ row: rowNum, message: `Invalid date "${r.date}". Use YYYY-MM-DD or DD-MM-YYYY.` });
+          continue;
+        }
+
+        const checkIn = this.parseImportDateTimeIst(ymd, r.checkInTime);
+        const checkOut = this.parseImportDateTimeIst(ymd, r.checkOutTime);
+        if (r.checkInTime && !checkIn) {
+          errors.push({ row: rowNum, message: `Invalid check-in time "${r.checkInTime}". Use HH:MM or 09:30 AM.` });
+          continue;
+        }
+        if (r.checkOutTime && !checkOut) {
+          errors.push({ row: rowNum, message: `Invalid check-out time "${r.checkOutTime}". Use HH:MM or 06:30 PM.` });
+          continue;
+        }
+        if (checkIn && checkOut && checkOut <= checkIn) {
+          errors.push({ row: rowNum, message: `Check-out time must be after check-in time (${r.date}).` });
+          continue;
+        }
+
+        const forcedStatus = this.normalizeImportStatus(r.status);
+        const refDate = new Date(`${ymd}T12:00:00+05:30`);
+        const derived = await this.deriveManualFields(
+          companyId,
+          emp.id,
+          refDate,
+          checkIn,
+          checkOut,
+          forcedStatus,
+        );
+        const { startOfDay: dayStart, endOfDay: dayEnd } = this.getTenantDayBounds(tz, refDate);
+
+        const existing = await this.prisma.attendance.findFirst({
+          where: {
+            employeeId: emp.id,
+            companyId,
+            date: { gte: dayStart, lte: dayEnd },
+          },
+          select: { id: true, shiftId: true },
+        });
+
+        let recordId: string;
+        if (existing) {
+          await this.prisma.attendanceSession.deleteMany({
+            where: { attendanceId: existing.id },
+          });
+          await this.prisma.attendance.update({
+            where: { id: existing.id },
+            data: {
+              checkInTime: checkIn,
+              checkOutTime: checkOut,
+              workingHours: derived.workingHours,
+              overtimeHours: derived.overtimeHours,
+              isLate: derived.isLate,
+              isHalfDay: derived.isHalfDay,
+              lateMinutes: derived.lateMinutes,
+              status: derived.status,
+              verificationMethod: 'BULK_IMPORT',
+              shiftId: derived.shiftId ?? existing.shiftId,
+              branchId: emp.branchId,
+            },
+          });
+          recordId = existing.id;
+          updated++;
+        } else {
+          const created = await this.prisma.attendance.create({
+            data: {
+              employeeId: emp.id,
+              companyId,
+              date: dayStart,
+              shiftDate: dayStart,
+              checkInTime: checkIn,
+              checkOutTime: checkOut,
+              workingHours: derived.workingHours,
+              overtimeHours: derived.overtimeHours,
+              isLate: derived.isLate,
+              isHalfDay: derived.isHalfDay,
+              lateMinutes: derived.lateMinutes,
+              status: derived.status,
+              verificationMethod: 'BULK_IMPORT',
+              shiftId: derived.shiftId,
+              branchId: emp.branchId,
+            },
+            select: { id: true },
+          });
+          recordId = created.id;
+          imported++;
+        }
+
+        if (checkIn) {
+          await this.prisma.attendanceSession.create({
+            data: {
+              attendanceId: recordId,
+              checkInTime: checkIn,
+              checkOutTime: checkOut,
+              workingHours: derived.workingHours,
+              verificationMethod: 'BULK_IMPORT',
+            },
+          });
+        }
+      } catch (err: any) {
+        errors.push({
+          row: rowNum,
+          message: err?.message || 'Unexpected error importing row.',
+        });
+      }
+    }
+
+    return {
+      imported,
+      updated,
+      failed: errors.length,
+      total: rows.length,
+      errors: errors.slice(0, 100),
+    };
+  }
 }

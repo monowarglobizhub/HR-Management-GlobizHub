@@ -578,7 +578,7 @@ function EmployeeDocumentsPageInner() {
 
       {/* 4. VIEW ALL DIALOG */}
       <Dialog open={isViewAllOpen} onOpenChange={setIsViewAllOpen}>
-        <DialogContent className="sm:max-w-lg bg-white rounded-2xl">
+        <DialogContent className="sm:max-w-lg bg-card border-border rounded-2xl">
           <DialogHeader>
             <DialogTitle className="text-lg font-bold text-slate-900">
               {getCategoryTitle(viewAllCategory)}
@@ -610,7 +610,7 @@ function EmployeeDocumentsPageInner() {
 
       {/* 5. UPLOAD PERSONAL FILE DIALOG */}
       <Dialog open={isUploadModalOpen} onOpenChange={setIsUploadModalOpen}>
-        <DialogContent className="sm:max-w-md bg-white rounded-2xl">
+        <DialogContent className="sm:max-w-md bg-card border-border rounded-2xl">
           <DialogHeader>
             <DialogTitle className="text-lg font-bold text-slate-900">
               Upload Personal Document

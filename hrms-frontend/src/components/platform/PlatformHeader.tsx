@@ -154,7 +154,7 @@ export function PlatformHeader() {
           {orgHits.map((o) => (
             <Link
               key={o.id}
-              href="/platform-admin/organizations"
+              href={`/platform-admin/organizations/${o.id}`}
               onClick={closeSearch}
               className="flex items-center gap-2.5 rounded-lg px-2 py-2 hover:bg-muted transition-colors"
             >
@@ -274,10 +274,10 @@ export function PlatformHeader() {
           href="/workspace/dashboard"
           target="_blank"
           rel="noreferrer"
-          className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 border border-slate-700 transition-colors shadow-xs"
+          className="hidden sm:inline-flex h-9 items-center gap-1.5 px-3 rounded-lg text-xs font-semibold text-foreground bg-background hover:bg-muted border border-border transition-colors shadow-xs"
         >
           <span>Open Tenant Workspace</span>
-          <ExternalLink className="size-3.5 text-slate-300" />
+          <ExternalLink className="size-3.5 text-muted-foreground" />
         </Link>
 
         {/* Admin Badge */}

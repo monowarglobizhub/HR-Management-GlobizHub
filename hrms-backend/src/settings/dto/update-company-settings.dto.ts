@@ -263,6 +263,10 @@ export class UpdateCompanySettingsDto {
   @IsOptional()
   payslipTemplate?: string;
 
+  // v3.49.0 — Custom/cloned/drag-and-drop payslip templates (JSON array)
+  @IsOptional()
+  payslipCustomTemplates?: any;
+
   @IsString()
   @IsOptional()
   payslipAddressMode?: string;

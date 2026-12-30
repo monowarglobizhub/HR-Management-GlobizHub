@@ -37,9 +37,16 @@ import {
   Network,
   Briefcase,
   Download,
+  FileSpreadsheet,
+  FileText,
   UserX,
   X
 } from "lucide-react";
+import {
+  EXPORT_EXCEL_BTN,
+  EXPORT_EXCEL_OUTLINE_BTN,
+  EXPORT_PDF_BTN,
+} from "@/lib/ui-styles";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
@@ -1077,18 +1084,18 @@ function EmployeeDirectoryPageInner() {
             )}
             {canManageEmployees && (
               <button
-                className={btn.outline}
+                className={EXPORT_EXCEL_BTN}
                 onClick={() => handleExport("all", "xlsx")}
                 disabled={isExportingExcel}
                 title="Export every employee matching the active filters (All Employees sheet + one sheet per branch) to Excel"
               >
-                <Download className="h-4 w-4" />
+                <FileSpreadsheet className="h-4 w-4" />
                 {isExportingExcel ? "Exporting..." : "Export Excel (All Branches)"}
               </button>
             )}
             {canManageEmployees && (
               <button
-                className={btn.outline}
+                className={EXPORT_EXCEL_OUTLINE_BTN}
                 onClick={() => handleExport(selectedBranch || "all", "xlsx")}
                 disabled={isExportingExcel}
                 title={
@@ -1097,23 +1104,23 @@ function EmployeeDirectoryPageInner() {
                     : "Export branch-wise Excel (one sheet per branch)"
                 }
               >
-                <Download className="h-4 w-4" />
+                <FileSpreadsheet className="h-4 w-4" />
                 Export Branch-wise (Excel)
               </button>
             )}
             {canManageEmployees && (
               <button
-                className={btn.outline}
+                className={EXPORT_PDF_BTN}
                 onClick={() => handleExport(selectedBranch || "all", "pdf")}
                 disabled={isExportingExcel}
                 title="Export the directory with the active journey / statutory / DOJ filters to PDF"
               >
-                <Download className="h-4 w-4" />
+                <FileText className="h-4 w-4" />
                 Export PDF
               </button>
             )}
             <button
-              className={btn.outline}
+              className={EXPORT_EXCEL_OUTLINE_BTN}
               onClick={exportSelectedCsv}
               disabled={selectedEmployees.length === 0}
               title="Export the selected employees to CSV"

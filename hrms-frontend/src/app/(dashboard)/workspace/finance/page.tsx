@@ -79,6 +79,8 @@ import { payrollApi } from "@/lib/api/payroll";
 import { useCurrency } from "@/lib/currency";
 import { useViewMode } from "@/context/ViewModeContext";
 import { generateTablePdf, downloadPdf } from "@/lib/pdf";
+import { usePdfBranding } from "@/lib/use-pdf-branding";
+import { EXPORT_EXCEL_OUTLINE_BTN, EXPORT_PDF_BTN } from "@/lib/ui-styles";
 
 // ── Date helpers ─────────────────────────────────────────────────────────────
 const pad = (n: number) => String(n).padStart(2, "0");
@@ -261,8 +263,9 @@ export default function FinancePage() {
   const queryClient = useQueryClient();
   const { currency, format } = useCurrency();
   const { user } = useViewMode();
+  const branding = usePdfBranding();
   const orgName =
-    user?.company?.name || user?.company?.companyName || undefined;
+    user?.company?.name || user?.company?.companyName || branding.companyName || undefined;
 
   const initial = presetRange("this_month");
   const [from, setFrom] = useState(initial.from);
@@ -531,6 +534,16 @@ export default function FinancePage() {
     const doc = await generateTablePdf({
       title: "Finance — Department Cost Summary",
       orgName,
+      logoDataUrl: branding.logoDataUrl,
+      poweredBy: branding.poweredBy,
+      signature:
+        branding.showSignature && (branding.signatoryName || branding.signatureDataUrl)
+          ? {
+              name: branding.signatoryName,
+              designation: branding.signatoryDesignation,
+              imageDataUrl: branding.signatureDataUrl,
+            }
+          : undefined,
       subtitle: `${from} → ${to}${branchId !== "all" ? ` · branch: ${branches.find((b) => b.id === branchId)?.name ?? branchId}` : ""}`,
       filename: `finance_summary_${from}_${to}.pdf`,
       currency,
@@ -736,49 +749,45 @@ export default function FinancePage() {
             subtitle="Register & detailed workbook use the month of the period start date"
             icon={FileSpreadsheet}
           >
-            <div className="flex flex-wrap gap-2">
-              <Button
-                variant="outline"
-                className="h-9 cursor-pointer text-xs font-semibold text-slate-700 hover:border-emerald-300 hover:bg-emerald-50/50"
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                className={EXPORT_EXCEL_OUTLINE_BTN}
                 onClick={handleRegister4Sheet}
               >
-                <FileSpreadsheet className="mr-1.5 h-3.5 w-3.5 text-emerald-600" />
+                <FileSpreadsheet className="h-3.5 w-3.5" />
                 Register (4-Sheet Excel)
-              </Button>
-              <Button
-                variant="outline"
-                className="h-auto cursor-pointer py-1.5 text-xs font-semibold text-slate-700 hover:border-emerald-300 hover:bg-emerald-50/50"
+              </button>
+              <button
+                type="button"
+                className={EXPORT_EXCEL_OUTLINE_BTN}
                 onClick={handleWageRegister}
                 disabled={wageRegisterPending}
+                title="Excel · Tamil Nadu Rule 78(1)(a) Register of Wages (Form XXVII)"
               >
                 {wageRegisterPending ? (
-                  <Loader2 className="mr-1.5 h-3.5 w-3.5 shrink-0 animate-spin text-emerald-600" />
+                  <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
                 ) : (
-                  <Download className="mr-1.5 h-3.5 w-3.5 shrink-0 text-emerald-600" />
+                  <FileSpreadsheet className="h-3.5 w-3.5 shrink-0" />
                 )}
-                <span className="inline-flex flex-col items-start leading-tight">
-                  Register of Wages (Form XXVII)
-                  <span className="text-[10px] font-normal text-slate-400">
-                    Excel · Tamil Nadu Rule 78(1)(a) format
-                  </span>
-                </span>
-              </Button>
-              <Button
-                variant="outline"
-                className="h-9 cursor-pointer text-xs font-semibold text-slate-700 hover:border-emerald-300 hover:bg-emerald-50/50"
+                Register of Wages (Form XXVII)
+              </button>
+              <button
+                type="button"
+                className={EXPORT_EXCEL_OUTLINE_BTN}
                 onClick={handleDetailedPayroll}
               >
-                <Download className="mr-1.5 h-3.5 w-3.5 text-emerald-600" />
+                <Download className="h-3.5 w-3.5" />
                 Detailed Payroll (Excel)
-              </Button>
-              <Button
-                variant="outline"
-                className="h-9 cursor-pointer text-xs font-semibold text-slate-700 hover:border-rose-300 hover:bg-rose-50/50"
+              </button>
+              <button
+                type="button"
+                className={EXPORT_PDF_BTN}
                 onClick={handleSummaryPdf}
               >
-                <FileText className="mr-1.5 h-3.5 w-3.5 text-rose-600" />
+                <FileText className="h-3.5 w-3.5" />
                 Download PDF
-              </Button>
+              </button>
             </div>
           </SectionCard>
 

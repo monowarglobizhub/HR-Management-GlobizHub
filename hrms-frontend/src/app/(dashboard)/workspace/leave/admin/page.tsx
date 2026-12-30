@@ -19,6 +19,7 @@ import {
   Clock,
   AlertCircle,
   BarChart3,
+  Undo2,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -62,6 +63,12 @@ function AdminLeaveApprovalPageInner() {
   const [rejectModalOpen, setRejectModalOpen] = useState(false);
   const [rejectTargetId, setRejectTargetId] = useState<string | null>(null);
   const [rejectionReason, setRejectionReason] = useState("");
+
+  // v3.51.0 — Revert APPROVED leave dialog state (back to PENDING or REJECTED)
+  const [revertModalOpen, setRevertModalOpen] = useState(false);
+  const [revertTargetId, setRevertTargetId] = useState<string | null>(null);
+  const [revertTargetStatus, setRevertTargetStatus] = useState<"PENDING" | "REJECTED">("PENDING");
+  const [revertReason, setRevertReason] = useState("");
 
   // Redirect users in Employee mode back to the standard leaves page
   useEffect(() => {
@@ -107,6 +114,44 @@ function AdminLeaveApprovalPageInner() {
     setRejectTargetId(id);
     setRejectionReason("");
     setRejectModalOpen(true);
+  };
+
+  // v3.51.0 — revert mutation (POST /leaves/:id/revert, management-only)
+  const revertMutation = useMutation({
+    mutationFn: ({ id, targetStatus, reason }: { id: string; targetStatus: "PENDING" | "REJECTED"; reason: string }) =>
+      leavesApi.revertLeave(id, { targetStatus, reason }),
+    onSuccess: (_res, vars) => {
+      toast(
+        vars.targetStatus === "PENDING"
+          ? "Leave reverted to pending — it now needs approval again."
+          : "Leave reverted and marked as rejected.",
+        "success"
+      );
+      queryClient.invalidateQueries({ queryKey: ["adminCompanyLeaves"] });
+      setRevertModalOpen(false);
+      setRevertTargetId(null);
+      setRevertReason("");
+    },
+    onError: (err: any) => {
+      toast(err?.response?.data?.message || "Revert failed — the leave is still approved.", "error");
+    },
+  });
+
+  const handleOpenRevert = (id: string, target: "PENDING" | "REJECTED") => {
+    setRevertTargetId(id);
+    setRevertTargetStatus(target);
+    setRevertReason("");
+    setRevertModalOpen(true);
+  };
+
+  const handleConfirmRevert = () => {
+    if (!revertReason.trim()) {
+      alert("A revert reason is required — it is recorded on the audit trail and shared with the employee.");
+      return;
+    }
+    if (revertTargetId) {
+      revertMutation.mutate({ id: revertTargetId, targetStatus: revertTargetStatus, reason: revertReason.trim() });
+    }
   };
 
   const handleConfirmReject = () => {
@@ -407,6 +452,16 @@ function AdminLeaveApprovalPageInner() {
                           )}
                         </>
                       )}
+                      {req.status === 'APPROVED' && (
+                        <button
+                          className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors"
+                          title="Revert this approved leave back to Pending or Rejected (management only). Balance days are returned and the action is audited."
+                          onClick={() => handleOpenRevert(req.id, 'PENDING')}
+                          disabled={revertMutation.isPending}
+                        >
+                          <Undo2 className="h-3.5 w-3.5" /> Revert
+                        </button>
+                      )}
                     </div>
                   </td>
                 </tr>
@@ -429,6 +484,64 @@ function AdminLeaveApprovalPageInner() {
           <X className="h-4 w-4" /> Reject selected
         </button>
       </BulkActionBar>
+
+      {/* v3.51.0 — REVERT APPROVED LEAVE MODAL */}
+      <Dialog open={revertModalOpen} onOpenChange={setRevertModalOpen}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle className="text-lg font-bold text-slate-900 flex items-center gap-2">
+              <Undo2 className="w-5 h-5 text-amber-500" />
+              Revert Approved Leave
+            </DialogTitle>
+            <DialogDescription className="text-xs text-slate-500">
+              The approved days are returned to the employee's balance inside a single transaction, an audit entry is written and the employee is notified. Blocked automatically if that month's payroll is already approved/paid.
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-3 py-2">
+            <label className="block text-xs font-semibold text-slate-700">Revert to</label>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setRevertTargetStatus("PENDING")}
+                className={`rounded-lg border p-3 text-left transition-colors ${revertTargetStatus === "PENDING" ? "border-indigo-500 bg-indigo-50 ring-1 ring-indigo-300" : "border-slate-200 bg-white hover:bg-slate-50"}`}
+              >
+                <span className="block text-sm font-semibold text-slate-900">Back to Pending</span>
+                <span className="block text-[11px] text-slate-500 mt-0.5">Needs approval again (corrections to dates/details first)</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setRevertTargetStatus("REJECTED")}
+                className={`rounded-lg border p-3 text-left transition-colors ${revertTargetStatus === "REJECTED" ? "border-rose-500 bg-rose-50 ring-1 ring-rose-300" : "border-slate-200 bg-white hover:bg-slate-50"}`}
+              >
+                <span className="block text-sm font-semibold text-slate-900">Mark as Rejected</span>
+                <span className="block text-[11px] text-slate-500 mt-0.5">Undo the approval and reject outright</span>
+              </button>
+            </div>
+            <label className="block text-xs font-semibold text-slate-700">Reason (required)</label>
+            <textarea
+              rows={3}
+              placeholder="e.g. Duplicate request, wrong dates, employee was actually on duty..."
+              value={revertReason}
+              onChange={(e) => setRevertReason(e.target.value)}
+              className="w-full text-sm rounded-md border border-slate-300 p-2.5 focus:outline-none focus:ring-1 focus:ring-amber-500"
+            />
+          </div>
+
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setRevertModalOpen(false)}>
+              Cancel
+            </Button>
+            <Button
+              onClick={handleConfirmRevert}
+              disabled={revertMutation.isPending}
+              className="bg-amber-600 hover:bg-amber-700 text-white"
+            >
+              {revertMutation.isPending ? "Reverting..." : revertTargetStatus === "PENDING" ? "Revert to Pending" : "Revert & Reject"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       {/* REJECTION REASON MODAL */}
       <Dialog open={rejectModalOpen} onOpenChange={setRejectModalOpen}>

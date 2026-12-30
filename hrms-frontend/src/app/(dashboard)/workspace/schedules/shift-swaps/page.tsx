@@ -74,20 +74,10 @@ export default function ShiftSwapsPage() {
   queryFn: async () => {
     if (!targetEmployeeId || !date) return null;
 
-    console.log("================================");
-    console.log("🔍 FETCHING TARGET SCHEDULE");
-    console.log("Target Employee ID:", targetEmployeeId);
-    console.log("Selected Date:", date);
-    console.log("================================");
-
     // Central api instance attaches the JWT and gateway routing automatically.
     const res = await api.get(`/schedules/employee/${targetEmployeeId}`, {
       params: { date },
     });
-
-    console.log("✅ API STATUS:", res.status);
-    console.log("✅ API RESPONSE:", res.data);
-    console.log("✅ API RESPONSE JSON:", JSON.stringify(res.data, null, 2));
 
     return res.data;
   },

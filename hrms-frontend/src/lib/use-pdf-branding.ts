@@ -25,11 +25,22 @@ export function usePdfBranding() {
     retry: false,
   });
 
-  const logoUrl: string | null = settingsQ.data?.companyLogo ?? null;
+  // Prefer dedicated output-document / payslip logo when configured, falling
+  // back to the general company logo so EVERY generated PDF carries the logo.
+  const logoUrl: string | null =
+    settingsQ.data?.payslipLogo ?? settingsQ.data?.companyLogo ?? null;
+  const generalLogoUrl: string | null = settingsQ.data?.companyLogo ?? null;
   const logoQ = useQuery<string | null>({
     queryKey: ["companyLogoDataUrl", logoUrl],
     queryFn: () => loadLogoDataUrl(logoUrl),
     enabled: !!logoUrl,
+    staleTime: Infinity,
+  });
+  const sigUrl: string | null = settingsQ.data?.payslipSignatureUrl ?? null;
+  const sigQ = useQuery<string | null>({
+    queryKey: ["companySigDataUrl", sigUrl],
+    queryFn: () => loadLogoDataUrl(sigUrl),
+    enabled: !!sigUrl,
     staleTime: Infinity,
   });
 
@@ -61,7 +72,12 @@ export function usePdfBranding() {
     companyName: (settingsQ.data?.companyName ?? undefined) as string | undefined,
     address: (settingsQ.data?.officeAddress ?? undefined) as string | undefined,
     logoUrl,
+    generalLogoUrl,
     logoDataUrl: logoQ.data ?? null,
+    showSignature: settingsQ.data?.payslipShowSignature !== false,
+    signatureDataUrl: sigQ.data ?? null,
+    signatoryName: (settingsQ.data?.payslipSignatoryName ?? undefined) as string | undefined,
+    signatoryDesignation: (settingsQ.data?.payslipSignatoryDesignation ?? undefined) as string | undefined,
     /** true = render the "Powered by GlobizHR" footer */
     poweredBy: settingsQ.data?.showPoweredBy !== false && !isPaid,
     isPaid,

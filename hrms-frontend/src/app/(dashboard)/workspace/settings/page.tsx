@@ -989,20 +989,22 @@ function SettingsPageInner() {
             Manage your organization's core configuration and rules.
           </p>
         </div>
-        <Button
-          onClick={handleSave}
-          disabled={saveMutation.isPending || isUploading}
-          variant="default"
-          size="default"
-          className="w-full shrink-0 sm:w-auto"
-        >
-          {saveMutation.isPending ? (
-            <Loader2 className="w-4 h-4 mr-2 animate-spin" />
-          ) : (
-            <Save className="w-4 h-4 mr-2" />
-          )}
-          Save Changes
-        </Button>
+        {!["organization", "import", "email", "ticker", "insurance"].includes(activeTab) && (
+          <Button
+            onClick={handleSave}
+            disabled={saveMutation.isPending || isUploading}
+            variant="default"
+            size="default"
+            className="w-full shrink-0 sm:w-auto"
+          >
+            {saveMutation.isPending ? (
+              <Loader2 className="w-4 h-4 mr-2 animate-spin" />
+            ) : (
+              <Save className="w-4 h-4 mr-2" />
+            )}
+            Save Changes
+          </Button>
+        )}
       </div>
 
       {/* v3.36.0 — navigation lives in the settings second sidebar
@@ -1938,12 +1940,12 @@ function SettingsPageInner() {
                               ? `Head: ${branch.headEmployee.firstName} ${branch.headEmployee.lastName}`
                               : "No branch head assigned"}
                             {branch.latitude != null && branch.longitude != null
-                              ? ` · 📍 ${branch.latitude}, ${branch.longitude}`
+                              ? ` · GPS ${branch.latitude}, ${branch.longitude}`
                               : ""}
                             {(branch.wifiSsids?.length ?? 0) > 0
-                              ? ` · 📶 ${branch.wifiSsids.length} Wi-Fi network${branch.wifiSsids.length > 1 ? "s" : ""}`
+                              ? ` · Wi-Fi ${branch.wifiSsids.length} network${branch.wifiSsids.length > 1 ? "s" : ""}`
                               : (branch.effective?.wifiSsids?.length ?? 0) > 0
-                              ? ` · 📶 ${branch.effective!.wifiSsids.length} Wi-Fi (inherited)`
+                              ? ` · Wi-Fi ${branch.effective!.wifiSsids.length} (inherited)`
                               : ""}
                             {branch.gstNumber ? ` · GST ${branch.gstNumber}` : ""}
                             {!branch.gstNumber && branch.panNumber ? ` · PAN ${branch.panNumber}` : ""}

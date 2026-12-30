@@ -2,7 +2,10 @@
 
 import React, { useRef } from "react";
 import { generateInvoicePdf, downloadPdf } from "@/lib/pdf";
+import { usePdfBranding } from "@/lib/use-pdf-branding";
+import { EXPORT_PDF_BTN } from "@/lib/ui-styles";
 import {
+  FileText,
   Printer,
   X,
   CheckCircle2,
@@ -88,13 +91,16 @@ interface Props {
 
 export default function InvoiceReceiptModal({ invoice, isOpen, onClose }: Props) {
   const printRef = useRef<HTMLDivElement>(null);
+  const branding = usePdfBranding();
 
   if (!isOpen || !invoice) return null;
 
-  // ✅ PDF via jsPDF (real vector PDF — replaces the window.print flow)
+  // PDF via jsPDF (real vector PDF — replaces the window.print flow)
   const handlePrint = async () => {
     const doc = await generateInvoicePdf({
       invoiceNumber: invoice.invoiceNumber,
+      logoDataUrl: branding.logoDataUrl,
+      poweredBy: branding.poweredBy,
       status: invoice.status,
       createdAt: invoice.createdAt,
       dueDate: invoice.dueDate,
@@ -191,10 +197,11 @@ export default function InvoiceReceiptModal({ invoice, isOpen, onClose }: Props)
 
           <div className="flex items-center gap-2">
             <button
+              type="button"
               onClick={handlePrint}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-primary text-primary-foreground text-xs font-medium hover:bg-primary/90 transition-colors shadow-xs"
+              className={EXPORT_PDF_BTN}
             >
-              <Printer className="h-3.5 w-3.5" />
+              <FileText className="h-3.5 w-3.5" />
               Print / Save PDF
             </button>
             <button

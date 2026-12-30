@@ -32,6 +32,8 @@ import {
   X,
   Gift,
   Landmark,
+  Mail,
+  Upload,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -62,11 +64,13 @@ import {
 import { TableSkeleton } from "@/components/skeletons";
 import { Badge } from "@/components/ui/badge";
 import { generatePayslipPdf, generateTablePdf, downloadPdf, loadLogoDataUrl } from "@/lib/pdf";
+import { EXPORT_EXCEL_OUTLINE_BTN, EXPORT_PDF_BTN, EXPORT_PDF_OUTLINE_BTN } from "@/lib/ui-styles";
 import { SectionCard, twoCol } from "@/components/ui/kit";
 import { AreaTrend, DonutChart, compact } from "@/components/ui/charts";
 import { usePdfBranding } from "@/lib/use-pdf-branding";
 import { getCompanyCurrency, useCurrency } from "@/lib/currency";
 import BatchPayrollPanel from "@/components/payroll/BatchPayrollPanel";
+import { PayrollImportModal } from "@/components/payroll/PayrollImportModal";
 import { ComingSoonStrip } from "@/components/common/ComingSoon";
 
 // Month names for the statutory Register of Wages (Excel) download filename
@@ -129,6 +133,9 @@ export default function HRPayrollDashboard() {
   const [isHoldModalOpen, setIsHoldModalOpen] = useState(false);
   const [holdRecordId, setHoldRecordId] = useState("");
   const [holdReason, setHoldReason] = useState("");
+
+  // v3.51.0 — bulk import modals (salary structures / historical payrolls)
+  const [importModalMode, setImportModalMode] = useState<"salary-structures" | "historical" | null>(null);
 
   // F&F Settlement state
   const [isSettlementModalOpen, setIsSettlementModalOpen] = useState(false);
@@ -332,6 +339,7 @@ export default function HRPayrollDashboard() {
       lopDays: payslip.unpaidLeaves ?? undefined,
       currency,
       templateId: empBranch.payslipTemplate || cSettings.payslipTemplate || "classic-bank",
+      customTemplates: cSettings.payslipCustomTemplates,
       addressMode: empBranch.payslipAddressMode || cSettings.payslipAddressMode || "BRANCH",
       showBankDetails: cSettings.payslipShowBankDetails,
       showSignature: cSettings.payslipShowSignature !== false,
@@ -793,10 +801,10 @@ export default function HRPayrollDashboard() {
           </div>
 
           <div className="flex gap-2 flex-wrap">
-            {/* ✅ SALARY SHEET PDF (jsPDF, client-side) */}
+            {/* SALARY SHEET PDF (jsPDF, client-side) */}
             <Button
               variant="outline"
-              className="h-9 text-slate-700 border-slate-200 hover:border-emerald-300 hover:bg-emerald-50/50 text-xs font-semibold cursor-pointer"
+              className={EXPORT_PDF_OUTLINE_BTN}
               onClick={async () => {
                 const rows = (payrolls || []).map((p: any) => [
                   `${p.employee?.firstName || ""} ${p.employee?.lastName || ""}`.trim(),
@@ -818,6 +826,14 @@ export default function HRPayrollDashboard() {
                   currency: getCompanyCurrency(JSON.parse(localStorage.getItem("user") || "{}")),
                   logoDataUrl: branding.logoDataUrl,
                   poweredBy: branding.poweredBy,
+                  signature:
+                    branding.showSignature && (branding.signatoryName || branding.signatureDataUrl)
+                      ? {
+                          name: branding.signatoryName,
+                          designation: branding.signatoryDesignation,
+                          imageDataUrl: branding.signatureDataUrl,
+                        }
+                      : undefined,
                   columns: [
                     { header: "Employee", width: 2.4 },
                     { header: "Code", width: 1 },
@@ -839,13 +855,13 @@ export default function HRPayrollDashboard() {
                 downloadPdf(doc, `salary_sheet_${selectedMonth}_${selectedYear}.pdf`);
               }}
             >
-              <FileText className="w-3.5 h-3.5 mr-1.5 text-emerald-600" /> Salary Sheet PDF
+              <FileText className="w-3.5 h-3.5 mr-1.5 text-rose-600" /> Salary Sheet PDF
             </Button>
 
             {/* MONTHLY SALARY SHEET & ECR COMPLIANCE EXPORT */}
             <Button
               variant="outline"
-              className="h-9 text-slate-700 border-slate-200 hover:border-emerald-300 hover:bg-emerald-50/50 text-xs font-semibold cursor-pointer"
+              className={EXPORT_EXCEL_OUTLINE_BTN}
               onClick={async () => {
                 try {
                   const res = await payrollApi.getMonthlySalarySheet(Number(selectedMonth), Number(selectedYear));
@@ -875,10 +891,28 @@ export default function HRPayrollDashboard() {
               <Download className="w-3.5 h-3.5 mr-1.5 text-emerald-600" /> Salary Sheet (ECR)
             </Button>
 
+            {/* v3.51.0 — BULK IMPORT: salary structures + historical payrolls */}
+            <Button
+              variant="outline"
+              className={EXPORT_EXCEL_OUTLINE_BTN}
+              title="Bulk import salary structures from an Excel/CSV file (upserts each employee's structure)"
+              onClick={() => setImportModalMode("salary-structures")}
+            >
+              <Upload className="w-3.5 h-3.5 mr-1.5 text-indigo-600" /> Import Salary Structures
+            </Button>
+            <Button
+              variant="outline"
+              className={EXPORT_EXCEL_OUTLINE_BTN}
+              title="Bulk import old payroll months (records saved as PAID so history stays complete)"
+              onClick={() => setImportModalMode("historical")}
+            >
+              <Upload className="w-3.5 h-3.5 mr-1.5 text-violet-600" /> Import Historical Payrolls
+            </Button>
+
             {/* STATUTORY REGISTER OF WAGES (EXCEL) — mirrors the business payroll template */}
             <Button
               variant="outline"
-              className="h-9 text-slate-700 border-slate-200 hover:border-emerald-300 hover:bg-emerald-50/50 text-xs font-semibold cursor-pointer"
+              className={EXPORT_EXCEL_OUTLINE_BTN}
               onClick={async () => {
                 try {
                   const res = await payrollApi.getSalaryRegisterXlsx(Number(selectedMonth), Number(selectedYear));
@@ -912,7 +946,7 @@ export default function HRPayrollDashboard() {
             {/* v3.21.0: 4-SHEET PAYROLL REGISTER (EXCEL) — corporate template */}
             <Button
               variant="outline"
-              className="h-9 text-slate-700 border-slate-200 hover:border-emerald-300 hover:bg-emerald-50/50 text-xs font-semibold cursor-pointer"
+              className={EXPORT_EXCEL_OUTLINE_BTN}
               onClick={async () => {
                 try {
                   const res = await financeApi.getRegister4SheetXlsx(Number(selectedMonth), Number(selectedYear));
@@ -951,10 +985,37 @@ export default function HRPayrollDashboard() {
               <Landmark className="w-3.5 h-3.5 mr-1.5 text-indigo-600" /> Finance Dashboard
             </Link>
 
+            {/* BANK PAYOUT ADVICE CSV (NEFT / RTGS BULK UPLOAD) */}
+            <button
+              type="button"
+              className={EXPORT_EXCEL_OUTLINE_BTN}
+              title="Download NEFT/RTGS bank payout advice CSV for this month"
+              onClick={async () => {
+                try {
+                  const res = await api.get("/payroll/bank-advice", {
+                    params: { month: Number(selectedMonth), year: Number(selectedYear) },
+                    responseType: "blob",
+                  });
+                  const url = window.URL.createObjectURL(new Blob([res.data], { type: "text/csv;charset=utf-8;" }));
+                  const link = document.createElement("a");
+                  link.href = url;
+                  link.setAttribute("download", `bank_payout_advice_${selectedMonth.padStart(2, "0")}_${selectedYear}.csv`);
+                  document.body.appendChild(link);
+                  link.click();
+                  link.remove();
+                  window.URL.revokeObjectURL(url);
+                } catch (err: any) {
+                  alert(err?.response?.data?.message || "No approved payroll records found for bank advice.");
+                }
+              }}
+            >
+              <Landmark className="w-3.5 h-3.5" /> Bank Advice (.csv)
+            </button>
+
             {/* ACCOUNTING JOURNAL VOUCHER (JV) EXPORT */}
             <Button
               variant="outline"
-              className="h-9 text-slate-700 border-slate-200 text-xs font-semibold"
+              className={EXPORT_EXCEL_OUTLINE_BTN}
               onClick={async () => {
                 try {
                   const res = await payrollApi.getJournalVoucher(Number(selectedMonth), Number(selectedYear), "csv");
@@ -965,6 +1026,7 @@ export default function HRPayrollDashboard() {
                   document.body.appendChild(link);
                   link.click();
                   link.remove();
+                  window.URL.revokeObjectURL(url);
                 } catch (err: any) {
                   let msg = "No payroll records found for this period. Please run payroll first.";
                   if (err.response?.data instanceof Blob) {
@@ -986,7 +1048,7 @@ export default function HRPayrollDashboard() {
             {/* FORM 24Q e-TDS EXPORT */}
             <Button
               variant="outline"
-              className="h-9 text-slate-700 border-slate-200 text-xs font-semibold"
+              className={EXPORT_EXCEL_OUTLINE_BTN}
               onClick={async () => {
                 try {
                   const m = Number(selectedMonth);
@@ -1000,6 +1062,7 @@ export default function HRPayrollDashboard() {
                   document.body.appendChild(link);
                   link.click();
                   link.remove();
+                  window.URL.revokeObjectURL(url);
                 } catch (err: any) {
                   let msg = "Failed to export Form 24Q text file.";
                   if (err.response?.data instanceof Blob) {
@@ -1539,11 +1602,51 @@ export default function HRPayrollDashboard() {
                       </Button>
                     )}
 
+                    {/* Recalculate Single Payroll Record */}
+                    {record.status !== "PAID" && (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        title="Recalculate this payroll record from latest attendance & salary structure"
+                        className="text-muted-foreground hover:text-foreground text-xs"
+                        onClick={async (e) => {
+                          e.stopPropagation();
+                          try {
+                            await api.post(`/payroll/${record.id}/recalculate`);
+                            queryClient.invalidateQueries({ queryKey: ["companyPayroll"] });
+                          } catch (err: any) {
+                            alert(err?.response?.data?.message || "Could not recalculate payroll record.");
+                          }
+                        }}
+                      >
+                        <RefreshCw className="w-3.5 h-3.5" />
+                      </Button>
+                    )}
+
+                    {/* Send Payslip Email */}
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      title="Email this payslip to the employee"
+                      className="text-muted-foreground hover:text-foreground text-xs"
+                      onClick={async (e) => {
+                        e.stopPropagation();
+                        try {
+                          await api.post(`/payroll/${record.id}/send-email`);
+                          alert("Payslip email sent.");
+                        } catch (err: any) {
+                          alert(err?.response?.data?.message || "Could not send payslip email.");
+                        }
+                      }}
+                    >
+                      <Mail className="w-3.5 h-3.5" />
+                    </Button>
+
                     {/* Fixed Payslip Preview Button */}
                     <Button
                       variant="ghost"
                       size="sm"
-                      className="text-indigo-600 hover:bg-indigo-50 text-xs"
+                      className="text-primary hover:bg-primary/10 text-xs"
                       onClick={(e) => {
                         e.stopPropagation();
                         setSelectedPayslip(record); // This triggers the Modal!
@@ -1566,7 +1669,7 @@ export default function HRPayrollDashboard() {
           if (!isOpen) setSelectedPayslip(null);
         }}
       >
-        <DialogContent className="sm:max-w-3xl bg-white max-h-[90vh] overflow-y-auto">
+        <DialogContent className="sm:max-w-3xl bg-card border-border max-h-[90vh] overflow-y-auto">
           <DialogHeader className="print:hidden">
             <DialogTitle>Official Payslip</DialogTitle>
             <DialogDescription className="hidden">
@@ -1815,8 +1918,9 @@ export default function HRPayrollDashboard() {
             <Button variant="outline" onClick={() => setSelectedPayslip(null)}>
               Close
             </Button>
-            <Button
-              className="bg-indigo-600 hover:bg-indigo-700 text-white"
+            <button
+              type="button"
+              className={EXPORT_PDF_BTN}
               onClick={() => {
                 api.post(`/payroll/${selectedPayslip.id}/log-download`, {}, {
                   headers: { Authorization: `Bearer ${getToken()}` }
@@ -1824,15 +1928,15 @@ export default function HRPayrollDashboard() {
                 handleAdminPayslipPdf(selectedPayslip);
               }}
             >
-              <Download className="w-4 h-4 mr-2" /> Download PDF (jsPDF)
-            </Button>
+              <FileText className="w-4 h-4" /> Download PDF
+            </button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
 
       {/* HOLD SALARY DIALOG */}
       <Dialog open={isHoldModalOpen} onOpenChange={setIsHoldModalOpen}>
-        <DialogContent className="sm:max-w-md bg-white">
+        <DialogContent className="sm:max-w-md bg-card border-border">
           <DialogHeader>
             <DialogTitle className="flex items-center text-amber-700">
               <Ban className="w-5 h-5 mr-2" /> Place Salary on Hold
@@ -1866,7 +1970,7 @@ export default function HRPayrollDashboard() {
 
       {/* FULL & FINAL SETTLEMENT (F&F) DIALOG */}
       <Dialog open={isSettlementModalOpen} onOpenChange={setIsSettlementModalOpen}>
-        <DialogContent className="max-w-2xl bg-white max-h-[90vh] overflow-y-auto">
+        <DialogContent className="max-w-2xl bg-card border-border max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle className="flex items-center text-rose-700">
               <UserMinus className="w-5 h-5 mr-2" /> Full & Final Settlement (F&F Engine)
@@ -1993,7 +2097,7 @@ export default function HRPayrollDashboard() {
 
       {/* TAX DECLARATIONS VERIFICATION DIALOG */}
       <Dialog open={isTaxVerifModalOpen} onOpenChange={setIsTaxVerifModalOpen}>
-        <DialogContent className="max-w-3xl bg-white max-h-[90vh] overflow-y-auto">
+        <DialogContent className="max-w-3xl bg-card border-border max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle className="flex items-center text-indigo-700">
               <ShieldCheck className="w-5 h-5 mr-2" /> Income Tax (IT) Declarations & Proofs Review
@@ -2077,6 +2181,15 @@ export default function HRPayrollDashboard() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {/* v3.51.0 — bulk import modals (salary structures / historical payrolls) */}
+      {importModalMode && (
+        <PayrollImportModal
+          open
+          onOpenChange={(op) => !op && setImportModalMode(null)}
+          mode={importModalMode}
+        />
+      )}
     </div>
   );
 }

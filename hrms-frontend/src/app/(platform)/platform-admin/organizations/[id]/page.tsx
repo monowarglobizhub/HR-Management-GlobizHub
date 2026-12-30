@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState, use } from "react";
+import { TAB_BAR_CONTAINER, TAB_ITEM_ACTIVE, TAB_ITEM_BASE, TAB_ITEM_IDLE } from "@/lib/ui-styles";
 import Link from "next/link";
 import platformApi from "@/lib/platform-api";
 import { ControlledAccessModal } from "@/components/platform/ControlledAccessModal";
@@ -259,21 +260,18 @@ export default function OrganizationDetailsPage({
       </div>
 
       {/* 9 Tabs Navigation Strip */}
-      <div className="flex items-center gap-1 border-b border-border overflow-x-auto pb-1 scrollbar-thin scrollbar-thumb-slate-800">
+      <div className={TAB_BAR_CONTAINER}>
         {TABS.map((tab) => {
           const Icon = tab.icon;
           const isActive = activeTab === tab.key;
           return (
             <button
               key={tab.key}
+              type="button"
               onClick={() => setActiveTab(tab.key)}
-              className={`flex items-center gap-2 px-3.5 py-2.5 text-xs font-semibold whitespace-nowrap rounded-xl transition-all ${
-                isActive
-                  ? "bg-sky-500/15 text-foreground border border-primary/30 shadow-sm"
-                  : "text-muted-foreground hover:text-foreground hover:bg-card"
-              }`}
+              className={`${TAB_ITEM_BASE} gap-1.5 ${isActive ? TAB_ITEM_ACTIVE : TAB_ITEM_IDLE}`}
             >
-              <Icon className={`h-4 w-4 ${isActive ? "text-primary" : "text-muted-foreground"}`} />
+              <Icon className={`h-3.5 w-3.5 ${isActive ? "text-primary" : ""}`} />
               <span>{tab.label}</span>
             </button>
           );

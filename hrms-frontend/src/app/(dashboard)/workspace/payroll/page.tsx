@@ -9,6 +9,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import api from "@/lib/api";
 import { payrollApi } from "@/lib/api/payroll";
 import { attendanceApi } from "@/lib/api/attendance";
+import { EXPORT_EXCEL_OUTLINE_BTN } from "@/lib/ui-styles";
 import {
   Calculator,
   CheckCircle2,
@@ -441,32 +442,35 @@ function PayrollDashboardInner() {
         actions={
           <>
             <button
-              className={btn.outline}
+              type="button"
+              className={EXPORT_EXCEL_OUTLINE_BTN}
               onClick={() => downloadWorkbook("payroll")}
               disabled={downloading !== null}
             >
               {downloading === "payroll" ? (
                 <Loader2 className="h-4 w-4 animate-spin" />
               ) : (
-                <FileSpreadsheet className="h-4 w-4 text-emerald-600" />
+                <FileSpreadsheet className="h-4 w-4" />
               )}
               Detailed Payroll (Excel)
             </button>
             <button
-              className={btn.outline}
+              type="button"
+              className={EXPORT_EXCEL_OUTLINE_BTN}
               onClick={() => downloadWorkbook("attendance")}
               disabled={downloading !== null}
             >
               {downloading === "attendance" ? (
                 <Loader2 className="h-4 w-4 animate-spin" />
               ) : (
-                <Download className="h-4 w-4 text-indigo-600" />
+                <FileSpreadsheet className="h-4 w-4" />
               )}
               Attendance (Excel)
             </button>
-            {/* v3.18.0: employer statutory challans (same Excel group) */}
+            {/* employer statutory challans (same Excel group) */}
             <button
-              className={btn.outline}
+              type="button"
+              className={EXPORT_EXCEL_OUTLINE_BTN}
               onClick={() => downloadChallan("pf")}
               disabled={downloading !== null}
               title="Employer PF challan workbook — remittance summary + ECR rows"
@@ -474,12 +478,13 @@ function PayrollDashboardInner() {
               {downloading === "pf-challan" ? (
                 <Loader2 className="h-4 w-4 animate-spin" />
               ) : (
-                <ShieldCheck className="h-4 w-4 text-indigo-600" />
+                <ShieldCheck className="h-4 w-4" />
               )}
               PF Challan (Excel)
             </button>
             <button
-              className={btn.outline}
+              type="button"
+              className={EXPORT_EXCEL_OUTLINE_BTN}
               onClick={() => downloadChallan("esi")}
               disabled={downloading !== null}
               title="Employer ESIC challan workbook — contribution summary"
@@ -487,7 +492,7 @@ function PayrollDashboardInner() {
               {downloading === "esic-challan" ? (
                 <Loader2 className="h-4 w-4 animate-spin" />
               ) : (
-                <HeartPulse className="h-4 w-4 text-rose-600" />
+                <HeartPulse className="h-4 w-4" />
               )}
               ESIC Challan (Excel)
             </button>
@@ -585,7 +590,7 @@ function PayrollDashboardInner() {
       </div>
 
       <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
-        <TabsList className="w-full max-w-xl grid grid-cols-3 bg-slate-100">
+        <TabsList className="w-full max-w-xl grid grid-cols-3 bg-muted/60 border border-border">
           <TabsTrigger value="run"><PlayCircle className="w-4 h-4 mr-2" /> Run Payroll</TabsTrigger>
           <TabsTrigger value="review"><ClipboardCheck className="w-4 h-4 mr-2" /> Review &amp; Approve</TabsTrigger>
           <TabsTrigger value="structures"><Settings2 className="w-4 h-4 mr-2" /> Salary Structures</TabsTrigger>

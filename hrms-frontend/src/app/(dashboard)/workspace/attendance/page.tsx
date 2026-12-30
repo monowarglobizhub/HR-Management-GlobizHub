@@ -38,7 +38,10 @@ import {
   Loader2,
   AlarmClock,
   Timer,
+  Upload,
 } from "lucide-react";
+import { BulkImportAttendanceModal } from "@/components/attendance/BulkImportAttendanceModal";
+import { EXPORT_EXCEL_BTN, EXPORT_EXCEL_OUTLINE_BTN, SECONDARY_ACTION_BTN } from "@/lib/ui-styles";
 import {
   Card,
   CardContent,
@@ -283,6 +286,7 @@ export default function AttendanceHubPage() {
 
   // Regularization Dialog State
   const [isRegularizeOpen, setIsRegularizeOpen] = useState(false);
+  const [isImportOpen, setIsImportOpen] = useState(false);
   const [regularizeDate, setRegularizeDate] = useState(getTenantToday());
   const [requestedCheckIn, setRequestedCheckIn] = useState("09:00");
   const [requestedCheckOut, setRequestedCheckOut] = useState("18:00");
@@ -875,25 +879,37 @@ export default function AttendanceHubPage() {
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
-          <Button
-            variant="outline"
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
             onClick={() => {
-                      setCorrectionType("CHECK_IN_OUT");
-                      setIsRegularizeOpen(true);
-                    }}
-            className="flex items-center gap-1.5 shadow-sm"
+              setCorrectionType("CHECK_IN_OUT");
+              setIsRegularizeOpen(true);
+            }}
+            className={SECONDARY_ACTION_BTN}
           >
             <CalendarDays className="w-4 h-4 text-primary" />
             Request Regularization
-          </Button>
+          </button>
 
           {isPrivileged && (
-            <Button
+            <button
+              type="button"
+              onClick={() => setIsImportOpen(true)}
+              className={SECONDARY_ACTION_BTN}
+              title="Bulk import historical attendance from Excel or CSV with column mapping"
+            >
+              <Upload className="w-4 h-4 text-emerald-600" />
+              Import Attendance
+            </button>
+          )}
+
+          {isPrivileged && (
+            <button
+              type="button"
               onClick={handleExportExcel}
               disabled={exportingExcel}
-              variant="outline"
-              className="flex items-center gap-1.5 shadow-sm"
+              className={EXPORT_EXCEL_OUTLINE_BTN}
               title={`Download the monthly attendance workbook for ${new Date(
                 Number(selectedDate.slice(0, 4)),
                 Number(selectedDate.slice(5, 7)) - 1,
@@ -901,23 +917,23 @@ export default function AttendanceHubPage() {
               ).toLocaleString("en-US", { month: "long", year: "numeric" })}`}
             >
               {exportingExcel ? (
-                <Loader2 className="w-4 h-4 animate-spin text-primary" />
+                <Loader2 className="w-4 h-4 animate-spin" />
               ) : (
-                <FileSpreadsheet className="w-4 h-4 text-emerald-600" />
+                <FileSpreadsheet className="w-4 h-4" />
               )}
               Export Excel
-            </Button>
+            </button>
           )}
 
           {isPrivileged && (
-            <Button
+            <button
+              type="button"
               onClick={handleExportCsv}
-              variant="default"
-              className="bg-primary hover:bg-primary/90 text-secondary font-semibold flex items-center gap-1.5 shadow-sm"
+              className={EXPORT_EXCEL_BTN}
             >
               <Download className="w-4 h-4" />
               Export Register (.csv)
-            </Button>
+            </button>
           )}
         </div>
       </div>
@@ -2289,6 +2305,15 @@ export default function AttendanceHubPage() {
           </form>
         </DialogContent>
       </Dialog>
+
+      <BulkImportAttendanceModal
+        open={isImportOpen}
+        onOpenChange={setIsImportOpen}
+        onImported={() => {
+          void queryClient.invalidateQueries({ queryKey: ["attendanceRecords"] });
+          void queryClient.invalidateQueries({ queryKey: ["attendanceStats"] });
+        }}
+      />
     </div>
   );
 }

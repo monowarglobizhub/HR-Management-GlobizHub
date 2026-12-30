@@ -33,6 +33,7 @@ import {
   AdminSetAttendanceDto,
   AdminReissueClockDto,
   AdminReissueClockBulkDto,
+  ImportAttendanceDto,
 } from './dto/admin-attendance.dto';
 import { parseWallClockIso } from '../common/time';
 import { FieldApprovalDecisionDto } from './dto/field-approval.dto';
@@ -302,6 +303,17 @@ export class AttendanceController {
       req.user.sub,
       req.user.companyId,
       dto,
+    );
+  }
+
+  // v3.49.0 — Bulk import historical attendance rows (mapped via Excel/CSV UI)
+  @Post('import')
+  @RequirePermissions('attendance.manage')
+  async importAttendance(@Request() req, @Body() dto: ImportAttendanceDto) {
+    return this.attendanceService.importAttendanceRows(
+      req.user.sub,
+      req.user.companyId,
+      dto.rows || [],
     );
   }
 

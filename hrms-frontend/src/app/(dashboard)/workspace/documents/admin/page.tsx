@@ -1,6 +1,8 @@
 "use client";
 
 import { useMemo, useState, useEffect } from "react";
+import { EXPORT_EXCEL_OUTLINE_BTN } from "@/lib/ui-styles";
+import { csvSafeCell } from "@/lib/csvSafe";
 import { useRouter } from "next/navigation";
 import api, { documentsApi, employeesApi } from "@/lib/api";
 import { 
@@ -356,9 +358,40 @@ export default function EnterpriseAdminDocumentHub() {
               </Select>
             </div>
             
-            <Button variant="outline" className="border-slate-200 text-slate-600 bg-white hover:bg-slate-50 shrink-0">
-              <Download className="w-4 h-4 mr-2" /> Export
-            </Button>
+            <button
+              type="button"
+              className={EXPORT_EXCEL_OUTLINE_BTN}
+              disabled={filteredDocs.length === 0}
+              onClick={() => {
+                const header = ["Employee", "Employee Code", "Document", "Category", "Status", "Submitted At"];
+                const lines = [
+                  header.map(csvSafeCell).join(","),
+                  ...filteredDocs.map((d: any) =>
+                    [
+                      `${d.employee?.firstName || ""} ${d.employee?.lastName || ""}`.trim(),
+                      d.employee?.employeeCode || "",
+                      d.title || d.name || "",
+                      d.category || "",
+                      d.status || "",
+                      d.updatedAt || d.createdAt || "",
+                    ]
+                      .map(csvSafeCell)
+                      .join(","),
+                  ),
+                ];
+                const blob = new Blob(["\uFEFF" + lines.join("\r\n")], { type: "text/csv;charset=utf-8;" });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement("a");
+                a.href = url;
+                a.download = "employee_documents.csv";
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+                URL.revokeObjectURL(url);
+              }}
+            >
+              <Download className="w-4 h-4" /> Export CSV
+            </button>
           </div>
 
           {/* 5 & 6. EMPLOYEE DOCUMENT TABLE */}

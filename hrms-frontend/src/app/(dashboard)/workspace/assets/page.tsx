@@ -27,6 +27,7 @@ import { btn, PageHeader, SectionCard } from "@/components/ui/kit";
 import { DonutChart, HBars } from "@/components/ui/charts";
 import { Input } from "@/components/ui/input";
 import { useBranchStore } from "@/store/useBranchStore";
+import { EXPORT_EXCEL_OUTLINE_BTN } from "@/lib/ui-styles";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -547,7 +548,7 @@ function AssetsPageInner() {
           actions={
             isAdmin && (
               <>
-                <button className={btn.outline} onClick={exportCsv} title="Download the full asset register as CSV">
+                <button type="button" className={EXPORT_EXCEL_OUTLINE_BTN} onClick={exportCsv} title="Download the full asset register as CSV">
                   <Download className="h-4 w-4" /> Export CSV
                 </button>
                 <button className={btn.outline} onClick={() => setShowCategory(true)}>

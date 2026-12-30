@@ -2,9 +2,12 @@
 
 import { resolveAssetUrl } from "@/lib/api";
 import {
-  getPayslipTemplate,
+  DEFAULT_SECTION_ORDER,
+  resolvePayslipTemplate,
   type PayslipAddressMode,
+  type PayslipSectionKey,
   type PayslipTemplateId,
+  type PayslipTemplateMeta,
 } from "@/lib/payslipTemplates";
 
 // src/lib/pdf.ts
@@ -413,14 +416,24 @@ export interface PayslipPdfData {
   paidDays?: number;
   lopDays?: number;
   currency?: string;
-  /** One of the 10 templates from lib/payslipTemplates.ts */
+  /** One of the 10 built-in templates or a custom template id */
   templateId?: PayslipTemplateId | string | null;
+  /** Optional custom/cloned templates list from CompanySettings.payslipCustomTemplates */
+  customTemplates?: PayslipTemplateMeta[] | null;
+  /** Direct template metadata override (used by live preview in Template Studio) */
+  templateConfig?: PayslipTemplateMeta | null;
   /** HQ | BRANCH | BOTH — controls which address(es) print below header */
   addressMode?: PayslipAddressMode | string | null;
+  /** Show company logo in the header (defaults to template showLogo ?? true) */
+  showLogo?: boolean;
   /** Explicit bank details visibility override (falls back to template default) */
   showBankDetails?: boolean;
-  /** Show authorized signature block(s) at the bottom */
+  /** Show employer statutory EPF/ESIC box */
+  showEmployerContribs?: boolean;
+  /** Show authorized signature block(s) */
   showSignature?: boolean;
+  /** Drag-and-drop section ordering */
+  sectionOrder?: PayslipSectionKey[];
   primarySignature?: PayslipSignature;
   secondarySignature?: PayslipSignature;
   paymentMode?: string;
@@ -457,16 +470,56 @@ const MONTHS = ["January", "February", "March", "April", "May", "June", "July", 
 export async function generatePayslipPdf(d: PayslipPdfData): Promise<jsPDF> {
   const doc = new jsPDF({ unit: "mm", format: "a4" });
   await ensurePdfFonts(doc);
-  const tpl = getPayslipTemplate(d.templateId);
+  const tpl =
+    d.templateConfig ?? resolvePayslipTemplate(d.templateId, d.customTemplates);
   const currency = d.currency || DEFAULT_CURRENCY;
   const pageWidth = doc.internal.pageSize.getWidth();
   const pageHeight = doc.internal.pageSize.getHeight();
   const margin = tpl.layout === "compact" ? 11 : 14;
   const contentW = pageWidth - margin * 2;
   const monthName = MONTHS[(d.month - 1 + 12) % 12];
+  const showLogo =
+    d.showLogo !== undefined
+      ? d.showLogo
+      : tpl.showLogo !== undefined
+        ? tpl.showLogo
+        : true;
   const showBank =
     d.showBankDetails !== undefined ? d.showBankDetails : tpl.defaultShowBank;
-  const addressMode = String(d.addressMode || "BRANCH").toUpperCase();
+  const showEmployer =
+    d.showEmployerContribs !== undefined
+      ? d.showEmployerContribs
+      : tpl.showEmployerContribs !== undefined
+        ? tpl.showEmployerContribs
+        : true;
+  const showSigFlag =
+    d.showSignature !== undefined
+      ? d.showSignature
+      : tpl.showSignature !== undefined
+        ? tpl.showSignature
+        : true;
+  const addressMode = String(d.addressMode || tpl.addressMode || "BRANCH").toUpperCase();
+  const rawOrder =
+    Array.isArray(d.sectionOrder) && d.sectionOrder.length
+      ? d.sectionOrder
+      : Array.isArray(tpl.sectionOrder) && tpl.sectionOrder.length
+        ? tpl.sectionOrder
+        : DEFAULT_SECTION_ORDER;
+  // Deduplicate while preserving drag-and-drop sequence
+  const order = Array.from(new Set(rawOrder)) as PayslipSectionKey[];
+
+  const hasEmployerBox = Boolean(
+    showEmployer &&
+      d.employerContribs &&
+      (d.employerContribs.epfEr || d.employerContribs.esicEr),
+  );
+  const hasSigBlock = Boolean(
+    showSigFlag &&
+      (d.primarySignature?.name ||
+        d.primarySignature?.imageDataUrl ||
+        d.secondarySignature?.name ||
+        d.secondarySignature?.imageDataUrl),
+  );
 
   // Optional outer certificate border for formal/bordered templates
   if (tpl.layout === "bordered") {
@@ -477,308 +530,329 @@ export async function generatePayslipPdf(d: PayslipPdfData): Promise<jsPDF> {
     doc.rect(8.5, 8.5, pageWidth - 17, pageHeight - 17);
   }
 
-  // ---- 1. Header band (template-styled, aspect-safe logo) -----------------
-  docHeader(doc, {
-    title: "Salary Slip",
-    orgName: d.company?.name || "",
-    logoDataUrl: d.company?.logoDataUrl ?? null,
-    subtitle: `${monthName} ${d.year}`,
-    bgColor: tpl.headerBg,
-    textColor: tpl.headerText,
-    accentBarColor: tpl.layout === "minimal" ? tpl.accent : undefined,
-  });
-
-  // ---- 2. Address block (HQ / Branch / BOTH — fully wrapped, never clips) --
-  let y = 31;
-  doc.setFont(PDF_FONT, "normal");
-  doc.setFontSize(7.5);
-  doc.setTextColor(...MUTED);
-
-  const hqAddr = (d.company?.hqAddress || d.company?.address || "").trim();
-  const brAddr = (d.company?.branchAddress || "").trim();
-  const addrLines: string[] = [];
-  if (addressMode === "BOTH") {
-    if (hqAddr) addrLines.push(`Head Office: ${hqAddr}`);
-    if (brAddr && brAddr !== hqAddr) addrLines.push(`Branch Office: ${brAddr}`);
-  } else if (addressMode === "HQ") {
-    if (hqAddr) addrLines.push(`Head Office: ${hqAddr}`);
-  } else {
-    if (brAddr) addrLines.push(`Branch Office: ${brAddr}`);
-    else if (hqAddr) addrLines.push(hqAddr);
-  }
-  if (d.company?.gstin) addrLines.push(`GSTIN: ${d.company.gstin}`);
-
-  const addrMaxW = d.payslipNumber ? contentW - 58 : contentW;
-  let addrBottom = y;
-  addrLines.slice(0, 3).forEach((ln) => {
-    const wrapped = doc.splitTextToSize(ln, addrMaxW) as string[];
-    wrapped.slice(0, 2).forEach((wln) => {
-      doc.text(wln, margin, addrBottom);
-      addrBottom += 3.4;
-    });
-  });
-  if (d.payslipNumber) {
-    doc.setFont(PDF_FONT, "bold");
-    doc.setTextColor(...INK);
-    doc.text(
-      fitText(doc, `Payslip No: ${d.payslipNumber}`, 55),
-      pageWidth - margin,
-      y,
-      { align: "right" },
-    );
-    if (d.paymentMode) {
-      doc.setFont(PDF_FONT, "normal");
-      doc.setTextColor(...MUTED);
-      doc.text(
-        fitText(
-          doc,
-          `Paid via: ${d.paymentMode}${d.paymentRef ? ` (${d.paymentRef})` : ""}`,
-          55,
-        ),
-        pageWidth - margin,
-        y + 3.6,
-        { align: "right" },
-      );
+  let y = 12;
+  const ensureSpace = (needed: number) => {
+    if (y + needed > pageHeight - 14) {
+      doc.addPage();
+      y = 14;
     }
-  }
-  y = Math.max(addrBottom, y + 6) + 1;
-  doc.setDrawColor(226, 232, 240);
-  doc.setLineWidth(0.3);
-  doc.line(margin, y, pageWidth - margin, y);
-  y += 4.5;
-
-  // ---- 3. Employee info grid (bank fields gated by showBank toggle) --------
-  const infoItems: Array<[string, string]> = [
-    ["Employee Name", d.employeeName],
-    ["Employee Code", d.employeeCode || "—"],
-    ["Designation", d.designation || "—"],
-    ["Department", d.department || "—"],
-    ["Branch / Location", d.branchName || "—"],
-    [
-      "Date of Joining",
-      d.joiningDate
-        ? new Date(d.joiningDate).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata" })
-        : "—",
-    ],
-    ["UAN (EPFO)", d.uanNumber || "—"],
-    ["ESIC IP / PAN", [d.esicIpNumber, d.panNumber].filter(Boolean).join(" / ") || "—"],
-    [
-      "Paid / Working Days",
-      `${d.paidDays ?? d.presentDays ?? "—"} / ${d.totalWorkingDays ?? "—"}${d.lopDays ? ` (LOP: ${d.lopDays})` : ""}`,
-    ],
-  ];
-  if (showBank) {
-    infoItems.push([
-      "Bank & Account",
-      d.bankName
-        ? `${d.bankName}${d.accountNumber ? ` · ••${String(d.accountNumber).slice(-4)}` : ""}${d.ifscCode ? ` (${d.ifscCode})` : ""}`
-        : "—",
-    ]);
-  }
-  y = infoGrid(doc, y, infoItems, {
-    cols: 2,
-    rowGap: tpl.layout === "compact" ? 7.8 : 9.2,
-    fontSize: tpl.layout === "compact" ? 7.8 : 8.4,
-    labelColor: tpl.accent,
-  });
-
-  // ---- 4. Reserve exact bottom height so NOTHING ever overlaps/clips -------
-  const hasEmployerBox = Boolean(
-    d.employerContribs && (d.employerContribs.epfEr || d.employerContribs.esicEr),
-  );
-  const hasSigBlock = Boolean(
-    d.showSignature !== false &&
-      (d.primarySignature?.name ||
-        d.primarySignature?.imageDataUrl ||
-        d.secondarySignature?.name ||
-        d.secondarySignature?.imageDataUrl),
-  );
-  const empBoxH = hasEmployerBox ? 13 : 0;
-  const sigBoxH = hasSigBlock ? 25 : 0;
-  const footerNoteH = 11;
-  const poweredByH = 7;
-  const totalsAndNetH = 26;
-  const bottomReserved =
-    totalsAndNetH + empBoxH + sigBoxH + footerNoteH + poweredByH + 6;
-
-  // ---- 5. Earnings & Deductions side-by-side table -------------------------
-  const colWidth = contentW / 2;
-  const leftRows = d.earnings.map((e) => [e.label, e.amount]);
-  const rightRows = d.deductions.map((e) => [e.label, e.amount]);
-  const maxRows = Math.max(leftRows.length, rightRows.length, 1);
-
-  const availForRows = Math.max(24, pageHeight - bottomReserved - y - 8);
-  const idealRowH = tpl.layout === "compact" ? 5.2 : 6.4;
-  const rowH = Math.min(idealRowH, Math.max(4.8, availForRows / maxRows));
-
-  const drawSideHeader = (x: number, title: string) => {
-    doc.setFillColor(...tpl.tableHeaderBg);
-    doc.rect(x, y, colWidth, 7, "F");
-    if (tpl.layout === "ledger" || tpl.layout === "bordered") {
-      doc.setDrawColor(...tpl.accent);
-      doc.setLineWidth(0.25);
-      doc.rect(x, y, colWidth, 7, "S");
-    }
-    doc.setTextColor(...tpl.tableHeaderText);
-    doc.setFont(PDF_FONT, "bold");
-    doc.setFontSize(8.5);
-    doc.text(title, x + 2.5, y + 4.8);
-    doc.text(`Amount (${currency})`, x + colWidth - 2.5, y + 4.8, { align: "right" });
-    doc.setTextColor(...INK);
   };
 
-  drawSideHeader(margin, "Earnings");
-  drawSideHeader(margin + colWidth, "Deductions");
-  let ry = y + 7;
-  const rowLimitY = pageHeight - bottomReserved;
-  for (let i = 0; i < maxRows; i++) {
-    if (ry + rowH > rowLimitY) {
-      doc.addPage();
-      y = margin;
-      drawSideHeader(margin, "Earnings (contd.)");
-      drawSideHeader(margin + colWidth, "Deductions (contd.)");
-      ry = y + 7;
+  // ---- Render sections dynamically in drag-and-drop order ----------------
+  for (const section of order) {
+    if (section === "header") {
+      if (y <= 14 && doc.getNumberOfPages() === 1) {
+        docHeader(doc, {
+          title: "Salary Slip",
+          orgName: d.company?.name || "",
+          logoDataUrl: showLogo ? (d.company?.logoDataUrl ?? null) : null,
+          subtitle: `${monthName} ${d.year}`,
+          bgColor: tpl.headerBg,
+          textColor: tpl.headerText,
+          accentBarColor: tpl.layout === "minimal" ? tpl.accent : undefined,
+        });
+        y = 31;
+      } else {
+        ensureSpace(24);
+        doc.setFillColor(...tpl.headerBg);
+        doc.roundedRect(margin, y, contentW, 20, 2, 2, "F");
+        let tx = margin + 4;
+        if (showLogo && d.company?.logoDataUrl) {
+          try {
+            doc.setFillColor(255, 255, 255);
+            doc.roundedRect(margin + 2.5, y + 2, 16, 16, 1.5, 1.5, "F");
+            drawAspectImage(doc, d.company.logoDataUrl, margin + 3.2, y + 2.7, 14.6, 14.6, "center");
+            tx = margin + 22;
+          } catch { /* skip */ }
+        }
+        doc.setTextColor(...tpl.headerText);
+        doc.setFont(PDF_FONT, "bold");
+        doc.setFontSize(12);
+        doc.text("Salary Slip", tx, y + 9);
+        doc.setFont(PDF_FONT, "normal");
+        doc.setFontSize(8);
+        if (d.company?.name) doc.text(fitText(doc, d.company.name, contentW - 70), tx, y + 14.5);
+        doc.setFont(PDF_FONT, "bold");
+        doc.setFontSize(9);
+        doc.text(`${monthName} ${d.year}`, pageWidth - margin - 4, y + 10.5, { align: "right" });
+        doc.setTextColor(...INK);
+        y += 24;
+      }
+      continue;
     }
-    if (i % 2 === 1 && tpl.layout !== "minimal") {
-      doc.setFillColor(248, 250, 252);
-      doc.rect(margin, ry, colWidth, rowH, "F");
-      doc.rect(margin + colWidth, ry, colWidth, rowH, "F");
-    }
-    const textBase = ry + rowH * 0.68;
-    doc.setFontSize(tpl.layout === "compact" ? 7.6 : 8.2);
-    doc.setFont(PDF_FONT, "normal");
-    doc.setTextColor(...INK);
-    const le = leftRows[i];
-    if (le) {
-      const amtStr = formatMoney(le[1], currency, { decimals: 2 });
-      const amtW = doc.getTextWidth(amtStr) + 4;
-      doc.text(fitText(doc, String(le[0]), colWidth - amtW - 4), margin + 2.5, textBase);
-      doc.text(amtStr, margin + colWidth - 2.5, textBase, { align: "right" });
-    }
-    const re = rightRows[i];
-    if (re) {
-      const amtStr = formatMoney(re[1], currency, { decimals: 2 });
-      const amtW = doc.getTextWidth(amtStr) + 4;
-      doc.text(fitText(doc, String(re[0]), colWidth - amtW - 4), margin + colWidth + 2.5, textBase);
-      doc.text(amtStr, margin + colWidth * 2 - 2.5, textBase, { align: "right" });
-    }
-    doc.setDrawColor(226, 232, 240);
-    doc.setLineWidth(0.2);
-    doc.line(margin, ry + rowH, margin + contentW, ry + rowH);
-    doc.line(margin + colWidth, ry, margin + colWidth, ry + rowH);
-    ry += rowH;
-  }
-  if (tpl.layout === "ledger" || tpl.layout === "bordered") {
-    doc.setDrawColor(203, 213, 225);
-    doc.rect(margin, y + 7, colWidth, ry - (y + 7), "S");
-    doc.rect(margin + colWidth, y + 7, colWidth, ry - (y + 7), "S");
-  }
 
-  // ---- 6. Totals + Net Pay bar --------------------------------------------
-  const totalY = ry + 2.5;
-  const boxH = 8;
-  doc.setFillColor(236, 253, 245);
-  doc.rect(margin, totalY, colWidth, boxH, "F");
-  doc.setFont(PDF_FONT, "bold");
-  doc.setFontSize(8.5);
-  doc.setTextColor(...INK);
-  doc.text("Gross Earnings", margin + 2.5, totalY + 5.4);
-  doc.text(formatMoney(d.grossEarnings, currency, { decimals: 2 }), margin + colWidth - 2.5, totalY + 5.4, { align: "right" });
+    if (section === "address") {
+      ensureSpace(16);
+      doc.setFont(PDF_FONT, "normal");
+      doc.setFontSize(7.5);
+      doc.setTextColor(...MUTED);
 
-  doc.setFillColor(254, 242, 242);
-  doc.rect(margin + colWidth, totalY, colWidth, boxH, "F");
-  doc.text("Total Deductions", margin + colWidth + 2.5, totalY + 5.4);
-  doc.text(formatMoney(d.totalDeductions, currency, { decimals: 2 }), margin + colWidth * 2 - 2.5, totalY + 5.4, { align: "right" });
+      const hqAddr = (d.company?.hqAddress || d.company?.address || "").trim();
+      const brAddr = (d.company?.branchAddress || "").trim();
+      const addrLines: string[] = [];
+      if (addressMode === "BOTH") {
+        if (hqAddr) addrLines.push(`Head Office: ${hqAddr}`);
+        if (brAddr && brAddr !== hqAddr) addrLines.push(`Branch Office: ${brAddr}`);
+      } else if (addressMode === "HQ") {
+        if (hqAddr) addrLines.push(`Head Office: ${hqAddr}`);
+      } else {
+        if (brAddr) addrLines.push(`Branch Office: ${brAddr}`);
+        else if (hqAddr) addrLines.push(hqAddr);
+      }
+      if (d.company?.gstin) addrLines.push(`GSTIN: ${d.company.gstin}`);
 
-  const netY = totalY + boxH + 4;
-  doc.setFillColor(...tpl.netBg);
-  doc.roundedRect(margin, netY, contentW, 11.5, 2, 2, "F");
-  doc.setTextColor(...tpl.netText);
-  doc.setFontSize(10.5);
-  doc.text("NET SALARY PAYABLE", margin + 4, netY + 7.5);
-  doc.setFontSize(11.5);
-  doc.text(formatMoney(d.netSalary, currency, { decimals: 2 }), pageWidth - margin - 4, netY + 7.5, { align: "right" });
-
-  // ---- 7. Anchored bottom stack (ZERO overlap, never clips A4!) -----------
-  let bottomCursor = pageHeight - 10;
-
-  // Footer disclaimer text
-  doc.setTextColor(...MUTED);
-  doc.setFont(PDF_FONT, "normal");
-  doc.setFontSize(7.2);
-  const footNote = hasSigBlock
-    ? `Computer-generated payslip for ${monthName} ${d.year}${d.payslipNumber ? ` (${d.payslipNumber})` : ""} issued by ${d.company?.name || "the company"}.`
-    : `This is a computer-generated payslip for ${monthName} ${d.year}${d.payslipNumber ? ` (${d.payslipNumber})` : ""} issued by ${d.company?.name || "the company"} and does not require a physical signature.`;
-  const footLines = doc.splitTextToSize(footNote, contentW) as string[];
-  bottomCursor -= footLines.length * 3.3;
-  footLines.forEach((line, i) => {
-    doc.text(line, margin, bottomCursor + i * 3.3);
-  });
-
-  // Authorized Signature Block(s) (image + name + designation)
-  if (hasSigBlock) {
-    const sigTop = bottomCursor - 24;
-    const drawSigSlot = (sig: PayslipSignature | undefined, slotX: number, slotW: number, fallbackLabel: string) => {
-      if (!sig?.name && !sig?.imageDataUrl && !sig?.designation) return;
-      if (sig.imageDataUrl) {
-        try {
-          drawAspectImage(doc, sig.imageDataUrl, slotX + 4, sigTop, slotW - 8, 11, "center");
-        } catch {
-          /* skip invalid image */
+      const addrMaxW = d.payslipNumber ? contentW - 58 : contentW;
+      let addrBottom = y;
+      addrLines.slice(0, 3).forEach((ln) => {
+        const wrapped = doc.splitTextToSize(ln, addrMaxW) as string[];
+        wrapped.slice(0, 2).forEach((wln) => {
+          doc.text(wln, margin, addrBottom);
+          addrBottom += 3.4;
+        });
+      });
+      if (d.payslipNumber) {
+        doc.setFont(PDF_FONT, "bold");
+        doc.setTextColor(...INK);
+        doc.text(fitText(doc, `Payslip No: ${d.payslipNumber}`, 55), pageWidth - margin, y, { align: "right" });
+        if (d.paymentMode) {
+          doc.setFont(PDF_FONT, "normal");
+          doc.setTextColor(...MUTED);
+          doc.text(
+            fitText(doc, `Paid via: ${d.paymentMode}${d.paymentRef ? ` (${d.paymentRef})` : ""}`, 55),
+            pageWidth - margin,
+            y + 3.6,
+            { align: "right" },
+          );
         }
       }
-      doc.setDrawColor(148, 163, 184);
-      doc.setLineWidth(0.25);
-      doc.line(slotX + 6, sigTop + 12.5, slotX + slotW - 6, sigTop + 12.5);
+      y = Math.max(addrBottom, y + 6) + 1;
+      doc.setDrawColor(226, 232, 240);
+      doc.setLineWidth(0.3);
+      doc.line(margin, y, pageWidth - margin, y);
+      y += 4.5;
+      continue;
+    }
+
+    if (section === "employee") {
+      ensureSpace(48);
+      const infoItems: Array<[string, string]> = [
+        ["Employee Name", d.employeeName],
+        ["Employee Code", d.employeeCode || "—"],
+        ["Designation", d.designation || "—"],
+        ["Department", d.department || "—"],
+        ["Branch / Location", d.branchName || "—"],
+        [
+          "Date of Joining",
+          d.joiningDate
+            ? new Date(d.joiningDate).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata" })
+            : "—",
+        ],
+        ["UAN (EPFO)", d.uanNumber || "—"],
+        ["ESIC IP / PAN", [d.esicIpNumber, d.panNumber].filter(Boolean).join(" / ") || "—"],
+        [
+          "Paid / Working Days",
+          `${d.paidDays ?? d.presentDays ?? "—"} / ${d.totalWorkingDays ?? "—"}${d.lopDays ? ` (LOP: ${d.lopDays})` : ""}`,
+        ],
+      ];
+      if (showBank) {
+        infoItems.push([
+          "Bank & Account",
+          d.bankName
+            ? `${d.bankName}${d.accountNumber ? ` · ••${String(d.accountNumber).slice(-4)}` : ""}${d.ifscCode ? ` (${d.ifscCode})` : ""}`
+            : "—",
+        ]);
+      }
+      y = infoGrid(doc, y, infoItems, {
+        cols: 2,
+        rowGap: tpl.layout === "compact" ? 7.6 : 9.0,
+        fontSize: tpl.layout === "compact" ? 7.8 : 8.4,
+        labelColor: tpl.accent,
+      });
+      y += 2;
+      continue;
+    }
+
+    if (section === "earnings_deductions") {
+      const colWidth = contentW / 2;
+      const leftRows = d.earnings.map((e) => [e.label, e.amount]);
+      const rightRows = d.deductions.map((e) => [e.label, e.amount]);
+      const maxRows = Math.max(leftRows.length, rightRows.length, 1);
+      const rowH = tpl.layout === "compact" ? 5.2 : 6.4;
+
+      const drawSideHeader = (x: number, title: string, hy: number) => {
+        doc.setFillColor(...tpl.tableHeaderBg);
+        doc.rect(x, hy, colWidth, 7, "F");
+        if (tpl.layout === "ledger" || tpl.layout === "bordered") {
+          doc.setDrawColor(...tpl.accent);
+          doc.setLineWidth(0.25);
+          doc.rect(x, hy, colWidth, 7, "S");
+        }
+        doc.setTextColor(...tpl.tableHeaderText);
+        doc.setFont(PDF_FONT, "bold");
+        doc.setFontSize(8.5);
+        doc.text(title, x + 2.5, hy + 4.8);
+        doc.text(`Amount (${currency})`, x + colWidth - 2.5, hy + 4.8, { align: "right" });
+        doc.setTextColor(...INK);
+      };
+
+      ensureSpace(36);
+      const tableStartY = y;
+      drawSideHeader(margin, "Earnings", y);
+      drawSideHeader(margin + colWidth, "Deductions", y);
+      let ry = y + 7;
+      for (let i = 0; i < maxRows; i++) {
+        if (ry + rowH > pageHeight - 40) {
+          doc.addPage();
+          ry = margin;
+          drawSideHeader(margin, "Earnings (contd.)", ry);
+          drawSideHeader(margin + colWidth, "Deductions (contd.)", ry);
+          ry += 7;
+        }
+        if (i % 2 === 1 && tpl.layout !== "minimal") {
+          doc.setFillColor(248, 250, 252);
+          doc.rect(margin, ry, colWidth, rowH, "F");
+          doc.rect(margin + colWidth, ry, colWidth, rowH, "F");
+        }
+        const textBase = ry + rowH * 0.68;
+        doc.setFontSize(tpl.layout === "compact" ? 7.6 : 8.2);
+        doc.setFont(PDF_FONT, "normal");
+        doc.setTextColor(...INK);
+        const le = leftRows[i];
+        if (le) {
+          const amtStr = formatMoney(le[1], currency, { decimals: 2 });
+          const amtW = doc.getTextWidth(amtStr) + 4;
+          doc.text(fitText(doc, String(le[0]), colWidth - amtW - 4), margin + 2.5, textBase);
+          doc.text(amtStr, margin + colWidth - 2.5, textBase, { align: "right" });
+        }
+        const re = rightRows[i];
+        if (re) {
+          const amtStr = formatMoney(re[1], currency, { decimals: 2 });
+          const amtW = doc.getTextWidth(amtStr) + 4;
+          doc.text(fitText(doc, String(re[0]), colWidth - amtW - 4), margin + colWidth + 2.5, textBase);
+          doc.text(amtStr, margin + colWidth * 2 - 2.5, textBase, { align: "right" });
+        }
+        doc.setDrawColor(226, 232, 240);
+        doc.setLineWidth(0.2);
+        doc.line(margin, ry + rowH, margin + contentW, ry + rowH);
+        doc.line(margin + colWidth, ry, margin + colWidth, ry + rowH);
+        ry += rowH;
+      }
+      if ((tpl.layout === "ledger" || tpl.layout === "bordered") && ry > tableStartY + 7) {
+        doc.setDrawColor(203, 213, 225);
+        doc.rect(margin, tableStartY + 7, colWidth, ry - (tableStartY + 7), "S");
+        doc.rect(margin + colWidth, tableStartY + 7, colWidth, ry - (tableStartY + 7), "S");
+      }
+
+      const totalY = ry + 2.5;
+      const boxH = 8;
+      doc.setFillColor(236, 253, 245);
+      doc.rect(margin, totalY, colWidth, boxH, "F");
       doc.setFont(PDF_FONT, "bold");
-      doc.setFontSize(7.8);
+      doc.setFontSize(8.5);
       doc.setTextColor(...INK);
-      doc.text(fitText(doc, sig.name || fallbackLabel, slotW - 4), slotX + slotW / 2, sigTop + 16.2, { align: "center" });
-      doc.setFont(PDF_FONT, "normal");
+      doc.text("Gross Earnings", margin + 2.5, totalY + 5.4);
+      doc.text(formatMoney(d.grossEarnings, currency, { decimals: 2 }), margin + colWidth - 2.5, totalY + 5.4, { align: "right" });
+
+      doc.setFillColor(254, 242, 242);
+      doc.rect(margin + colWidth, totalY, colWidth, boxH, "F");
+      doc.text("Total Deductions", margin + colWidth + 2.5, totalY + 5.4);
+      doc.text(formatMoney(d.totalDeductions, currency, { decimals: 2 }), margin + colWidth * 2 - 2.5, totalY + 5.4, { align: "right" });
+
+      const netY = totalY + boxH + 4;
+      doc.setFillColor(...tpl.netBg);
+      doc.roundedRect(margin, netY, contentW, 11.5, 2, 2, "F");
+      doc.setTextColor(...tpl.netText);
+      doc.setFontSize(10.5);
+      doc.text("NET SALARY PAYABLE", margin + 4, netY + 7.5);
+      doc.setFontSize(11.5);
+      doc.text(formatMoney(d.netSalary, currency, { decimals: 2 }), pageWidth - margin - 4, netY + 7.5, { align: "right" });
+      y = netY + 16;
+      continue;
+    }
+
+    if (section === "employer_contribs") {
+      const ec = d.employerContribs;
+      if (!hasEmployerBox || !ec) continue;
+      ensureSpace(15);
+      const parts: string[] = [];
+      if (ec.epfEr) {
+        parts.push(`EPF Employer ${formatMoney(ec.epfEr, currency, { decimals: 0 })}`);
+        if (ec.eps) {
+          parts.push(
+            `EPS 8.33% ${formatMoney(ec.eps, currency, { decimals: 0 })} + EPF ${formatMoney(Math.max(0, ec.epfEr - ec.eps), currency, { decimals: 0 })}`,
+          );
+        }
+      }
+      if (ec.edli) parts.push(`EDLI ${formatMoney(ec.edli, currency, { decimals: 0 })}`);
+      if (ec.esicEr) parts.push(`ESIC Employer ${formatMoney(ec.esicEr, currency, { decimals: 0 })}`);
+      doc.setFillColor(248, 250, 252);
+      doc.roundedRect(margin, y, contentW, 10.5, 1.5, 1.5, "F");
+      doc.setDrawColor(203, 213, 225);
+      doc.roundedRect(margin, y, contentW, 10.5, 1.5, 1.5, "S");
+      doc.setFont(PDF_FONT, "bold");
       doc.setFontSize(7);
       doc.setTextColor(...MUTED);
-      doc.text(fitText(doc, sig.designation || "Authorized Signatory", slotW - 4), slotX + slotW / 2, sigTop + 19.6, { align: "center" });
-    };
-    const slotW = 64;
-    if (d.secondarySignature?.name || d.secondarySignature?.imageDataUrl) {
-      drawSigSlot(d.secondarySignature, margin, slotW, "Prepared / Reviewed By");
+      doc.text(
+        "EMPLOYER CONTRIBUTIONS (paid by company — NOT deducted from employee salary)",
+        margin + 3,
+        y + 4,
+      );
+      doc.setFont(PDF_FONT, "normal");
+      doc.setTextColor(...INK);
+      doc.text(fitText(doc, parts.join("  ·  "), contentW - 6), margin + 3, y + 8);
+      y += 14.5;
+      continue;
     }
-    if (d.primarySignature?.name || d.primarySignature?.imageDataUrl) {
-      drawSigSlot(d.primarySignature, pageWidth - margin - slotW, slotW, "Authorized Signatory");
-    }
-    bottomCursor = sigTop - 3;
-  }
 
-  // Employer statutory contributions box (NO double ₹₹!)
-  const ec = d.employerContribs;
-  if (hasEmployerBox && ec) {
-    const parts: string[] = [];
-    if (ec.epfEr) {
-      parts.push(`EPF Employer ${formatMoney(ec.epfEr, currency, { decimals: 0 })}`);
-      if (ec.eps) {
-        parts.push(
-          `EPS 8.33% ${formatMoney(ec.eps, currency, { decimals: 0 })} + EPF ${formatMoney(Math.max(0, ec.epfEr - ec.eps), currency, { decimals: 0 })}`,
-        );
+    if (section === "signature") {
+      if (!hasSigBlock) continue;
+      ensureSpace(26);
+      const sigTop = y + 2;
+      const drawSigSlot = (sig: PayslipSignature | undefined, slotX: number, slotW: number, fallbackLabel: string) => {
+        if (!sig?.name && !sig?.imageDataUrl && !sig?.designation) return;
+        if (sig.imageDataUrl) {
+          try {
+            drawAspectImage(doc, sig.imageDataUrl, slotX + 4, sigTop, slotW - 8, 11, "center");
+          } catch { /* skip invalid image */ }
+        }
+        doc.setDrawColor(148, 163, 184);
+        doc.setLineWidth(0.25);
+        doc.line(slotX + 6, sigTop + 12.5, slotX + slotW - 6, sigTop + 12.5);
+        doc.setFont(PDF_FONT, "bold");
+        doc.setFontSize(7.8);
+        doc.setTextColor(...INK);
+        doc.text(fitText(doc, sig.name || fallbackLabel, slotW - 4), slotX + slotW / 2, sigTop + 16.2, { align: "center" });
+        doc.setFont(PDF_FONT, "normal");
+        doc.setFontSize(7);
+        doc.setTextColor(...MUTED);
+        doc.text(fitText(doc, sig.designation || "Authorized Signatory", slotW - 4), slotX + slotW / 2, sigTop + 19.6, { align: "center" });
+      };
+      const slotW = 64;
+      if (d.secondarySignature?.name || d.secondarySignature?.imageDataUrl) {
+        drawSigSlot(d.secondarySignature, margin, slotW, "Prepared / Reviewed By");
       }
+      if (d.primarySignature?.name || d.primarySignature?.imageDataUrl) {
+        drawSigSlot(d.primarySignature, pageWidth - margin - slotW, slotW, "Authorized Signatory");
+      }
+      y = sigTop + 24;
+      continue;
     }
-    if (ec.edli) parts.push(`EDLI ${formatMoney(ec.edli, currency, { decimals: 0 })}`);
-    if (ec.esicEr) parts.push(`ESIC Employer ${formatMoney(ec.esicEr, currency, { decimals: 0 })}`);
-    const boxTop = bottomCursor - 12;
-    doc.setFillColor(248, 250, 252);
-    doc.roundedRect(margin, boxTop, contentW, 10, 1.5, 1.5, "F");
-    doc.setDrawColor(203, 213, 225);
-    doc.roundedRect(margin, boxTop, contentW, 10, 1.5, 1.5, "S");
-    doc.setFont(PDF_FONT, "bold");
-    doc.setFontSize(7.2);
-    doc.setTextColor(...MUTED);
-    doc.text(
-      "EMPLOYER CONTRIBUTIONS (paid by company — NOT deducted from employee salary)",
-      margin + 3,
-      boxTop + 3.8,
-    );
-    doc.setFont(PDF_FONT, "normal");
-    doc.setTextColor(...INK);
-    doc.text(fitText(doc, parts.join("  ·  "), contentW - 6), margin + 3, boxTop + 7.8);
+
+    if (section === "footer") {
+      ensureSpace(11);
+      doc.setTextColor(...MUTED);
+      doc.setFont(PDF_FONT, "normal");
+      doc.setFontSize(7.2);
+      const footNote = hasSigBlock
+        ? `Computer-generated payslip for ${monthName} ${d.year}${d.payslipNumber ? ` (${d.payslipNumber})` : ""} issued by ${d.company?.name || "the company"}.`
+        : `This is a computer-generated payslip for ${monthName} ${d.year}${d.payslipNumber ? ` (${d.payslipNumber})` : ""} issued by ${d.company?.name || "the company"} and does not require a physical signature.`;
+      const footLines = doc.splitTextToSize(footNote, contentW) as string[];
+      footLines.forEach((line, i) => {
+        doc.text(line, margin, y + i * 3.3);
+      });
+      y += footLines.length * 3.3 + 2;
+      continue;
+    }
   }
 
   // Branded Powered by GlobizHR footer (auto-hidden on paid plans)

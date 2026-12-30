@@ -99,4 +99,21 @@ export const scheduleApi = {
     const res = await api.post("/schedules/copy-week", data);
     return res.data;
   },
+
+  // ── v3.51.0 — department-wide bulk assign ────────────────────────────────
+  // POST /schedules/bulk-assign-department — the backend resolves every ACTIVE
+  // employee of the department (manager-scope enforced), so the frontend does
+  // not have to send a full employeeIds list.
+  bulkAssignDepartment: async (data: {
+    departmentId: string;
+    shiftId?: string;
+    isDayOff?: boolean;
+    startDate: string;
+    endDate: string;
+    daysOfWeek?: number[];
+    overwrite?: boolean;
+  }): Promise<any> => {
+    const res = await api.post("/schedules/bulk-assign-department", data);
+    return res.data;
+  },
 };

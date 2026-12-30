@@ -121,7 +121,7 @@ export function GettingStartedModal({
             </div>
             <div>
               <h2 className="text-lg font-bold text-slate-900 dark:text-white">
-                Welcome to GlobizHR! 🎉
+                Welcome to GlobizHR
               </h2>
               <p className="text-xs text-slate-500">
                 Your workspace is live — here is the full setup guide.

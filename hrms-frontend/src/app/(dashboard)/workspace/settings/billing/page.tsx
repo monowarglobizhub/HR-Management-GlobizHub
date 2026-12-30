@@ -868,8 +868,9 @@ export default function WorkspaceBillingPage() {
                     <td className="py-3.5 px-4 text-right">
                       <div className="inline-flex items-center gap-1.5">
                         <button
+                          type="button"
                           onClick={() => handleDownloadInvoicePdf(inv.id)}
-                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-card border border-border text-[11px] font-medium text-foreground hover:border-primary hover:text-primary transition-colors shadow-2xs"
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-rose-500/10 border border-rose-500/30 text-[11px] font-semibold text-rose-700 dark:text-rose-300 hover:bg-rose-500/20 transition-colors shadow-2xs"
                           title="Download official GST tax invoice PDF"
                         >
                           <FileDown className="h-3 w-3" />

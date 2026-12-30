@@ -7,8 +7,9 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import axios from "axios";
 import {
   Settings, Plus, FileText, CheckCircle2,
-  XCircle, Clock, ShieldAlert, Briefcase, Pencil, Trash2, Wallet
+  XCircle, Clock, ShieldAlert, Briefcase, Pencil, Trash2, Wallet, RefreshCw, Loader2
 } from "lucide-react";
+import { PRIMARY_ACTION_BTN, SECONDARY_ACTION_BTN } from "@/lib/ui-styles";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { 
@@ -45,6 +46,31 @@ export default function LeaveSettingsPage() {
     // Balance-adjustment dialog state (adjustBalance → POST /leaves/adjust-balance)
     const [adjustOpen, setAdjustOpen] = useState(false);
     const [adjustForm, setAdjustForm] = useState({ employeeId: "", type: "CASUAL", amount: "1", reason: "" });
+
+    // Year-end carry-forward rollover dialog (POST /leaves/process-carry-forward)
+    const curYear = new Date().getFullYear();
+    const [carryOpen, setCarryOpen] = useState(false);
+    const [carryFromYear, setCarryFromYear] = useState(curYear - 1);
+    const [carryToYear, setCarryToYear] = useState(curYear);
+    const carryMutation = useMutation({
+      mutationFn: async () =>
+        (await api.post("/leaves/process-carry-forward", { fromYear: Number(carryFromYear), toYear: Number(carryToYear) })).data,
+      onSuccess: (res: any) => {
+        toast({
+          title: "Year-end rollover completed",
+          description: res?.message || `Processed ${carryFromYear} → ${carryToYear} balances.`,
+          variant: "success",
+        });
+        setCarryOpen(false);
+        queryClient.invalidateQueries({ queryKey: ["leavePolicies"] });
+      },
+      onError: (e: any) =>
+        toast({
+          title: "Could not process carry-forward",
+          description: e?.response?.data?.message ?? e?.message,
+          variant: "error",
+        }),
+    });
 
     // Employees list for the balance-adjustment picker
     const { data: employees } = useQuery({
@@ -159,34 +185,32 @@ export default function LeaveSettingsPage() {
   };
 
   return (
-    <div className="p-8 max-w-6xl mx-auto space-y-8 font-sans min-h-screen bg-slate-50/50">
+    <div className="p-4 sm:p-6 lg:p-8 max-w-6xl mx-auto space-y-6 font-sans">
       
       {/* HEADER */}
-      <div className="flex justify-between items-end gap-4">
+      <div className="flex flex-col sm:flex-row sm:justify-between sm:items-end gap-4">
         <div>
-          <h1 className="text-3xl font-bold text-slate-900 tracking-tight flex items-center">
-            <Settings className="w-8 h-8 mr-3 text-indigo-600" />
+          <h1 className="text-2xl sm:text-3xl font-bold text-foreground tracking-tight flex items-center">
+            <Settings className="w-7 h-7 mr-3 text-primary" />
             Leave Policies
           </h1>
-          <p className="text-slate-500 mt-1">Configure company-wide Leave rules, accruals, and payroll impacts.</p>
+          <p className="text-sm text-muted-foreground mt-1">Configure company-wide leave rules, accruals, year-end rollover, and payroll impacts.</p>
         </div>
 
-        {/* ADMIN ACTIONS — balance adjustment */}
-        <div className="flex flex-col items-end gap-2">
-          <Button
-            variant="outline"
-            className="border-indigo-200 text-indigo-700 hover:bg-indigo-50"
-            onClick={() => setAdjustOpen(true)}
-          >
-            <Wallet className="w-4 h-4 mr-2" /> Adjust Balance
-          </Button>
-        </div>
+        {/* ADMIN ACTIONS */}
+        <div className="flex flex-wrap items-center gap-2">
+          <button type="button" className={SECONDARY_ACTION_BTN} onClick={() => setCarryOpen(true)}>
+            <RefreshCw className="w-3.5 h-3.5 text-primary" /> Year-End Rollover
+          </button>
+          <button type="button" className={SECONDARY_ACTION_BTN} onClick={() => setAdjustOpen(true)}>
+            <Wallet className="w-3.5 h-3.5 text-primary" /> Adjust Balance
+          </button>
 
         {/* CREATE POLICY BUTTON & MODAL */}
         <Dialog open={isModalOpen} onOpenChange={setIsModalOpen}>
           <DialogTrigger render={
-            <Button className="bg-indigo-600 hover:bg-indigo-700 text-white shadow-sm">
-              <Plus className="w-4 h-4 mr-2" /> Create Policy
+            <Button className="h-9 shadow-sm">
+              <Plus className="w-4 h-4 mr-1.5" /> Create Policy
             </Button>
           } />
           <DialogContent className="sm:max-w-md">
@@ -265,6 +289,7 @@ export default function LeaveSettingsPage() {
             </DialogFooter>
           </DialogContent>
         </Dialog>
+        </div>
       </div>
 
       {/* EXISTING POLICIES GRID */}
@@ -438,10 +463,60 @@ export default function LeaveSettingsPage() {
             <Button
               onClick={() => adjustMutation.mutate()}
               disabled={!adjustForm.employeeId || !adjustForm.reason.trim() || !adjustForm.amount || adjustMutation.isPending}
-              className="bg-indigo-600 hover:bg-indigo-700 text-white"
+              className="h-9"
             >
               {adjustMutation.isPending ? "Adjusting..." : "Adjust Balance"}
             </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* YEAR-END CARRY-FORWARD DIALOG */}
+      <Dialog open={carryOpen} onOpenChange={setCarryOpen}>
+        <DialogContent className="sm:max-w-md border-border bg-card">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-base">
+              <RefreshCw className="w-4 h-4 text-primary" /> Year-End Leave Rollover
+            </DialogTitle>
+          </DialogHeader>
+          <div className="space-y-4 py-2 text-xs">
+            <p className="text-muted-foreground">
+              Carry forward unused balances from policies marked <strong>Carry Forward</strong> and expire unused days from non-rollover policies for all active employees.
+            </p>
+            <div className="grid grid-cols-2 gap-3">
+              <label className="space-y-1">
+                <span className="font-semibold text-foreground">From Year</span>
+                <Input
+                  type="number"
+                  value={carryFromYear}
+                  onChange={(e) => setCarryFromYear(Number(e.target.value) || curYear - 1)}
+                  className="h-9 text-xs"
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="font-semibold text-foreground">To Year</span>
+                <Input
+                  type="number"
+                  value={carryToYear}
+                  onChange={(e) => setCarryToYear(Number(e.target.value) || curYear)}
+                  className="h-9 text-xs"
+                />
+              </label>
+            </div>
+          </div>
+          <DialogFooter className="gap-2">
+            <button type="button" className={SECONDARY_ACTION_BTN} onClick={() => setCarryOpen(false)}>
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={carryMutation.isPending || carryToYear <= carryFromYear}
+              onClick={() => carryMutation.mutate()}
+              className={PRIMARY_ACTION_BTN}
+            >
+              {carryMutation.isPending ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
+              Run Rollover ({carryFromYear} → {carryToYear})
+            </button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

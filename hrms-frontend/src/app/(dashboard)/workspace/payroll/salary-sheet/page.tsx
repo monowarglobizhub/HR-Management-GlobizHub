@@ -23,6 +23,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useToast } from "@/components/ToastProvider";
 import * as XLSX from "xlsx";
 import { Button } from "@/components/ui/button";
+import { EXPORT_EXCEL_OUTLINE_BTN } from "@/lib/ui-styles";
 import { Input } from "@/components/ui/input";
 import {
   Download,
@@ -439,9 +440,9 @@ export default function SalarySheetPage() {
           </p>
         </div>
         <div className="flex items-center gap-2">
-          <Button variant="outline" size="sm" onClick={exportSheet}>
-            <Download className="w-4 h-4 mr-1.5" /> Export .xlsx
-          </Button>
+          <button type="button" className={EXPORT_EXCEL_OUTLINE_BTN} onClick={exportSheet}>
+            <Download className="w-4 h-4" /> Export .xlsx
+          </button>
           {canManage && (
             <Button
               size="sm"

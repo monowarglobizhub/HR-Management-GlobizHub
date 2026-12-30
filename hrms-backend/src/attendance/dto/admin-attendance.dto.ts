@@ -1,4 +1,5 @@
 import {
+  ArrayMaxSize,
   IsArray,
   IsDateString,
   IsIn,
@@ -6,7 +7,9 @@ import {
   IsOptional,
   IsString,
   MaxLength,
+  ValidateNested,
 } from 'class-validator';
+import { Type } from 'class-transformer';
 
 export class AdminSetAttendanceDto {
   /** Employee to fix attendance for (uuid) */
@@ -79,4 +82,53 @@ export class AdminReissueClockDto {
   @IsString()
   @MaxLength(500)
   reason: string;
+}
+
+// v3.49.0 — Bulk historical attendance import with column/row mapping
+export class ImportAttendanceRowDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  employeeCode?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  email?: string;
+
+  /** Date string (YYYY-MM-DD, DD-MM-YYYY, or ISO datetime) */
+  @IsNotEmpty()
+  @IsString()
+  @MaxLength(40)
+  date: string;
+
+  /** HH:MM, HH:MM:SS, 09:30 AM, or full ISO datetime */
+  @IsOptional()
+  @IsString()
+  @MaxLength(40)
+  checkInTime?: string;
+
+  /** HH:MM, HH:MM:SS, 06:30 PM, or full ISO datetime */
+  @IsOptional()
+  @IsString()
+  @MaxLength(40)
+  checkOutTime?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(30)
+  status?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  notes?: string;
+}
+
+export class ImportAttendanceDto {
+  @IsArray()
+  @ArrayMaxSize(2000)
+  @ValidateNested({ each: true })
+  @Type(() => ImportAttendanceRowDto)
+  rows: ImportAttendanceRowDto[];
 }

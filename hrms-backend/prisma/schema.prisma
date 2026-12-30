@@ -760,6 +760,8 @@ model CompanySettings {
   payslipSecondarySignatoryName       String?
   payslipSecondarySignatoryDesignation String?
   payslipSecondarySignatureUrl        String?
+  // v3.49.0 — Custom/cloned drag-and-drop Salary Slip PDF templates JSON
+  payslipCustomTemplates              Json?
   // v3.47.0 — Late-Coming Penalty / Wages Deduction Policy
   latePenaltyEnabled   Boolean @default(false)
   latePenaltyMode      String  @default("NONE") // NONE | PER_LATE_HALF_DAY | PER_MINUTE | FIXED_PER_LATE

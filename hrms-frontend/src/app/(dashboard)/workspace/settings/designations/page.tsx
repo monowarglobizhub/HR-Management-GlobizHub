@@ -1156,21 +1156,21 @@ function PermissionEditor({
           <TabsList className="flex flex-row w-full justify-start gap-0 px-4 sm:px-6 pt-4 bg-transparent border-b border-border rounded-none h-auto pb-0 overflow-x-auto">
             <TabsTrigger
               value="sidebar"
-              className="flex-none px-4 sm:px-5 py-3 text-xs sm:text-sm font-semibold rounded-none border-b-2 border-transparent data-[state=active]:border-primary data-[state=active]:text-foreground data-[state=active]:bg-transparent data-[state=active]:shadow-none text-muted-foreground"
+              className="flex-none shrink-0 px-4 sm:px-5 py-3 text-xs sm:text-sm font-semibold rounded-none border-b-2 border-transparent data-active:border-primary data-active:text-foreground data-active:bg-transparent data-active:shadow-none text-muted-foreground"
             >
               <Monitor className="mr-1.5 h-4 w-4 shrink-0" />
               Sidebar Access
             </TabsTrigger>
             <TabsTrigger
               value="permissions"
-              className="flex-none px-4 sm:px-5 py-3 text-xs sm:text-sm font-semibold rounded-none border-b-2 border-transparent data-[state=active]:border-primary data-[state=active]:text-foreground data-[state=active]:bg-transparent data-[state=active]:shadow-none text-muted-foreground"
+              className="flex-none shrink-0 px-4 sm:px-5 py-3 text-xs sm:text-sm font-semibold rounded-none border-b-2 border-transparent data-active:border-primary data-active:text-foreground data-active:bg-transparent data-active:shadow-none text-muted-foreground"
             >
               <Shield className="mr-1.5 h-4 w-4 shrink-0" />
               Permission Details
             </TabsTrigger>
             <TabsTrigger
               value="dashboard"
-              className="flex-none px-4 sm:px-5 py-3 text-xs sm:text-sm font-semibold rounded-none border-b-2 border-transparent data-[state=active]:border-primary data-[state=active]:text-foreground data-[state=active]:bg-transparent data-[state=active]:shadow-none text-muted-foreground"
+              className="flex-none shrink-0 px-4 sm:px-5 py-3 text-xs sm:text-sm font-semibold rounded-none border-b-2 border-transparent data-active:border-primary data-active:text-foreground data-active:bg-transparent data-active:shadow-none text-muted-foreground"
             >
               <LayoutDashboard className="mr-1.5 h-4 w-4 shrink-0" />
               Dashboard Widgets

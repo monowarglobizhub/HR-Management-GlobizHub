@@ -44,6 +44,7 @@ import { payrollApi } from "@/lib/api/payroll";
 import { insuranceApi } from "@/lib/api/insurance";
 import { useToast } from "@/components/ToastProvider";
 import { generatePayslipPdf, downloadPdf, loadLogoDataUrl } from "@/lib/pdf";
+import { EXPORT_PDF_BTN } from "@/lib/ui-styles";
 import { usePdfBranding } from "@/lib/use-pdf-branding";
 import { getCompanyCurrency } from "@/lib/currency";
 
@@ -121,6 +122,7 @@ export default function EmployeePayslipPage() {
         lopDays: payslip.unpaidLeaves ?? undefined,
         currency,
         templateId: empBranch.payslipTemplate || cSettings.payslipTemplate || "classic-bank",
+        customTemplates: cSettings.payslipCustomTemplates,
         addressMode: empBranch.payslipAddressMode || cSettings.payslipAddressMode || "BRANCH",
         showBankDetails: cSettings.payslipShowBankDetails,
         showSignature: cSettings.payslipShowSignature !== false,
@@ -1096,7 +1098,7 @@ export default function EmployeePayslipPage() {
 
       {/* MODAL: FORM 16 VIEW & PRINT */}
       <Dialog open={form16ModalOpen} onOpenChange={setForm16ModalOpen}>
-        <DialogContent className="max-w-4xl max-h-[90vh] overflow-y-auto bg-white p-6">
+        <DialogContent className="max-w-4xl max-h-[90vh] overflow-y-auto bg-card border-border p-6">
           <DialogHeader className="print:hidden border-b pb-4">
             <div className="flex justify-between items-center">
               <div>
@@ -1310,22 +1312,25 @@ export default function EmployeePayslipPage() {
           if (!isOpen) setSelectedPayslip(null);
         }}
       >
-        <DialogContent className="sm:max-w-2xl bg-white max-h-[90vh] overflow-y-auto">
+        <DialogContent className="sm:max-w-2xl bg-card border-border max-h-[90vh] overflow-y-auto">
           <DialogHeader className="print:hidden">
             <DialogTitle>Monthly Payslip Breakdown</DialogTitle>
             <DialogDescription className="hidden">Official payslip breakdown</DialogDescription>
             <div className="flex items-center gap-2 pt-2">
               <button
+                type="button"
                 onClick={() => selectedPayslip && handleDownloadPayslip(selectedPayslip)}
                 disabled={payslipDownloading}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-primary text-primary-foreground text-xs font-semibold hover:bg-primary/90 transition-colors disabled:opacity-60"
+                className={EXPORT_PDF_BTN}
               >
+                <FileText className="h-3.5 w-3.5" />
                 {payslipDownloading ? "Generating…" : "Download PDF"}
               </button>
               <button
+                type="button"
                 onClick={() => selectedPayslip && handleDownloadPayslip(selectedPayslip, true)}
                 disabled={payslipDownloading}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-border text-foreground text-xs font-semibold hover:bg-muted transition-colors disabled:opacity-60"
+                className="inline-flex h-9 items-center gap-1.5 px-3.5 rounded-lg border border-border bg-background text-foreground text-xs font-semibold hover:bg-muted transition-colors disabled:opacity-60"
               >
                 Print View
               </button>

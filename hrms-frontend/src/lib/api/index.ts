@@ -26,3 +26,8 @@ export type {
   LegalUpsertPayload,
 } from "./legal";
 
+export { credentialsApi, credentialTypeLabels } from "./credentials";
+export type {
+  CredentialRow,
+  ComplianceDashboard,
+} from "./credentials";

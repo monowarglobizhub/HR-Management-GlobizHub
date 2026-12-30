@@ -481,9 +481,22 @@ export default function EmployeeDetailsPage() {
     },
   });
 
+  // Additional Reporting Managers state (multi-manager support)
+  const [additionalManagerIds, setAdditionalManagerIds] = useState<string[]>([]);
+  const [managerPickerSearch, setManagerPickerSearch] = useState("");
+
   // Populate edit form once employee data arrives
   useEffect(() => {
     if (employee) {
+      const links = Array.isArray((employee as any).reportingManagerLinks)
+        ? (employee as any).reportingManagerLinks
+        : [];
+      const primaryId = employee.reportingManagerId || "";
+      setAdditionalManagerIds(
+        links
+          .map((l: any) => l.managerId || l.manager?.id)
+          .filter((id: string) => !!id && id !== primaryId && id !== employeeId),
+      );
       const activeStatProfile = employee.statutoryProfiles?.[0];
       form.reset({
         firstName: employee.firstName || "",
@@ -608,6 +621,17 @@ export default function EmployeeDetailsPage() {
         branchId: !values.branchId || values.branchId === "auto" ? "" : values.branchId,
         departmentId: values.departmentId === "none" || !values.departmentId ? null : values.departmentId,
         reportingManagerId: values.reportingManagerId === "none" || !values.reportingManagerId ? null : values.reportingManagerId,
+        // Persist FULL reporting-manager set (primary first + additional managers)
+        reportingManagerIds: Array.from(
+          new Set(
+            [
+              values.reportingManagerId && values.reportingManagerId !== "none"
+                ? values.reportingManagerId
+                : null,
+              ...additionalManagerIds,
+            ].filter((id): id is string => !!id && id !== employeeId),
+          ),
+        ),
         designationId: values.designationId === "none" || !values.designationId ? null : values.designationId,
         employeeCode: values.employeeCode ? values.employeeCode.trim() : null,
         uanNumber: values.uanNumber ? values.uanNumber.trim() : null,
@@ -1155,7 +1179,7 @@ export default function EmployeeDetailsPage() {
 
       {/* Main Tabs Container */}
       <Tabs defaultValue="details" className="w-full space-y-6">
-        <TabsList className="grid w-full grid-cols-2 sm:grid-cols-6 h-12 bg-muted/40 p-1 rounded-xl border border-border">
+        <TabsList className="flex w-full items-center gap-1 overflow-x-auto h-auto bg-muted/60 p-1 rounded-xl border border-border">
           <TabsTrigger value="details" className="rounded-lg font-medium text-xs sm:text-sm">
             <User className="h-4 w-4 mr-1.5" /> Details & Role
           </TabsTrigger>
@@ -1441,7 +1465,7 @@ export default function EmployeeDetailsPage() {
                     name="reportingManagerId"
                     render={({ field }) => (
                       <FormItem>
-                        <FormLabel className="text-xs font-semibold text-foreground">Reporting Manager</FormLabel>
+                        <FormLabel className="text-xs font-semibold text-foreground">Primary Reporting Manager</FormLabel>
                         <Select value={field.value || "none"} onValueChange={field.onChange}>
                           <FormControl>
                             <SelectTrigger className="h-10 rounded-lg bg-card border-border">
@@ -1469,6 +1493,71 @@ export default function EmployeeDetailsPage() {
                       </FormItem>
                     )}
                   />
+
+                  {/* Additional Reporting Managers (Multi-manager matrix reporting) */}
+                  <div className="md:col-span-2 rounded-lg border border-border bg-muted/20 p-3 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <p className="text-xs font-semibold text-foreground">
+                          Additional Reporting Managers (Optional)
+                        </p>
+                        <p className="text-[11px] text-muted-foreground">
+                          Select one or more extra managers (e.g. dotted-line, project, or branch co-manager). Leave requests &amp; alerts route to ALL selected managers.
+                        </p>
+                      </div>
+                      <Badge variant="secondary" className="text-[10px]">
+                        {additionalManagerIds.length} selected
+                      </Badge>
+                    </div>
+                    <Input
+                      placeholder="Filter managers by name or role..."
+                      value={managerPickerSearch}
+                      onChange={(e) => setManagerPickerSearch(e.target.value)}
+                      className="h-8 text-xs bg-background"
+                    />
+                    <div className="max-h-40 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1.5 pr-1">
+                      {managers
+                        .filter((m) => {
+                          if (m.id === employeeId) return false;
+                          if (m.id === form.watch("reportingManagerId")) return false;
+                          const q = managerPickerSearch.trim().toLowerCase();
+                          if (!q) return true;
+                          return `${m.firstName} ${m.lastName} ${m.role}`.toLowerCase().includes(q);
+                        })
+                        .map((mgr) => {
+                          const checked = additionalManagerIds.includes(mgr.id);
+                          return (
+                            <label
+                              key={mgr.id}
+                              className={`flex items-center gap-2 rounded-md border px-2.5 py-1.5 text-xs cursor-pointer transition-colors ${
+                                checked
+                                  ? "border-primary bg-primary/10 text-foreground"
+                                  : "border-border bg-background hover:bg-muted/40 text-foreground/90"
+                              }`}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={(e) => {
+                                  setAdditionalManagerIds((prev) =>
+                                    e.target.checked
+                                      ? Array.from(new Set([...prev, mgr.id]))
+                                      : prev.filter((id) => id !== mgr.id),
+                                  );
+                                }}
+                                className="h-3.5 w-3.5 accent-primary"
+                              />
+                              <span className="truncate">
+                                {mgr.firstName} {mgr.lastName}
+                                <span className="ml-1 text-[10px] text-muted-foreground">
+                                  ({mgr.role.replace("_", " ").toLowerCase()})
+                                </span>
+                              </span>
+                            </label>
+                          );
+                        })}
+                    </div>
+                  </div>
 
                   <FormField
                     control={form.control}
