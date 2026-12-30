@@ -1752,6 +1752,7 @@ export class AuthService {
       where: { id: employeeId },
       select: {
         id: true,
+        companyId: true,
         firstName: true,
         lastName: true,
         email: true,

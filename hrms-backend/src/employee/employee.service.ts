@@ -362,7 +362,6 @@ export class EmployeeService {
           data: {
             employeeId: newEmployee.id,
             managerId: dto.reportingManagerId,
-            companyId,
             isPrimary: true,
           },
         })

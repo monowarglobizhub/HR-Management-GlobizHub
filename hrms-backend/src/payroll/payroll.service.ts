@@ -2068,7 +2068,7 @@ export class PayrollService {
             ifscCode: true,
             panNumber: true,
             uanNumber: true,
-            esicIpNumber: true,
+            statutoryProfiles: { select: { esicIpNumber: true }, take: 1 },
             designation: { select: { name: true } },
             branch: {
               select: {
@@ -2121,6 +2121,7 @@ export class PayrollService {
             ifscCode: r.employee.ifscCode ? decrypt(r.employee.ifscCode) : null,
             panNumber: r.employee.panNumber ? decrypt(r.employee.panNumber) : null,
             uanNumber: r.employee.uanNumber ? decrypt(r.employee.uanNumber) : null,
+            esicIpNumber: r.employee.statutoryProfiles?.[0]?.esicIpNumber ?? null,
           }
         : r.employee,
     }));
@@ -2762,7 +2763,7 @@ export class PayrollService {
             designation: { select: { name: true } },
             uanNumber: true,
             pfAccountNumber: true,
-            esicIpNumber: true,
+            statutoryProfiles: { select: { esicIpNumber: true }, take: 1 },
             panNumber: true,
             bankName: true,
             accountNumber: true,
@@ -2837,6 +2838,8 @@ export class PayrollService {
             pfAccountNumber: r.employee.pfAccountNumber
               ? decrypt(r.employee.pfAccountNumber)
               : null,
+            esicIpNumber: r.employee.statutoryProfiles?.[0]?.esicIpNumber ?? null,
+            panNumber: r.employee.panNumber ? decrypt(r.employee.panNumber) : null,
           }
         : r.employee,
     }));
